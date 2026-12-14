@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, CheckCircle2, Flag, RotateCcw } from 'lucide-react';
 import { EscalatedBlocker } from '../../types/safeqms';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { blockerTargetInfo, canEscalateTarget, roleCan } from '../../domain/syncEngine';
 import { StatusBadge } from './Badge';

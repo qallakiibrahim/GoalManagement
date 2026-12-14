@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Flag, Plus, Upload } from 'lucide-react';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   computeKpiStatus,
@@ -376,7 +376,7 @@ export const KpisPage: React.FC = () => {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const trimmed = quickActual.trim();
+              const trimmed = quickActual.trim().replace(',', '.');
               if (!trimmed) return;
               const num = Number(trimmed);
               if (!Number.isFinite(num)) return;
@@ -389,6 +389,8 @@ export const KpisPage: React.FC = () => {
                   activeKpi.targets[quickMonthIdx] ?? null
                 );
                 setQuickActual('');
+              } catch {
+                // failMutation already surfaced toast and error banner
               } finally {
                 setQuickSaving(false);
               }

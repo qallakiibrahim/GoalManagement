@@ -26,6 +26,7 @@ export const QuickCreateDrawer: React.FC = () => {
     quickCreateOpen,
     closeQuickCreate,
     activeRole,
+    enabledModules,
     scope,
     year,
     goals,
@@ -96,14 +97,25 @@ export const QuickCreateDrawer: React.FC = () => {
   // Sync defaults when opening
   useEffect(() => {
     if (!quickCreateOpen) return;
-    setGoalLevel(allowedScopes.includes(scope) ? scope : allowedScopes[0]);
+    const preferredLevel = allowedScopes.includes(scope) ? scope : allowedScopes[0];
+    const hasParentsForPreferred =
+      preferredLevel === 'Organization' || permittedParents(goals, preferredLevel, undefined).length > 0;
+    const initialLevel =
+      !hasParentsForPreferred && allowedScopes.includes('Organization') ? 'Organization' : preferredLevel;
+    setGoalLevel(initialLevel);
+    if (initialLevel !== 'Organization') {
+      const candidates = permittedParents(goals, initialLevel, undefined);
+      setParentGoalId(candidates[0]?.id || '');
+    } else {
+      setParentGoalId('');
+    }
     setGoalOwner(defaultOwner);
     setInitOwner(defaultOwner);
     setGoalDue(`${year || '2027'}-12-31`);
     setKpiMode(canCreateKpi ? 'new' : 'existing');
     if (kpis[0]?.id && !existingKpiId) setExistingKpiId(kpis[0].id);
     setErrorMsg('');
-  }, [quickCreateOpen, scope, year, allowedScopes, defaultOwner, canCreateKpi, kpis, existingKpiId]);
+  }, [quickCreateOpen, scope, year, allowedScopes, defaultOwner, canCreateKpi, kpis, existingKpiId, goals]);
 
   // Auto-prefill KPI name from Goal title unless user edited it manually
   useEffect(() => {
@@ -126,6 +138,18 @@ export const QuickCreateDrawer: React.FC = () => {
     () => permittedParents(goals, goalLevel, undefined),
     [goals, goalLevel]
   );
+
+  // Keep parentGoalId valid whenever goalLevel or parentCandidates change
+  useEffect(() => {
+    if (!quickCreateOpen) return;
+    if (goalLevel === 'Organization') {
+      if (parentGoalId) setParentGoalId('');
+      return;
+    }
+    if (!parentCandidates.some((p) => p.id === parentGoalId)) {
+      setParentGoalId(parentCandidates[0]?.id || '');
+    }
+  }, [quickCreateOpen, goalLevel, parentCandidates, parentGoalId]);
 
   const isoReqOptions = useMemo(
     () =>
@@ -180,9 +204,22 @@ export const QuickCreateDrawer: React.FC = () => {
       return;
     }
 
-    const parsedTarget = Number(goalTarget);
-    if (!Number.isFinite(parsedTarget)) {
+    const parseDec = (raw: string) => Number(raw.trim().replace(',', '.'));
+    const parsedTarget = parseDec(goalTarget);
+    if (!goalTarget.trim() || !Number.isFinite(parsedTarget)) {
       setErrorMsg(t('Enter a valid numeric target value.', 'Ange ett giltigt numeriskt målvärde.'));
+      return;
+    }
+
+    if (goalLevel !== 'Organization' && !parentGoalId) {
+      setErrorMsg(
+        parentCandidates.length === 0
+          ? t(
+              'No parent goal exists for this level yet. Switch Scope / Level to Organization first.',
+              'Det finns inget överordnat mål för den här nivån ännu. Välj Omfattning / Nivå: Organisation först.'
+            )
+          : t('Select a primary parent goal to continue.', 'Välj ett överordnat mål innan du sparar.')
+      );
       return;
     }
 
@@ -202,10 +239,10 @@ export const QuickCreateDrawer: React.FC = () => {
       let linkedKpiId: string | undefined;
       if (includeKpi) {
         if (kpiMode === 'new' && canCreateKpi) {
-          const parsedTol = Number(kpiTolerance);
+          const parsedTol = parseDec(kpiTolerance);
           const parsedInitActual =
-            kpiInitialActual.trim() !== '' && Number.isFinite(Number(kpiInitialActual))
-              ? Number(kpiInitialActual)
+            kpiInitialActual.trim() !== '' && Number.isFinite(parseDec(kpiInitialActual))
+              ? parseDec(kpiInitialActual)
               : null;
           const createdKpiId = await createKpi({
             name: kpiName.trim() || trimmedGoalTitle,
@@ -224,14 +261,14 @@ export const QuickCreateDrawer: React.FC = () => {
 
       // 2. Create Strategic Goal linked to KPI
       const parsedBaseline =
-        goalBaseline.trim() !== '' && Number.isFinite(Number(goalBaseline))
-          ? Number(goalBaseline)
+        goalBaseline.trim() !== '' && Number.isFinite(parseDec(goalBaseline))
+          ? parseDec(goalBaseline)
           : undefined;
 
       const createdGoalId = await saveGoal(undefined, {
         title: trimmedGoalTitle,
         level: goalLevel,
-        parent: parentGoalId || undefined,
+        parent: goalLevel === 'Organization' ? '' : parentGoalId,
         owner: goalOwner.trim() || defaultOwner,
         year: year || '2027',
         kpi: linkedKpiId,
@@ -245,7 +282,12 @@ export const QuickCreateDrawer: React.FC = () => {
       });
 
       if (!createdGoalId) {
-        setSubmitting(false);
+        setErrorMsg(
+          t(
+            'Could not save the goal. Check the fields or permissions and try again.',
+            'Kunde inte spara målet. Kontrollera fälten eller behörigheten och försök igen.'
+          )
+        );
         return;
       }
 
@@ -270,7 +312,6 @@ export const QuickCreateDrawer: React.FC = () => {
         });
 
         if (createdInitId) {
-          await setMatrixRelationStrength(createdGoalId, createdInitId, 2);
           if (linkedKpiId) {
             await setMatrixRelationStrength(createdInitId, linkedKpiId, 2);
           }
@@ -413,8 +454,10 @@ export const QuickCreateDrawer: React.FC = () => {
                 <select
                   value={goalLevel}
                   onChange={(e) => {
-                    setGoalLevel(e.target.value);
-                    setParentGoalId('');
+                    const nextLvl = e.target.value;
+                    setGoalLevel(nextLvl);
+                    const nextCands = permittedParents(goals, nextLvl, undefined);
+                    setParentGoalId(nextLvl === 'Organization' ? '' : nextCands[0]?.id || '');
                   }}
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
                 >
@@ -437,6 +480,48 @@ export const QuickCreateDrawer: React.FC = () => {
                 />
               </div>
             </div>
+
+            {goalLevel !== 'Organization' && (
+              <div>
+                <label className="block font-semibold text-[var(--muted)] mb-1">
+                  {t('Parent Goal', 'Överordnat mål')} *
+                </label>
+                {parentCandidates.length > 0 ? (
+                  <select
+                    value={parentGoalId}
+                    onChange={(e) => setParentGoalId(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
+                  >
+                    {parentCandidates.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.id} · {p.title}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+                    <span>
+                      {t(
+                        'No parent goal exists for this level yet.',
+                        'Det saknas överordnat mål för den här nivån ännu.'
+                      )}
+                    </span>
+                    {allowedScopes.includes('Organization') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGoalLevel('Organization');
+                          setParentGoalId('');
+                        }}
+                        className="font-semibold underline cursor-pointer shrink-0"
+                      >
+                        {t('Use Organization', 'Välj Organisation')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-3">
               <div>
@@ -490,32 +575,20 @@ export const QuickCreateDrawer: React.FC = () => {
                   <ChevronRight className="w-3.5 h-3.5" />
                 )}
                 <span>
-                  {t(
-                    'Advanced fields (Parent goal, Baseline, Resources, ISO)',
-                    'Avancerade fält (Överordnat mål, Baslinje, Resurser, ISO)'
-                  )}
+                  {enabledModules.iso
+                    ? t(
+                        'Advanced fields (Baseline, Resources, ISO)',
+                        'Avancerade fält (Baslinje, Resurser, ISO)'
+                      )
+                    : t(
+                        'Advanced fields (Baseline, Resources)',
+                        'Avancerade fält (Baslinje, Resurser)'
+                      )}
                 </span>
               </button>
 
               {showAdvanced && (
                 <div className="mt-3 pt-3 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-[var(--muted)] mb-1">
-                      {t('Parent Goal', 'Överordnat mål')}
-                    </label>
-                    <select
-                      value={parentGoalId}
-                      onChange={(e) => setParentGoalId(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-[var(--ink)]"
-                    >
-                      <option value="">{t('None (Top-level)', 'Inget (Översta nivå)')}</option>
-                      {parentCandidates.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.id} · {p.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                   <div>
                     <label className="block font-semibold text-[var(--muted)] mb-1">
                       {t('Baseline', 'Baslinje / Nuläge')}
@@ -529,7 +602,7 @@ export const QuickCreateDrawer: React.FC = () => {
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 font-mono tabular-nums text-[var(--ink)]"
                     />
                   </div>
-                  <div>
+                  <div className={enabledModules.iso ? '' : 'sm:col-span-2'}>
                     <label className="block font-semibold text-[var(--muted)] mb-1">
                       {t('Resources / Budget', 'Resurser / Budget')}
                     </label>
@@ -541,23 +614,25 @@ export const QuickCreateDrawer: React.FC = () => {
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-[var(--ink)]"
                     />
                   </div>
-                  <div>
-                    <label className="block font-semibold text-[var(--muted)] mb-1">
-                      {t('ISO Requirement', 'ISO-krav')}
-                    </label>
-                    <select
-                      value={goalIsoRef}
-                      onChange={(e) => setGoalIsoRef(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-[var(--ink)]"
-                    >
-                      <option value="">{t('Optional', 'Valfritt')}</option>
-                      {isoReqOptions.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {enabledModules.iso && (
+                    <div>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('ISO Requirement', 'ISO-krav')}
+                      </label>
+                      <select
+                        value={goalIsoRef}
+                        onChange={(e) => setGoalIsoRef(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-[var(--ink)]"
+                      >
+                        <option value="">{t('Optional', 'Valfritt')}</option>
+                        {isoReqOptions.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -794,12 +869,14 @@ export const QuickCreateDrawer: React.FC = () => {
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-[var(--ink)]"
                     />
                   </div>
-                  <p className="text-[11px] text-[var(--muted)]">
-                    {t(
-                      'X-Matrix strong relationships (●) between Goal, Initiative, and KPI are created automatically.',
-                      'Starka X-Matrix-relationer (●) mellan Mål, Initiativ och KPI skapas automatiskt.'
-                    )}
-                  </p>
+                  {enabledModules.xMatrix && (
+                    <p className="text-[11px] text-[var(--muted)]">
+                      {t(
+                        'X-Matrix strong relationships (●) between Goal, Initiative, and KPI are created automatically.',
+                        'Starka X-Matrix-relationer (●) mellan Mål, Initiativ och KPI skapas automatiskt.'
+                      )}
+                    </p>
+                  )}
                 </div>
               )}
             </section>

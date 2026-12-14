@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 
 export const FirestoreErrorBanner: React.FC = () => {
   const { firestoreError, clearFirestoreError } = useWorkspace();

@@ -11,7 +11,7 @@ import {
   Send,
 } from 'lucide-react';
 import { ALL_SCOPES, ASSIGNED_DEPARTMENT, StrategicGoal } from '../../types/safeqms';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   computeKpiStatus,
@@ -319,6 +319,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
     initiatives,
     catchballs,
     isoStandards,
+    enabledModules,
     activeRole,
     year,
     navigate,
@@ -352,6 +353,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
   const [processRefs, setProcessRefs] = useState('');
   const [evidenceRefs, setEvidenceRefs] = useState('');
   const [isoSearch, setIsoSearch] = useState('');
+  const [savingGoal, setSavingGoal] = useState(false);
 
   const initializedNewKey = useRef<string>('');
 
@@ -378,18 +380,24 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
       setProcessRefs(existing.processRefs || '');
       setEvidenceRefs(existing.evidenceRefs || '');
     } else if (isNew) {
-      const initKey = `new:${activeRole}:${year}`;
+      const hasOrgGoals = goals.some((g) => g.level === 'Organization');
+      const initKey = `new:${activeRole}:${year}:${hasOrgGoals ? 'hasOrg' : 'noOrg'}`;
       if (initializedNewKey.current !== initKey) {
         initializedNewKey.current = initKey;
-        const defLevel = activeRole === 'Department director' ? ASSIGNED_DEPARTMENT : 'Site: Uppsala';
+        const defLevel =
+          activeRole === 'Department director'
+            ? ASSIGNED_DEPARTMENT
+            : hasOrgGoals
+              ? 'Site: Uppsala'
+              : 'Organization';
         const parents = permittedParents(goals, defLevel);
         setLevel(defLevel);
-        setParent(parents[0]?.id || '');
+        setParent(defLevel === 'Organization' ? '' : parents[0]?.id || '');
         setGoalYear(year);
-        setIsoRefs(['req-9001-6.2']);
+        setIsoRefs(enabledModules.iso ? ['req-9001-6.2'] : []);
       }
     }
-  }, [existing, isNew, activeRole, year, goals]);
+  }, [existing, isNew, activeRole, year, goals, enabledModules.iso]);
 
   const validParents = useMemo(() => permittedParents(goals, level, existing?.id), [goals, level, existing?.id]);
 
@@ -446,29 +454,39 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const savedId = await saveGoal(existing?.id, {
-      title,
-      level,
-      parent: level === 'Organization' ? '' : parent,
-      owner,
-      year: goalYear,
-      kpi,
-      baseline: Number(baseline),
-      target: Number(target),
-      unit,
-      status,
-      description,
-      planWhat,
-      resources,
-      planDue,
-      evaluation,
-      isoRefs,
-      riskRefs,
-      processRefs,
-      evidenceRefs,
-    });
-    if (savedId && isNew) {
-      navigate('goal', savedId);
+    if (savingGoal) return;
+    setSavingGoal(true);
+    try {
+      const parsedBaseline = Number(String(baseline).trim().replace(',', '.'));
+      const parsedTarget = Number(String(target).trim().replace(',', '.'));
+      const savedId = await saveGoal(existing?.id, {
+        title,
+        level,
+        parent: level === 'Organization' ? '' : parent,
+        owner,
+        year: goalYear,
+        kpi,
+        baseline: Number.isFinite(parsedBaseline) ? parsedBaseline : 0,
+        target: Number.isFinite(parsedTarget) ? parsedTarget : 0,
+        unit,
+        status,
+        description,
+        planWhat,
+        resources,
+        planDue,
+        evaluation,
+        isoRefs,
+        riskRefs,
+        processRefs,
+        evidenceRefs,
+      });
+      if (savedId && isNew) {
+        navigate('goal', savedId);
+      }
+    } catch {
+      // failMutation already surfaced toast and error banner
+    } finally {
+      setSavingGoal(false);
     }
   };
 
@@ -480,13 +498,13 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
           existing
             ? `${tScope(existing.level)} · ${t('Revision', 'Revision')} v${existing.revision} · ${t('Approval', 'Godkännande')}: ${tStatus(existing.approval)}`
             : t(
-                'Define a Hoshin Kanri objective linked to an ISO clause, measurable KPI, and parent strategic goal.',
-                'Definiera ett Hoshin Kanri-mål kopplat till ISO-krav, mätbar KPI och överordnat strategiskt mål.'
+                'Define a strategic objective linked to a measurable KPI and parent goal.',
+                'Definiera ett strategiskt mål kopplat till en mätbar KPI och överordnat mål.'
               )
         }
         actions={
           <div className="flex flex-wrap gap-2">
-            {existing && linkedCatchball && activeRole !== 'Basic user' && (
+            {existing && enabledModules.catchball && linkedCatchball && activeRole !== 'Basic user' && (
               <button
                 type="button"
                 onClick={() => navigate('catchballitem', linkedCatchball.id)}
@@ -496,7 +514,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
                 Catchball {linkedCatchball.id}
               </button>
             )}
-            {existing && canEdit && existing.approval === 'Draft' && (
+            {existing && enabledModules.approvals && canEdit && existing.approval === 'Draft' && (
               <button
                 type="button"
                 onClick={() => submitGoal(existing.id)}
@@ -749,59 +767,68 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
             </div>
           </Card>
 
-          {/* ISO References Grid */}
+          {/* ISO References Grid (when ISO module is enabled) + Save Footer */}
           <Card className="p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[var(--ink)]">{t('Linked ISO Standard Clauses', 'Kopplade ISO-krav')} ({isoRefs.length})</h2>
-              <input
-                type="text"
-                value={isoSearch}
-                onChange={(e) => setIsoSearch(e.target.value)}
-                placeholder={t('Filter clauses...', 'Filtrera kravpunkter...')}
-                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 text-xs"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto">
-              {isoStandards.flatMap((std) =>
-                std.requirements
-                  .filter((r) => !isoSearch.trim() || `${std.code} ${r.number} ${r.title}`.toLowerCase().includes(isoSearch.toLowerCase()))
-                  .map((r) => {
-                    const checked = isoRefs.includes(r.id);
-                    return (
-                      <label
-                        key={r.id}
-                        className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs cursor-pointer ${
-                          checked
-                            ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/40'
-                            : 'border-[var(--border)] bg-[var(--bg)]'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!canEdit}
-                          checked={checked}
-                          onChange={() => toggleIsoRef(r.id)}
-                          className="mt-0.5"
-                        />
-                        <span>
-                          <strong className="font-mono">{std.code} §{r.number}</strong> · {r.title}
-                        </span>
-                      </label>
-                    );
-                  })
-              )}
-            </div>
+            {enabledModules.iso && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-[var(--ink)]">{t('Linked ISO Standard Clauses', 'Kopplade ISO-krav')} ({isoRefs.length})</h2>
+                  <input
+                    type="text"
+                    value={isoSearch}
+                    onChange={(e) => setIsoSearch(e.target.value)}
+                    placeholder={t('Filter clauses...', 'Filtrera kravpunkter...')}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1 text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto">
+                  {isoStandards.flatMap((std) =>
+                    std.requirements
+                      .filter((r) => !isoSearch.trim() || `${std.code} ${r.number} ${r.title}`.toLowerCase().includes(isoSearch.toLowerCase()))
+                      .map((r) => {
+                        const checked = isoRefs.includes(r.id);
+                        return (
+                          <label
+                            key={r.id}
+                            className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs cursor-pointer ${
+                              checked
+                                ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/40'
+                                : 'border-[var(--border)] bg-[var(--bg)]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!canEdit}
+                              checked={checked}
+                              onChange={() => toggleIsoRef(r.id)}
+                              className="mt-0.5"
+                            />
+                            <span>
+                              <strong className="font-mono">{std.code} §{r.number}</strong> · {r.title}
+                            </span>
+                          </label>
+                        );
+                      })
+                  )}
+                </div>
+              </>
+            )}
 
             {canEdit && (
-              <div className="pt-3 border-t border-[var(--border)] flex justify-end gap-2">
+              <div className={`${enabledModules.iso ? 'pt-3 border-t border-[var(--border)]' : ''} flex justify-end gap-2`}>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                  disabled={savingGoal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {existing
-                    ? t('Save Changes (New Revision if Approved)', 'Spara ändringar (ny revision om godkänt)')
-                    : t('Create Strategic Goal', 'Skapa strategiskt mål')}
+                  {savingGoal
+                    ? t('Saving...', 'Sparar...')
+                    : existing
+                      ? enabledModules.approvals
+                        ? t('Save Changes (New Revision if Approved)', 'Spara ändringar (ny revision om godkänt)')
+                        : t('Save Changes', 'Spara ändringar')
+                      : t('Create Strategic Goal', 'Skapa strategiskt mål')}
                 </button>
               </div>
             )}

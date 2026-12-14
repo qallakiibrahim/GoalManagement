@@ -1,0 +1,12 @@
+{
+  "firestore": {
+    "rules": "firestore.hierarchy.rules"
+  },
+  "emulators": {
+    "singleProjectMode": true,
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8088
+    }
+  }
+}

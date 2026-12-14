@@ -1,4 +1,4 @@
-import { AppRoute, SafeQmsRole } from '../../types/safeqms';
+import { AppRoute, SafeQmsRole, WorkspaceModuleKey } from '../../types/safeqms';
 
 export interface SopChecklistItem {
   id: string;
@@ -17,6 +17,7 @@ export interface SopChapter {
   levelLabel: string;
   title: string;
   shortTitle: string;
+  moduleKeys: WorkspaceModuleKey[];
   route: AppRoute;
   routeLabel: string;
   secondaryRoute?: { route: AppRoute; label: string; requiresNonBasic?: boolean };
@@ -57,17 +58,18 @@ export const SOP_CHAPTERS: SopChapter[] = [
     id: 1,
     code: 'Kapitel 1',
     levelLabel: 'Grund · Arbetsytan',
-    title: 'Förstå arbetsytan, roller och navigering',
+    title: 'Förstå arbetsytan, paketnivåer, roller och navigering',
     shortTitle: 'Förstå arbetsytan',
-    route: 'overview',
-    routeLabel: 'Öppna Overview',
-    secondaryRoute: { route: 'myfocus', label: 'Öppna My Focus (Obeya)' },
+    moduleKeys: ['core'],
+    route: 'myfocus',
+    routeLabel: 'Öppna Mitt fokus',
+    secondaryRoute: { route: 'overview', label: 'Öppna Översikt' },
     purpose:
-      'Ge varje ny användare full kontroll över hur SafeQMS Goal Management är uppbyggt, hur teamet samarbetar i realtid och hur man hittar rätt på några sekunder.',
-    whenToDo: 'Första gången du loggar in samt när nya kollegor bjuds in till arbetsytan.',
+      'Ge varje ny användare full kontroll över hur SafeQMS Goal Management är uppbyggt, hur arbetsytans paketnivå (Bas, Hoshin, Enterprise ISO) styr aktiva moduler och hur vardagsflödet går snabbt i Fokusläge.',
+    whenToDo: 'Första gången du loggar in samt när nya kollegor eller kundarbetsytor startas.',
     prerequisites: [
       'Ett Google-konto som används vid Sign in with Google.',
-      'För delad arbetsyta: en Administratör har lagt till ditt Firebase UID under Administration.',
+      'För delad arbetsyta: en Administratör har lagt till ditt användar-UID under Administration.',
     ],
     responsibleRoles: [
       'Administratör',
@@ -77,42 +79,41 @@ export const SOP_CHAPTERS: SopChapter[] = [
       'Auditor',
       'Basic user',
     ],
-    roleSummary: 'Alla 6 roller (Administratör ansvarar för användarinbjudan och rolltilldelning).',
-    navigationPath: 'Sidomenyn till vänster (hopfällbar) · Toppmenyn (Search... ⌘K, + New Goal, Kontomeny) · Scope & Horizon-raden.',
+    roleSummary: 'Alla 6 roller (Administratör styr paketnivå, modulreglage, användarinbjudan och nya arbetsytor).',
+    navigationPath: 'Sidomenyn (Fokus / Fullt läge) · Toppmenyn (Sök ⌘K, + Snabbskapa, SV | EN, Tema, Kontomeny) · Mitt fokus som startsida.',
     instructions: [
-      'Logga in med Sign in with Google. All data synkas i realtid via Firebase Firestore så hela teamet ser samma siffror.',
-      'Klicka på rubrikerna i sidomenyn (Workspace, Daily Operations, Strategy Deployment, Execution & KPIs, Governance, ISO Assurance) för att fälla ut dem. Appen sparar vilka sektioner du lämnar öppna.',
-      'Använd Search... ⌘K (Ctrl+K på Windows) för att direkt söka på vyer, mål-ID (t.ex. G-001), KPI-ID (K-002), initiativ eller Project A3.',
-      'Kontrollera alltid Scope (Organization, Site eller Department) och Horizon (år) överst på skärmen — de filtrerar allt du ser.',
-      'Öppna kontomenyn uppe till höger för att se din aktiva roll. Som Administratör öppnar du Administration för att bjuda in kollegor via Firebase UID eller växla Admin Role Preview.',
-      'Använd Overview som gemensam lägesbild och My Focus (Obeya) för dina egna mål, projektuppgifter, Pulse Cards och PDCA-beslut.',
+      'Logga in med Google. Du landar direkt i Mitt fokus med dagens öppna uppgifter, pulskort, KPI:er som saknar utfall och aktiva avvikelser.',
+      'Använd + Snabbskapa i toppmenyn för att skapa och autokoppla ett helt paket (Mål + KPI + Initiativ + första uppgift) på under en minut utan att byta sida.',
+      'Växla mellan Fokus (ren vardagsmeny med Mitt fokus, Daily Board, Mål & KPI, Initiativ, PDCA och samlad Styrning & ISO) och Fullt läge längst ner i sidomenyn när du vill se varje Hoshin- och ISO-modul separat.',
+      'Byt gränssnittsspråk direkt mellan svenska (SV) och engelska (EN) i toppmenyn samt använd Sök... ⌘K (Ctrl+K) för att hoppa direkt till vyer, mål, KPI:er eller projekt.',
+      'Som Administratör öppnar du Administration i kontomenyn för att välja arbetsytans paketnivå (Bas, Hoshin eller Enterprise ISO), slå av/på enskilda moduler utan att radera data eller starta en ny kundarbetsyta med 30-sekunders startval och branschmall.',
     ],
     practicalExample: {
-      heading: 'Exempel: Ny avdelningschef börjar sin vecka',
-      summary: 'Anna loggar in som Department director för Department: Production i Site: Uppsala.',
+      heading: 'Exempel: Snabb veckoöversikt i Fokusläge',
+      summary: 'Anna loggar in som Department director och uppdaterar sitt team på 2 minuter.',
       rows: [
-        { label: 'Scope & Horizon', value: 'Scope = Department: Production · Horizon = 2027' },
-        { label: 'Snabbhopp (⌘K)', value: 'Skriver "K-002" + Enter och hamnar direkt på KPI-grafen' },
-        { label: 'Personlig lista', value: 'Öppnar My Focus (Obeya) → Owner = Production Manager' },
-        { label: 'Inbjudan (Admin)', value: 'Admin lägger till kollegans UID i Administration → Shared Workspace Team' },
+        { label: 'Startsida', value: 'Landar direkt i Mitt fokus → ser 2 KPI:er som saknar månadsutfall' },
+        { label: 'Snabbinmatning', value: 'Fyller i månadens OEE-utfall direkt i kortet eller under Mål & KPI' },
+        { label: 'Nytt mål + åtgärd', value: 'Klickar + Snabbskapa → skapar Mål + KPI + Initiativ i ett enda flöde' },
+        { label: 'Paketnivå (Admin)', value: 'Admin väljer Bas, Hoshin eller Enterprise ISO i Inställningar' },
       ],
     },
     keyDistinction: {
-      title: 'Arbetsflödet är både strukturerat och iterativt',
-      body: 'Hoshin Kanri följer riktningen Strategi → Kaskad → X-Matrix → Catchball → Godkännande → Genomförande → Daglig styrning → KPI → PDCA → Management Review. I praktiken pågår Daily Management, KPI-uppföljning och Project A3 parallellt varje dag/månad och matar tillbaka nya insikter till taktik och strategi.',
+      title: 'Progressiv komplexitet: börja enkelt och väx i samma system',
+      body: 'Arbetsytans paketnivå (Bas, Hoshin, Enterprise ISO) styr vilka moduler som är aktiva för organisationen. Att slå av en avancerad modul döljer bara gränssnittet — ingen sparad data raderas. Ovanpå det kan varje användare växla mellan Fokusläge och Fullt läge efter eget behov.',
     },
     expectedResult:
-      'Du vet vilken roll du har, hur du styr Scope/Horizon, hur du hoppar snabbt med ⌘K och var du hittar både Overview, My Focus och SOP & User Guide.',
-    nextStep: 'Gå vidare till Kapitel 2 för att se hur ledningen sätter organisationens övergripande strategi.',
+      'Du hittar direkt i Mitt fokus, kan använda + Snabbskapa, Sök (⌘K) och SV | EN, och vet hur paketnivåer samt Fokusläge anpassar appen efter verksamhetens tempo.',
+    nextStep: 'Gå vidare till Kapitel 2 för att se hur organisationens mål och KPI:er struktureras.',
     commonMistakes: [
       'Att tro att mål försvunnit när Scope i själva verket står filtrerat på en annan avdelning.',
-      'Att glömma skicka sitt Firebase UID till Administratören (då hamnar man i en egen, separat arbetsyta).',
-      'Att lämna Admin Role Preview påslaget som en annan roll och undra varför redigeringsknappar saknas.',
+      'Att glömma skicka sitt användar-UID till Administratören (då hamnar man i en egen, separat arbetsyta).',
+      'Att leta efter X-Matrix eller ISO-vyer i en arbetsyta som kör Bas-paketet (aktiveras i Inställningar → Paketnivå & Aktiva moduler).',
     ],
     checklist: [
-      { id: 'c1-1', label: 'Öppnat minst en sektion i sidomenyn och testat snabbsökningen (Ctrl+K / ⌘K)' },
-      { id: 'c1-2', label: 'Kontrollerat aktiv roll samt Scope- och Horizon-väljaren' },
-      { id: 'c1-3', label: 'Besökt Overview och My Focus (Obeya)' },
+      { id: 'c1-1', label: 'Testat snabbsökningen (Ctrl+K / ⌘K) och språkväxlaren (SV | EN)' },
+      { id: 'c1-2', label: 'Öppnat + Snabbskapa och sett hur Mål, KPI och Initiativ kopplas ihop' },
+      { id: 'c1-3', label: 'Kontrollerat Mitt fokus samt växlingen mellan Fokusläge och Fullt läge' },
     ],
   },
   {
@@ -121,6 +122,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 1 · Strategisk styrning',
     title: 'Definiera organisationens strategi (Organization Pillars)',
     shortTitle: 'Organisationsstrategi',
+    moduleKeys: ['core'],
     route: 'pillars',
     routeLabel: 'Öppna Strategic Pillars',
     secondaryRoute: { route: 'newgoal', label: 'Skapa nytt mål (New Goal)' },
@@ -177,6 +179,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 1 · Strategisk styrning',
     title: 'Kaskadera mål (Organization → Site → Department)',
     shortTitle: 'Kaskadera mål',
+    moduleKeys: ['core'],
     route: 'cascade',
     routeLabel: 'Öppna Goal Cascade',
     secondaryRoute: { route: 'newgoal', label: 'Skapa kaskaderat mål' },
@@ -233,6 +236,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 1 · Strategisk styrning',
     title: 'Bygg och verifiera strategin i X-Matrix & Strategy A3',
     shortTitle: 'Hoshin X-Matrix',
+    moduleKeys: ['xMatrix', 'strategyA3'],
     route: 'matrix',
     routeLabel: 'Öppna X-Matrix',
     secondaryRoute: { route: 'a3', label: 'Öppna Strategy A3' },
@@ -287,6 +291,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 1 · Strategisk styrning',
     title: 'Catchball-förhandling & Formellt godkännande',
     shortTitle: 'Catchball & Approval',
+    moduleKeys: ['catchball', 'approvals'],
     route: 'catchball',
     routeLabel: 'Öppna Catchball Alignment',
     secondaryRoute: { route: 'approvals', label: 'Öppna Formal Approvals', requiresNonBasic: true },
@@ -344,6 +349,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 2 · Taktiskt genomförande',
     title: 'Initiativ, SQDC, Project A3, 5-Why & Tasks',
     shortTitle: 'Initiativ & Project A3',
+    moduleKeys: ['core'],
     route: 'projects',
     routeLabel: 'Öppna Initiatives & A3',
     purpose:
@@ -401,6 +407,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 3 · Daglig styrning',
     title: 'Daglig styrning (Daily Board Tier 1–3) & My Focus',
     shortTitle: 'Daily Board & My Focus',
+    moduleKeys: ['dailyBoard'],
     route: 'daily',
     routeLabel: 'Öppna Daily Board',
     secondaryRoute: { route: 'myfocus', label: 'Öppna My Focus (Obeya)' },
@@ -458,6 +465,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 4 · Prestanda & förbättring',
     title: 'KPI-uppföljning, Bowling Chart & CSV-import',
     shortTitle: 'KPI & Bowling Chart',
+    moduleKeys: ['core'],
     route: 'kpis',
     routeLabel: 'Öppna KPIs & Bowling Chart',
     secondaryRoute: { route: 'import', label: 'Öppna CSV KPI Import' },
@@ -516,6 +524,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 4 · Prestanda & förbättring',
     title: 'PDCA Reviews & korrigerande åtgärder',
     shortTitle: 'PDCA Reviews',
+    moduleKeys: ['pdca'],
     route: 'reviews',
     routeLabel: 'Öppna PDCA Reviews',
     purpose:
@@ -572,6 +581,7 @@ export const SOP_CHAPTERS: SopChapter[] = [
     levelLabel: 'Nivå 4 · ISO & Ledningens genomgång',
     title: 'Management Review & ISO-revisionsbevis',
     shortTitle: 'ISO & Management Review',
+    moduleKeys: ['iso'],
     route: 'iso',
     routeLabel: 'Öppna ISO Compliance',
     secondaryRoute: { route: 'evidence', label: 'Öppna Audit Evidence Pack', requiresNonBasic: true },
@@ -714,19 +724,20 @@ export const ROLE_TRAINING_PROFILES: RoleTrainingProfile[] = [
   },
   {
     role: 'Basic user',
-    tagline: 'Team Leader / Medarbetare · Daglig styrning i Tier 1 & egna uppgifter i My Focus',
-    visibility: 'Ser ENDAST formellt godkända (Approved) mål inom Organization, tilldelad Site och Department.',
-    recommendedChapters: [1, 6, 7, 8],
+    tagline: 'Medarbetare / Team Leader · Se vad som ska göras nu i Mitt arbete och följ Mina mål',
+    visibility: 'Ser enbart formellt godkända mål och relevanta uppgifter inom tilldelad avdelning och anläggning.',
+    recommendedChapters: [1, 6, 7],
     routines: [
-      'Markerar dagens ruta i Safety Cross och uppdaterar Kanban Pulse Cards på morgonmötet (Daily Board Tier 1).',
-      'Följer avdelningens godkända mål, initiativ och KPI-status i läsläge.',
-      'Checkar av egna uppgifter (Owner = Team Leader) i My Focus (Obeya) eller Project Tasks.',
+      'Börja på Mitt arbete: under Att göra nu visas försenade punkter överst och därefter det som ligger närmast i tid.',
+      'Klicka på Klarmarkera på dina egna uppgifter när arbetet är klart, eller Öppna uppgift för att se detaljer.',
+      'Klicka på Öppna pulskort för att öppna, kommentera eller uppdatera ett pulskort i sin detaljvy. Skapa ett Nytt pulskort direkt från Mitt arbete när det behövs.',
+      'Följ sammanhanget under Mina mål för att se godkända mål och aktuell status i klartext.',
     ],
     permissions: [
-      'Uppdatera Safety Cross, skapa/flytta/kommentera Pulse Cards och markera egna tasks (Team Leader) som Done.',
+      'Klarmarkera egna uppgifter (Team Leader) samt öppna, kommentera och skapa pulskort när pulstavlan är aktiverad.',
     ],
     restrictions: [
-      'Ser inte Draft/Pending mål och har inte tillgång till Catchball, Formal Approvals, ISO Compliance, Audit Evidence Pack eller Management Review.',
+      'Ser inte utkast eller väntande mål och har inte åtkomst till ledningsöversikter, godkännanden, Catchball eller ISO-revision.',
     ],
   },
 ];

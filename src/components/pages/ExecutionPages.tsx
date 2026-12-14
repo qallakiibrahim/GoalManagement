@@ -16,6 +16,7 @@ import { Card, SectionHeader, SqdcStrip, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerSection } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
+import { BackToBasicWorkLink } from './BasicWorkPage';
 
 export const ProjectsListPage: React.FC = () => {
   const {
@@ -570,6 +571,7 @@ export const InitiativeDetailPage: React.FC = () => {
   const [newA3Title, setNewA3Title] = useState('');
   const [newA3Owner, setNewA3Owner] = useState('');
   const [newA3Tier, setNewA3Tier] = useState<EscalationTier>('Full A3');
+  const [savingInit, setSavingInit] = useState(false);
 
   useEffect(() => {
     if (init) {
@@ -706,19 +708,28 @@ export const InitiativeDetailPage: React.FC = () => {
             {canWrite && (
               <button
                 type="button"
-                onClick={() =>
-                  updateInitiativeFocus(init.id, {
-                    progress,
-                    status,
-                    valueStream,
-                    isBottleneck,
-                    sqdc,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+                disabled={savingInit}
+                onClick={async () => {
+                  if (savingInit) return;
+                  setSavingInit(true);
+                  try {
+                    await updateInitiativeFocus(init.id, {
+                      progress,
+                      status,
+                      valueStream,
+                      isBottleneck,
+                      sqdc,
+                    });
+                  } catch {
+                    // failMutation already surfaced toast and error banner
+                  } finally {
+                    setSavingInit(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
-                {t('Save Execution & SQDC', 'Spara framdrift & SQDC')}
+                {savingInit ? t('Saving...', 'Sparar...') : t('Save Execution & SQDC', 'Spara framdrift & SQDC')}
               </button>
             )}
           </div>
@@ -877,6 +888,7 @@ export const ProjectA3Page: React.FC = () => {
   const [taskTitle, setTaskTitle] = useState('');
   const [taskOwner, setTaskOwner] = useState('Team Leader');
   const [taskDue, setTaskDue] = useState('2027-08-30');
+  const [savingA3, setSavingA3] = useState(false);
 
   useEffect(() => {
     if (project) {
@@ -929,17 +941,25 @@ export const ProjectA3Page: React.FC = () => {
     }
   };
 
-  const handleSave = () => {
-    saveProjectA3(project.id, {
-      escalationTier,
-      problem,
-      current,
-      target,
-      root,
-      fiveWhys,
-      counter,
-      learning,
-    });
+  const handleSave = async () => {
+    if (savingA3) return;
+    setSavingA3(true);
+    try {
+      await saveProjectA3(project.id, {
+        escalationTier,
+        problem,
+        current,
+        target,
+        root,
+        fiveWhys,
+        counter,
+        learning,
+      });
+    } catch {
+      // failMutation already surfaced toast and error banner
+    } finally {
+      setSavingA3(false);
+    }
   };
 
   const showDeepBoxes = escalationTier !== 'Direct Fix';
@@ -947,6 +967,7 @@ export const ProjectA3Page: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {activeRole === 'Basic user' && <BackToBasicWorkLink />}
       <SectionHeader
         title={`${project.id} · ${project.title}`}
         subtitle={`${t('Owner', 'Ägare')}: ${project.owner} · ${t('Linked Initiative', 'Kopplat initiativ')}: ${project.initiative} ${init ? `(${init.title})` : ''} · ${t('Progress', 'Framdrift')} ${project.progress}%`}
@@ -964,11 +985,12 @@ export const ProjectA3Page: React.FC = () => {
             {canWrite && (
               <button
                 type="button"
+                disabled={savingA3}
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
-                {t('Save A3 & 5-Why', 'Spara A3 & 5-Why')}
+                {savingA3 ? t('Saving...', 'Sparar...') : t('Save A3 & 5-Why', 'Spara A3 & 5-Why')}
               </button>
             )}
           </div>

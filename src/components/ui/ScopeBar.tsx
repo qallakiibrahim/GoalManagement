@@ -1,7 +1,7 @@
 import React from 'react';
 import { ALL_SCOPES, ASSIGNED_DEPARTMENT, ASSIGNED_SITE } from '../../types/safeqms';
 import { isLimitedRole } from '../../domain/syncEngine';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const ScopeBar: React.FC<{

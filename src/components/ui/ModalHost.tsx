@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const ModalHost: React.FC = () => {
@@ -77,15 +77,17 @@ export const ModalHost: React.FC = () => {
         setErrorMsg(t('Please enter a value before continuing.', 'Ange ett värde innan du fortsätter.'));
         return;
       }
-      if (modal.isNumber && (!promptVal.trim() || !Number.isFinite(Number(promptVal)))) {
+      const normPrompt = promptVal.trim().replace(',', '.');
+      if (modal.isNumber && (!normPrompt || !Number.isFinite(Number(normPrompt)))) {
         setErrorMsg(t('Please enter a valid number.', 'Ange ett giltigt tal.'));
         return;
       }
-      closeModal(promptVal.trim());
+      closeModal(modal.isNumber ? normPrompt : promptVal.trim());
       return;
     }
     if (modal.type === 'counter') {
-      if (!counterTarget.trim() || !Number.isFinite(Number(counterTarget))) {
+      const normCounter = counterTarget.trim().replace(',', '.');
+      if (!normCounter || !Number.isFinite(Number(normCounter))) {
         setErrorMsg(t('Enter a valid numeric target.', 'Ange ett giltigt numeriskt målvärde.'));
         return;
       }
@@ -94,7 +96,7 @@ export const ModalHost: React.FC = () => {
         return;
       }
       closeModal({
-        target: Number(counterTarget),
+        target: Number(normCounter),
         resources: counterResources.trim(),
         reason: counterReason.trim(),
       });
@@ -127,8 +129,8 @@ export const ModalHost: React.FC = () => {
       return;
     }
     if (modal.type === 'kpiMonth') {
-      const aTrim = kpiActualInput.trim();
-      const tTrim = kpiTargetInput.trim();
+      const aTrim = kpiActualInput.trim().replace(',', '.');
+      const tTrim = kpiTargetInput.trim().replace(',', '.');
       if (aTrim !== '' && !Number.isFinite(Number(aTrim))) {
         setErrorMsg(t('Actual must be a valid number or left blank.', 'Utfall måste vara ett giltigt tal eller lämnas tomt.'));
         return;

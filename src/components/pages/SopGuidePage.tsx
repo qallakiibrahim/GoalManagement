@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   CheckSquare,
   Compass,
+  Download,
+  FileText,
   FlaskConical,
   Info,
   Play,
@@ -15,10 +17,13 @@ import {
   Rocket,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   Users,
 } from 'lucide-react';
 import { AppRoute, SAFEQMS_ROLES, SafeQmsRole, formatRoleLabel } from '../../types/safeqms';
+import { isRouteEnabled } from '../../domain/moduleConfig';
+import { downloadSystemDocumentation } from '../../domain/systemDocumentation';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useWalkthrough } from '../../context/WalkthroughContext';
 import {
@@ -37,12 +42,88 @@ import {
 } from '../sop/SopTrainingData';
 import { SopProcessMap } from '../sop/SopProcessMap';
 import { AllSandboxLabsGrid, SopSandboxLab } from '../sop/SopSandboxLabs';
+import { BackToBasicWorkLink } from './BasicWorkPage';
 
 type GuideTab = 'overview' | 'chapters' | 'sandbox' | 'roles';
 
+const BasicHelpPage: React.FC = () => {
+  const { enabledModules, navigate } = useWorkspace();
+  const profile = ROLE_TRAINING_PROFILES.find((p) => p.role === 'Basic user')!;
+
+  return (
+    <div className="max-w-3xl space-y-6">
+      <BackToBasicWorkLink />
+
+      <div className="border-b border-[var(--border)] pb-5 space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">Hjälp</h1>
+        <p className="text-sm text-[var(--muted)]">{profile.tagline}</p>
+      </div>
+
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+        <h2 className="text-sm font-semibold text-[var(--ink)]">Så använder du Mitt arbete</h2>
+        <ol className="space-y-2.5 text-sm text-[var(--ink)] list-decimal pl-5">
+          {profile.routines
+            .filter((line) => enabledModules.dailyBoard || !line.toLowerCase().includes('pulskort'))
+            .map((line, idx) => (
+              <li key={idx} className="leading-relaxed">
+                {line}
+              </li>
+            ))}
+        </ol>
+      </section>
+
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+        <div className="p-5 space-y-1.5">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">Vad du ser</h2>
+          <p className="text-sm text-[var(--muted)] leading-relaxed">{profile.visibility}</p>
+        </div>
+        <div className="p-5 space-y-1.5">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">Vad du kan göra</h2>
+          <ul className="space-y-1 text-sm text-[var(--muted)]">
+            {profile.permissions.map((perm, idx) => (
+              <li key={idx}>{perm}</li>
+            ))}
+          </ul>
+        </div>
+        <div className="p-5 space-y-1.5">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">Bra att veta</h2>
+          <ul className="space-y-1 text-sm text-[var(--muted)]">
+            {profile.restrictions.map((r, idx) => (
+              <li key={idx}>{r}</li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <div>
+        <button
+          type="button"
+          onClick={() => navigate('myfocus')}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+        >
+          <span>Gå till Mitt arbete</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export const SopGuidePage: React.FC = () => {
+  const { activeRole } = useWorkspace();
+  if (activeRole === 'Basic user') {
+    return <BasicHelpPage />;
+  }
+  return <FullSopGuidePage />;
+};
+
+const FullSopGuidePage: React.FC = () => {
   const {
+    activeWorkspace,
     activeRole,
+    isActualAdmin,
+    enabledModules,
+    packageTier,
+    isModuleEnabled,
     scope,
     year,
     routeId,
@@ -52,11 +133,14 @@ export const SopGuidePage: React.FC = () => {
     projects,
     tasks,
     pulseCards,
+    blockers,
     reviews,
     catchballs,
     approvals,
+    members,
     domainSnapshot,
     navigate,
+    toast,
   } = useWorkspace();
 
   const {
@@ -72,6 +156,7 @@ export const SopGuidePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<GuideTab>('overview');
   const [selectedChapterId, setSelectedChapterId] = useState<number>(() => progress.lastChapter || 1);
   const [selectedRole, setSelectedRole] = useState<SafeQmsRole>(activeRole);
+  const [showInactiveChapters, setShowInactiveChapters] = useState<boolean>(false);
 
   // Sync deep-links such as #sop/chapter-5 from HelpTip or Walkthrough
   useEffect(() => {
@@ -125,17 +210,46 @@ export const SopGuidePage: React.FC = () => {
     };
   }, [goals, kpis, initiatives, projects, tasks, pulseCards, reviews, catchballs, approvals, domainSnapshot, scope, activeRole]);
 
-  const activeChapter: SopChapter =
-    SOP_CHAPTERS.find((c) => c.id === selectedChapterId) || SOP_CHAPTERS[0];
+  const isChapterActive = (ch: SopChapter) => ch.moduleKeys.some((k) => isModuleEnabled(k));
+  const activeChapters = useMemo(
+    () => SOP_CHAPTERS.filter((ch) => ch.moduleKeys.some((k) => isModuleEnabled(k))),
+    [isModuleEnabled]
+  );
+  const inactiveCount = SOP_CHAPTERS.length - activeChapters.length;
+  const visibleChapters = showInactiveChapters ? SOP_CHAPTERS : activeChapters;
 
-  const completedChaptersCount = progress.completedChapters.length;
-  const trainingPct = Math.round((completedChaptersCount / SOP_CHAPTERS.length) * 100);
+  const activeChapter: SopChapter =
+    visibleChapters.find((c) => c.id === selectedChapterId) ||
+    SOP_CHAPTERS.find((c) => c.id === selectedChapterId) ||
+    visibleChapters[0] ||
+    SOP_CHAPTERS[0];
+
+  const activeChapterIdx = visibleChapters.findIndex((c) => c.id === activeChapter.id);
+
+  const completedChaptersCount = activeChapters.filter((ch) =>
+    progress.completedChapters.includes(ch.id)
+  ).length;
+  const trainingPct =
+    activeChapters.length > 0 ? Math.round((completedChaptersCount / activeChapters.length) * 100) : 0;
   const roleProfile =
     ROLE_TRAINING_PROFILES.find((r) => r.role === selectedRole) || ROLE_TRAINING_PROFILES[0];
   const myRoleProfile =
     ROLE_TRAINING_PROFILES.find((r) => r.role === activeRole) || ROLE_TRAINING_PROFILES[0];
 
+  const tierName =
+    packageTier === 'base'
+      ? 'Bas'
+      : packageTier === 'hoshin'
+        ? 'Hoshin'
+        : packageTier === 'enterprise'
+          ? 'Enterprise ISO'
+          : 'Anpassad';
+
   const handleOpenChapter = (chapterId: number) => {
+    const ch = SOP_CHAPTERS.find((c) => c.id === chapterId);
+    if (ch && !isChapterActive(ch)) {
+      setShowInactiveChapters(true);
+    }
     setSelectedChapterId(chapterId);
     setLastChapter(chapterId);
     setActiveTab('chapters');
@@ -147,12 +261,19 @@ export const SopGuidePage: React.FC = () => {
     label: string,
     opts?: { requiresNonBasic?: boolean; requiresGoalCreate?: boolean }
   ) => {
+    const moduleOff = !isRouteEnabled(targetRoute, enabledModules);
     const blockedBasic = opts?.requiresNonBasic && isBasic;
     const blockedCreate = opts?.requiresGoalCreate && targetRoute === 'newgoal' && !canCreateGoal;
-    if (blockedBasic || blockedCreate) {
+    if (moduleOff || blockedBasic || blockedCreate) {
       return (
         <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--muted)] whitespace-nowrap">
-          {label} ({blockedBasic ? 'Låst för Basic user' : 'Läsläge för din roll'})
+          {label} (
+          {moduleOff
+            ? 'Modul avstängd i arbetsytan'
+            : blockedBasic
+              ? 'Låst för Basic user'
+              : 'Läsläge för din roll'}
+          )
         </span>
       );
     }
@@ -199,9 +320,31 @@ export const SopGuidePage: React.FC = () => {
     const chCheckIds = ch.checklist.map((item) => item.id);
     const isChapterDone = progress.completedChapters.includes(ch.id);
     const isRoleMatch = ch.responsibleRoles.includes(activeRole);
+    const chapterEnabled = isChapterActive(ch);
 
     return (
       <div className="space-y-5">
+        {!printable && !chapterEnabled && (
+          <div className="rounded-xl border border-amber-600/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="flex items-center gap-2 min-w-0">
+              <Info className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <span>
+                <strong>Modul avstängd i denna arbetsyta ({tierName}):</strong> Kapitlet visas i förhandsvisningsläge.
+              </span>
+            </div>
+            {isActualAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('settings')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Aktivera i Inställningar</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Chapter Header */}
         <Card className="p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
@@ -442,6 +585,66 @@ export const SopGuidePage: React.FC = () => {
             )}
             <button
               type="button"
+              onClick={() => {
+                const file = downloadSystemDocumentation('html', {
+                  workspace: activeWorkspace,
+                  packageTier,
+                  enabledModules,
+                  scope,
+                  year,
+                  counts: {
+                    goals: goals.length,
+                    kpis: kpis.length,
+                    initiatives: initiatives.length,
+                    projects: projects.length,
+                    tasks: tasks.length,
+                    pulseCards: pulseCards.length,
+                    blockers: blockers.length,
+                    reviews: reviews.length,
+                    catchballs: catchballs.length,
+                    approvals: approvals.length,
+                    members: members.length,
+                  },
+                });
+                toast(`Systemdokumentation laddades ner (${file})`, 'success');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>Ladda ner dokumentation (.html)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const file = downloadSystemDocumentation('md', {
+                  workspace: activeWorkspace,
+                  packageTier,
+                  enabledModules,
+                  scope,
+                  year,
+                  counts: {
+                    goals: goals.length,
+                    kpis: kpis.length,
+                    initiatives: initiatives.length,
+                    projects: projects.length,
+                    tasks: tasks.length,
+                    pulseCards: pulseCards.length,
+                    blockers: blockers.length,
+                    reviews: reviews.length,
+                    catchballs: catchballs.length,
+                    approvals: approvals.length,
+                    members: members.length,
+                  },
+                });
+                toast(`Markdown-dokumentation laddades ner (${file})`, 'success');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Ladda ner (.md)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
             >
@@ -457,18 +660,39 @@ export const SopGuidePage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-bold text-[var(--ink)]">
-              Din utbildningsprogress · {completedChaptersCount} av {SOP_CHAPTERS.length} kapitel klara ({trainingPct} %)
+              Din utbildningsprogress · {completedChaptersCount} av {activeChapters.length} aktiva kapitel klara ({trainingPct} %)
             </div>
             <div className="text-[11px] text-[var(--muted)]">
-              Rekommenderade kapitel för <strong>{formatRoleLabel(activeRole)}</strong>: Kapitel{' '}
-              {myRoleProfile.recommendedChapters.join(', ')} · Senast besökt: Kapitel {progress.lastChapter}
+              Paketnivå: <strong>{tierName}</strong> · Rekommenderade kapitel för{' '}
+              <strong>{formatRoleLabel(activeRole)}</strong>: Kapitel{' '}
+              {myRoleProfile.recommendedChapters
+                .filter((cid) => activeChapters.some((ch) => ch.id === cid))
+                .join(', ') || '1'}
+              {inactiveCount > 0 && ` · ${inactiveCount} avstängda moduler dolda`}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {inactiveCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowInactiveChapters((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  showInactiveChapters
+                    ? 'border-teal-700 bg-teal-600/10 text-teal-800 dark:border-teal-400 dark:text-teal-200'
+                    : 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <span>
+                  {showInactiveChapters
+                    ? `Dölj avstängda (${inactiveCount})`
+                    : `Visa även avstängda moduler (+${inactiveCount})`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => handleOpenChapter(progress.lastChapter || 1)}
+              onClick={() => handleOpenChapter(activeChapters[0]?.id || 1)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
             >
               <Compass className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
@@ -499,7 +723,7 @@ export const SopGuidePage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Översikt & Processkarta', icon: Compass },
-              { id: 'chapters', label: 'Utbildningskapitel (1–10)', icon: BookOpen },
+              { id: 'chapters', label: `Utbildningskapitel (${visibleChapters.length})`, icon: BookOpen },
               { id: 'sandbox', label: 'Övnings-sandbox (6 labbar)', icon: FlaskConical },
               { id: 'roles', label: 'Rollguide (6 roller)', icon: Users },
             ] as const
@@ -592,33 +816,39 @@ export const SopGuidePage: React.FC = () => {
               onSelectChapter={handleOpenChapter}
             />
 
-            {/* 10-Chapter Directory Grid */}
+            {/* Adaptive Chapter Directory Grid */}
             <div className="space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-base font-bold tracking-tight text-[var(--ink)]">
-                  Alla 10 utbildningskapitel
+                  Utbildningskapitel ({visibleChapters.length}
+                  {inactiveCount > 0 && !showInactiveChapters ? ` aktiva i ${tierName}` : ' av 10'})
                 </h2>
                 <span className="text-xs text-[var(--muted)]">Klicka på ett kapitel för att öppna det</span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
-                {SOP_CHAPTERS.map((ch) => {
+                {visibleChapters.map((ch) => {
                   const done = progress.completedChapters.includes(ch.id);
                   const recommended = myRoleProfile.recommendedChapters.includes(ch.id);
+                  const enabled = isChapterActive(ch);
                   return (
                     <button
                       key={ch.id}
                       type="button"
                       onClick={() => handleOpenChapter(ch.id)}
                       className={`rounded-xl border p-4 text-left transition-colors cursor-pointer space-y-1.5 ${
-                        done
-                          ? 'border-emerald-600/30 bg-emerald-500/6 hover:border-emerald-600/60'
-                          : 'border-[var(--border)] bg-[var(--surface)] hover:border-teal-600/50'
+                        !enabled
+                          ? 'border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 opacity-75 hover:opacity-100'
+                          : done
+                            ? 'border-emerald-600/30 bg-emerald-500/6 hover:border-emerald-600/60'
+                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-teal-600/50'
                       }`}
                     >
                       <div className="flex items-center justify-between text-[11px] font-mono">
                         <span className="font-bold text-teal-700 dark:text-teal-300">{ch.code}</span>
-                        {done ? (
+                        {!enabled ? (
+                          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">Avstängd</span>
+                        ) : done ? (
                           <span className="text-emerald-700 dark:text-emerald-400 font-bold">Klar ✓</span>
                         ) : recommended ? (
                           <span className="text-[var(--muted)]">För din roll</span>
@@ -644,16 +874,16 @@ export const SopGuidePage: React.FC = () => {
                 <div className="space-y-1.5">
                   <div className="font-bold text-emerald-700 dark:text-emerald-300">Fullt implementerat i SafeQMS</div>
                   <ul className="space-y-1 text-[var(--muted)] list-disc pl-4">
-                    <li>Realtidssynk via Firestore med 6 roller, Scope/Horizon, ⌘K-sök och Administration (UID-team).</li>
+                    <li>Paketnivåer (Bas, Hoshin, Enterprise ISO) + individuella modulreglage per arbetsyta samt 30-sekunders startval med branschmallar.</li>
+                    <li>Fokusläge vs Fullt läge, Mitt fokus som startsida, + Snabbskapa (Mål + KPI + Initiativ i ett steg), samlad Styrning &amp; ISO och SV | EN.</li>
                     <li>3-nivå Goal Cascade, 360° X-Matrix, Strategy A3, Catchball med turordning, Formal Approvals &amp; revisionslås (v1 → v2).</li>
-                    <li>Initiatives med SQDC/TOC, Project A3 &amp; 5-Why, Project Tasks, Daily Board Tier 1–3 med Safety Cross &amp; Kanban, My Focus.</li>
-                    <li>12-mån Bowling Chart med klickbara celler, CSV KPI Import, auto-signaler till PDCA Reviews, ISO Compliance, Management Review &amp; Audit Evidence Pack.</li>
+                    <li>Initiatives med SQDC/TOC, Project A3 &amp; 5-Why, Project Tasks, Daily Board Tier 1–3 med Safety Cross, 12-mån Bowling Chart, CSV KPI Import, PDCA Reviews, ISO Compliance, Management Review &amp; Audit Evidence Pack.</li>
                   </ul>
                 </div>
                 <div className="space-y-1.5">
                   <div className="font-bold text-amber-800 dark:text-amber-300">Föreslagna framtida förbättringar (ej aktiva idag)</div>
                   <ul className="space-y-1 text-[var(--muted)] list-disc pl-4">
-                    <li>Eget UI-formulär för att skapa helt nya KPI-definitioner och mätfrekvenser utöver månatliga serier.</li>
+                    <li>Valbara KPI-mätfrekvenser utöver månatliga serier (t.ex. vecko- och kvartalsintervall).</li>
                     <li>1-klickskonvertering direkt från ett Tier 1 Pulse Card till ett nyskapat Project A3-dokument.</li>
                     <li>Fristående signeringsfält för verifierad effekt (Effectiveness Verification) på enskilda PDCA-beslut.</li>
                   </ul>
@@ -663,17 +893,18 @@ export const SopGuidePage: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: 10 GUIDED CHAPTERS */}
+        {/* TAB 2: ADAPTIVE GUIDED CHAPTERS */}
         {activeTab === 'chapters' && (
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             {/* Chapter Sidebar Index */}
             <Card className="xl:col-span-3 p-3 space-y-1">
               <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                Utbildningskapitel (1–10)
+                Utbildningskapitel ({visibleChapters.length})
               </div>
-              {SOP_CHAPTERS.map((ch) => {
+              {visibleChapters.map((ch) => {
                 const active = ch.id === activeChapter.id;
                 const done = progress.completedChapters.includes(ch.id);
+                const enabled = isChapterActive(ch);
                 return (
                   <button
                     key={ch.id}
@@ -682,7 +913,9 @@ export const SopGuidePage: React.FC = () => {
                     className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
                       active
                         ? 'bg-teal-600/12 text-teal-800 font-bold ring-1 ring-inset ring-teal-700/20 dark:bg-teal-400/12 dark:text-teal-200'
-                        : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)] font-medium'
+                        : !enabled
+                          ? 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] opacity-75'
+                          : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)] font-medium'
                     }`}
                   >
                     <span className="truncate">
@@ -691,9 +924,11 @@ export const SopGuidePage: React.FC = () => {
                       </span>
                       {ch.shortTitle}
                     </span>
-                    {done && (
+                    {!enabled ? (
+                      <span className="text-[10px] font-mono text-amber-700 dark:text-amber-300 shrink-0">Av</span>
+                    ) : done ? (
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    )}
+                    ) : null}
                   </button>
                 );
               })}
@@ -707,8 +942,10 @@ export const SopGuidePage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
-                  disabled={activeChapter.id === 1}
-                  onClick={() => handleOpenChapter(activeChapter.id - 1)}
+                  disabled={activeChapterIdx <= 0}
+                  onClick={() =>
+                    activeChapterIdx > 0 && handleOpenChapter(visibleChapters[activeChapterIdx - 1].id)
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -725,8 +962,12 @@ export const SopGuidePage: React.FC = () => {
 
                 <button
                   type="button"
-                  disabled={activeChapter.id === SOP_CHAPTERS.length}
-                  onClick={() => handleOpenChapter(activeChapter.id + 1)}
+                  disabled={activeChapterIdx < 0 || activeChapterIdx >= visibleChapters.length - 1}
+                  onClick={() =>
+                    activeChapterIdx >= 0 &&
+                    activeChapterIdx < visibleChapters.length - 1 &&
+                    handleOpenChapter(visibleChapters[activeChapterIdx + 1].id)
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                 >
                   <span>Nästa kapitel</span>

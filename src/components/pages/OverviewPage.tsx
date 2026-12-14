@@ -1,7 +1,27 @@
-import React from 'react';
-import { ArrowRight, CheckCircle2, MessageSquareMore, Plus, Target } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  BarChart3,
+  CheckCircle2,
+  GitBranch,
+  Lock,
+  MessageSquareMore,
+  Plus,
+  ShieldAlert,
+  Target,
+} from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import {
+  InjectedHierarchyData,
+  useWorkspace,
+} from '../../context/WorkspaceDataContext';
+import { isInjectedHierarchyDataActive } from '../../domain/hierarchyDevFlag';
+import {
+  buildOrgHierarchyIndex,
+  getUnitBreadcrumb,
+  isOrgWideRole,
+  selectSeparatedUnitGoals,
+} from '../../domain/orgHierarchy';
 import {
   cbCanAct,
   computeKpiStatus,
@@ -24,6 +44,387 @@ import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
 
 export const OverviewPage: React.FC = () => {
+  const { hierarchyData } = useWorkspace();
+  if (hierarchyData && isInjectedHierarchyDataActive(hierarchyData)) {
+    return <HierarchyOverviewView data={hierarchyData} />;
+  }
+  return <LegacyOverviewPage />;
+};
+
+const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data }) => {
+  const { t, tStatus } = useLanguage();
+  const { activeRole, navigate } = useWorkspace();
+  const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
+  const isOrgWide = isOrgWideRole(activeRole);
+  const isAuditor = activeRole === 'Auditor';
+
+  const defaultDrillUnitId = useMemo(() => {
+    if (isOrgWide) {
+      return data.units.find((u) => u.kind === 'organization')?.id || data.units[0]?.id || '';
+    }
+    return data.assignedUnitIds[0] || '';
+  }, [isOrgWide, data.units, data.assignedUnitIds]);
+
+  const [selectedUnitByUid, setSelectedUnitByUid] = useState<{ uid: string; unitId: string } | null>(
+    null
+  );
+  const selectedUnitId =
+    selectedUnitByUid && selectedUnitByUid.uid === data.memberUid
+      ? selectedUnitByUid.unitId
+      : defaultDrillUnitId;
+
+  const defById = useMemo(
+    () => new Map(data.kpiDefinitions.map((d) => [d.id, d])),
+    [data.kpiDefinitions]
+  );
+
+  if (!isOrgWide && data.assignedUnitIds.length === 0) {
+    return (
+      <div className="max-w-2xl mx-auto py-8" data-testid="overview-no-assignment">
+        <Card className="p-6 space-y-2 border-amber-500/40 bg-amber-500/5">
+          <div className="flex items-center gap-2 text-sm font-bold text-[var(--ink)]">
+            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{t('No unit assignment', 'Ingen enhetstilldelning')}</span>
+          </div>
+          <p className="text-xs text-[var(--muted)]">
+            {t(
+              'Your account has no assigned units. Zero records are shown and group-wide access is never granted automatically.',
+              'Ditt konto saknar tilldelade enheter. Inga poster visas och ingen automatisk koncernåtkomst ges.'
+            )}
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  const orgUnit = data.units.find((u) => u.kind === 'organization');
+  const siteUnits = data.units.filter((u) => u.kind === 'site');
+  const orgOwnGoals = orgUnit
+    ? data.allGoals.filter((g) => g.unitId === orgUnit.id)
+    : [];
+
+  const drillResult = selectedUnitId
+    ? selectSeparatedUnitGoals({
+        index,
+        principal: {
+          uid: data.memberUid,
+          role: activeRole,
+          assignedUnitIds: data.assignedUnitIds,
+        },
+        selectedUnitId,
+        goals: data.allGoals,
+      })
+    : { unitId: '', breadcrumb: '', directGoals: [], parentContextGoals: [], descendantGoals: [] };
+
+  const selectableUnits = isOrgWide
+    ? data.units
+    : data.units.filter((u) => data.assignedUnitIds.includes(u.id));
+
+  return (
+    <div
+      className="space-y-6"
+      data-testid={isOrgWide ? 'vd-overview-page' : isAuditor ? 'auditor-overview-page' : 'scoped-overview-page'}
+    >
+      <SectionHeader
+        title={
+          isOrgWide
+            ? t('Group Overview', 'Koncernöversikt')
+            : isAuditor
+              ? t('Audit Readiness Overview (Read-only)', 'Revisionsöversikt (Skrivskyddad)')
+              : t('Unit Overview', 'Enhetsöversikt')
+        }
+        subtitle={
+          isOrgWide
+            ? t(
+                'All unique goals across Group, Plants, and Departments. Group goals are counted once and each department keeps its own KPIs.',
+                'Alla unika mål över Koncern, anläggningar och avdelningar. Koncernmål räknas bara en gång och varje avdelning har egna nyckeltal.'
+              )
+            : isAuditor
+              ? t(
+                  'Auditor read-only view scoped to your assigned department.',
+                  'Revisor · endast läsläge för din tilldelade avdelning.'
+                )
+              : t(
+                  'Scoped view for your assigned departments.',
+                  'Avgränsad vy för dina tilldelade avdelningar.'
+                )
+        }
+        actions={
+          !isAuditor && !isOrgWide ? (
+            <button
+              type="button"
+              onClick={() => navigate('myfocus')}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+            >
+              {activeRole === 'Department director'
+                ? t('My Department', 'Min avdelning')
+                : t('My Work', 'Mitt arbete')}
+            </button>
+          ) : isAuditor ? (
+            <span
+              data-testid="overview-auditor-readonly-badge"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--muted)]"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{t('Auditor · read-only', 'Revisor · endast läsläge')}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('goalskpis')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>{t('Goals & KPIs', 'Mål & KPI')}</span>
+            </button>
+          )
+        }
+      />
+
+      {/* Top KPI / Rollup Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="p-4 space-y-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+            {isOrgWide
+              ? t('Total unique goals', 'Totalt unika mål')
+              : t('Visible goals', 'Synliga mål')}
+          </div>
+          <div
+            className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]"
+            data-testid="vd-unique-goals-count"
+          >
+            {data.allGoals.length}
+          </div>
+          <div className="text-[11px] text-[var(--muted)]">
+            {t(
+              'Every goal is counted once — group goals are never counted twice',
+              'Varje mål räknas bara en gång — koncernmål räknas aldrig två gånger'
+            )}
+          </div>
+        </Card>
+
+        <Card className="p-4 space-y-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+            {t('Group-level goals', 'Egna koncernmål')}
+          </div>
+          <div
+            className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]"
+            data-testid="vd-org-goals-count"
+          >
+            {orgOwnGoals.length}
+          </div>
+          <div className="text-[11px] text-[var(--muted)]">
+            {t(
+              'Shown on plants and departments, counted once in group overview',
+              'Visas på anläggningar och avdelningar men räknas bara en gång här'
+            )}
+          </div>
+        </Card>
+
+        {siteUnits.slice(0, 2).map((site) => {
+          const siteSubtreeIds = new Set<string>([site.id]);
+          for (const u of data.units) {
+            if (u.parentId === site.id) siteSubtreeIds.add(u.id);
+          }
+          const siteOwnCount = data.allGoals.filter((g) => siteSubtreeIds.has(g.unitId)).length;
+          return (
+            <Card key={site.id} className="p-4 space-y-1" data-testid={`vd-site-card-${site.id}`}>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                {getUnitBreadcrumb(index, site.id)}
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]">
+                {siteOwnCount}
+              </div>
+              <div className="text-[11px] text-[var(--muted)]">
+                {t('own goals', 'egna mål')} · +{orgOwnGoals.length}{' '}
+                {t('group goals (not counted twice)', 'koncernmål (räknas inte två gånger)')}
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Interactive Unit Drill-down */}
+      <Card className="p-5 space-y-4" data-testid="vd-unit-drilldown">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[var(--ink)] flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+              <span>{t('Choose plant or department', 'Välj anläggning eller avdelning')}</span>
+            </h2>
+            <p className="text-[11px] text-[var(--muted)]">
+              {t(
+                'Select a plant or department to see its own goals separately from parent and sub-unit goals.',
+                'Välj en anläggning eller avdelning för att se egna mål separat från överordnade och underordnade mål.'
+              )}
+            </p>
+          </div>
+          {selectedUnitId && (
+            <span
+              data-testid="vd-selected-breadcrumb"
+              className="font-mono text-xs font-semibold text-teal-800 dark:text-teal-300"
+            >
+              {getUnitBreadcrumb(index, selectedUnitId)}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {selectableUnits.map((u) => {
+            const active = u.id === selectedUnitId;
+            return (
+              <button
+                key={u.id}
+                type="button"
+                data-testid={`vd-drill-${u.id}`}
+                aria-pressed={active}
+                onClick={() => setSelectedUnitByUid({ uid: data.memberUid, unitId: u.id })}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                    : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 text-[var(--ink)] hover:border-teal-600/50'
+                }`}
+              >
+                {getUnitBreadcrumb(index, u.id)}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+          <div className="rounded-lg border border-[var(--border)] p-4 space-y-2" data-testid="vd-drill-own-goals">
+            <h3 className="text-xs font-bold text-[var(--ink)]">
+              {t('Own goals', 'Egna mål')} ({drillResult.directGoals.length})
+            </h3>
+            {drillResult.directGoals.length === 0 ? (
+              <p className="text-xs text-[var(--muted)]">{t('None', 'Inga')}</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {drillResult.directGoals.map((g) => (
+                  <li key={g.id} className="text-xs rounded-md bg-[var(--surface-subtle)]/60 px-2.5 py-2">
+                    <div className="font-semibold text-[var(--ink)]">{g.title}</div>
+                    <div className="text-[11px] text-[var(--muted)] flex items-center justify-between gap-2 mt-0.5">
+                      <span>{getUnitBreadcrumb(index, g.unitId)}</span>
+                      <StatusBadge label={tStatus(g.approval)} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div
+            className="rounded-lg border border-dashed border-[var(--border-strong)] p-4 space-y-2"
+            data-testid="vd-drill-parent-goals"
+          >
+            <h3 className="text-xs font-bold text-[var(--ink)]">
+              {t('Parent goals', 'Överordnade mål')} ({drillResult.parentContextGoals.length})
+            </h3>
+            {drillResult.parentContextGoals.length === 0 ? (
+              <p className="text-xs text-[var(--muted)]">
+                {t('No parent goals above this selection.', 'Inga överordnade mål ovanför detta val.')}
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {drillResult.parentContextGoals.map((g) => (
+                  <li key={g.id} className="text-xs rounded-md bg-[var(--surface-subtle)]/40 px-2.5 py-2">
+                    <div className="font-semibold text-[var(--ink)]">{g.title}</div>
+                    <div className="text-[11px] text-[var(--muted)]">
+                      {getUnitBreadcrumb(index, g.unitId)} · {t('Not counted twice', 'Räknas inte två gånger')}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-[var(--border)] p-4 space-y-2" data-testid="vd-drill-child-goals">
+            <h3 className="text-xs font-bold text-[var(--ink)]">
+              {t('Sub-unit goals', 'Underordnade mål')} ({drillResult.descendantGoals.length})
+            </h3>
+            {drillResult.descendantGoals.length === 0 ? (
+              <p className="text-xs text-[var(--muted)]">
+                {t('No sub-unit goals under this selection.', 'Inga underordnade mål under detta val.')}
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {drillResult.descendantGoals.map((g) => (
+                  <li key={g.id} className="text-xs rounded-md bg-[var(--surface-subtle)]/60 px-2.5 py-2">
+                    <div className="font-semibold text-[var(--ink)]">{g.title}</div>
+                    <div className="text-[11px] text-[var(--muted)] flex items-center justify-between gap-2 mt-0.5">
+                      <span>{getUnitBreadcrumb(index, g.unitId)}</span>
+                      <StatusBadge label={tStatus(g.approval)} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </Card>
+
+      {/* Separate Per-Unit KPI Series */}
+      <Card className="p-5 space-y-3" data-testid="vd-kpi-series">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[var(--ink)]">
+              {t('KPIs per plant and department', 'Nyckeltal per anläggning och avdelning')}
+            </h2>
+            <p className="text-[11px] text-[var(--muted)]">
+              {t(
+                'Shared KPI definition, but each department keeps its own targets and actuals with no automatic averaging.',
+                'Gemensam definition, men varje avdelning har eget målvärde och eget utfall utan automatisk omräkning mellan anläggningar.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[var(--surface-subtle)] text-[var(--muted)] border-b border-[var(--border)]">
+              <tr>
+                <th className="px-3 py-2 font-semibold">{t('KPI', 'Nyckeltal')}</th>
+                <th className="px-3 py-2 font-semibold">{t('Plant / department', 'Anläggning / avdelning')}</th>
+                <th className="px-3 py-2 font-semibold">{t('Actual Feb 2027', 'Utfall feb 2027')}</th>
+                <th className="px-3 py-2 font-semibold">{t('Target Feb 2027', 'Mål feb 2027')}</th>
+                <th className="px-3 py-2 font-semibold">{t('Reporting', 'Rapportering')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {data.kpiSeries.map((ser) => {
+                const def = defById.get(ser.definitionId);
+                return (
+                  <tr key={ser.id} data-testid={`vd-kpi-row-${ser.id}`}>
+                    <td className="px-3 py-2.5 font-semibold text-[var(--ink)]">
+                      {def?.code || ser.definitionId} · {def?.name || ser.definitionId}
+                    </td>
+                    <td className="px-3 py-2.5 text-[var(--muted)]">
+                      {getUnitBreadcrumb(index, ser.unitId)}
+                    </td>
+                    <td
+                      className="px-3 py-2.5 font-mono font-bold tabular-nums text-[var(--ink)]"
+                      data-testid={`vd-kpi-actual-${ser.id}`}
+                    >
+                      {ser.values[1] ?? '—'} {def?.unit || ''}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono tabular-nums text-[var(--muted)]">
+                      {ser.targets[1] ?? '—'} {def?.unit || ''}
+                    </td>
+                    <td className="px-3 py-2.5 text-[11px] text-[var(--muted)]">
+                      {t('Reported per unit (no auto-average)', 'Eget utfall per avdelning')}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+};
+
+const LegacyOverviewPage: React.FC = () => {
   const { t, tScope } = useLanguage();
   const {
     scope,
@@ -37,6 +438,7 @@ export const OverviewPage: React.FC = () => {
     activities,
     isoStandards,
     activeRole,
+    enabledModules,
     domainSnapshot,
     navigate,
     toggleTaskStatus,
@@ -90,13 +492,15 @@ export const OverviewPage: React.FC = () => {
             >
               {t('My Focus', 'Mitt fokus')}
             </button>
-            <button
-              type="button"
-              onClick={() => navigate('daily')}
-              className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
-            >
-              Daily Board
-            </button>
+            {enabledModules.dailyBoard && (
+              <button
+                type="button"
+                onClick={() => navigate('daily')}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+              >
+                Daily Board
+              </button>
+            )}
             {roleCan(activeRole, 'goalCreate', null, { goals, initiatives }) ? (
               <button
                 type="button"
@@ -106,7 +510,7 @@ export const OverviewPage: React.FC = () => {
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('Quick Create', 'Snabbskapa')}</span>
               </button>
-            ) : (
+            ) : enabledModules.xMatrix ? (
               <button
                 type="button"
                 onClick={() => navigate('governance', 'matrix')}
@@ -114,7 +518,7 @@ export const OverviewPage: React.FC = () => {
               >
                 {t('Open X-Matrix', 'Öppna X-Matrix')}
               </button>
-            )}
+            ) : null}
           </div>
         }
       />
@@ -220,13 +624,15 @@ export const OverviewPage: React.FC = () => {
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {[
-              { step: t('01 Define', '01 Definiera'), label: t('Pillars & Goals', 'Pelare & Mål'), route: 'pillars' as const, meta: `${orgGoals.length} ${t('pillars', 'pelare')}` },
-              { step: t('02 Align', '02 Koppla'), label: 'X-Matrix 360°', route: 'matrix' as const, meta: `${relations.length} ${t('links', 'kopplingar')}` },
-              { step: t('03 Negotiate', '03 Förankra'), label: 'Catchball', route: 'catchball' as const, meta: `${actionableCatchballs.length} ${t('your turn', 'din tur')}` },
-              { step: t('04 Deliver', '04 Genomför'), label: t('Initiatives & A3', 'Initiativ & A3'), route: 'projects' as const, meta: `${avgInitProgress}% ${t('avg', 'snitt')}` },
-              { step: t('05 Daily', '05 Dagligt'), label: t('Tier 1–3 Pulse', 'Puls Nivå 1–3'), route: 'daily' as const, meta: 'Safety & Kanban' },
-              { step: t('06 Assure', '06 Säkra'), label: 'PDCA & ISO', route: 'evidence' as const, meta: `${approvals.filter((a) => a.status === 'Pending').length} ${t('pending', 'väntar')}` },
-            ].map((item) => (
+              { step: t('01 Define', '01 Definiera'), label: t('Pillars & Goals', 'Pelare & Mål'), route: 'pillars' as const, meta: `${orgGoals.length} ${t('pillars', 'pelare')}`, visible: true },
+              { step: t('02 Align', '02 Koppla'), label: 'X-Matrix 360°', route: 'matrix' as const, meta: `${relations.length} ${t('links', 'kopplingar')}`, visible: enabledModules.xMatrix },
+              { step: t('03 Negotiate', '03 Förankra'), label: 'Catchball', route: 'catchball' as const, meta: `${actionableCatchballs.length} ${t('your turn', 'din tur')}`, visible: enabledModules.catchball },
+              { step: t('04 Deliver', '04 Genomför'), label: t('Initiatives & A3', 'Initiativ & A3'), route: 'projects' as const, meta: `${avgInitProgress}% ${t('avg', 'snitt')}`, visible: true },
+              { step: t('05 Daily', '05 Dagligt'), label: t('Tier 1–3 Pulse', 'Puls Nivå 1–3'), route: 'daily' as const, meta: 'Safety & Kanban', visible: enabledModules.dailyBoard },
+              { step: t('06 Assure', '06 Säkra'), label: 'PDCA & ISO', route: 'evidence' as const, meta: `${approvals.filter((a) => a.status === 'Pending').length} ${t('pending', 'väntar')}`, visible: enabledModules.iso },
+            ]
+              .filter((item) => item.visible)
+              .map((item) => (
               <button
                 key={item.step}
                 type="button"

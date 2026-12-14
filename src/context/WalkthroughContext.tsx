@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AppRoute, SafeQmsRole } from '../types/safeqms';
-import { useWorkspace } from './WorkspaceContext';
+import { useWorkspace } from './WorkspaceDataContext';
 
 export interface WalkthroughStep {
   id: string;

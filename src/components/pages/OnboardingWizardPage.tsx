@@ -15,6 +15,7 @@ import {
   Plus,
   Rocket,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -23,8 +24,10 @@ import {
   EscalationTier,
   PulseCard,
   SqdcMatrix,
+  WorkspaceModuleKey,
   formatRoleLabel,
 } from '../../types/safeqms';
+import { isRouteEnabled } from '../../domain/moduleConfig';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useWalkthrough } from '../../context/WalkthroughContext';
 import {
@@ -38,6 +41,7 @@ import {
   roleCan,
 } from '../../domain/syncEngine';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
+import { WorkspaceStarterModal } from '../ui/WorkspaceStarterModal';
 
 interface OnboardingStepDef {
   step: number;
@@ -45,6 +49,7 @@ interface OnboardingStepDef {
   group: string;
   title: string;
   shortTitle: string;
+  moduleKeys: WorkspaceModuleKey[];
   moduleName: string;
   targetRoute: AppRoute;
   sopChapter: number;
@@ -60,6 +65,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Grund & Mätning',
     title: 'Arbetsyta, Scope & Teamroller',
     shortTitle: 'Arbetsyta & Team',
+    moduleKeys: ['core'],
     moduleName: 'Team & Workspace Settings',
     targetRoute: 'settings',
     sopChapter: 1,
@@ -74,6 +80,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Grund & Mätning',
     title: 'Skapa första mätbara KPI:n',
     shortTitle: 'Första KPI:n',
+    moduleKeys: ['core'],
     moduleName: 'KPIs & Bowling Chart',
     targetRoute: 'kpis',
     sopChapter: 8,
@@ -88,6 +95,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 1 · Strategisk styrning',
     title: 'Skapa strategiskt toppmål (Organization) + ISO 6.2',
     shortTitle: 'Strategiskt toppmål',
+    moduleKeys: ['core'],
     moduleName: 'Strategic Pillars',
     targetRoute: 'pillars',
     sopChapter: 2,
@@ -102,6 +110,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 1 · Strategisk styrning',
     title: 'Bryt ner i Goal Cascade (Site → Department)',
     shortTitle: 'Goal Cascade',
+    moduleKeys: ['core'],
     moduleName: 'Goal Cascade',
     targetRoute: 'cascade',
     sopChapter: 3,
@@ -116,6 +125,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 1 · Strategisk styrning',
     title: 'Catchball-förhandling & Formellt godkännande',
     shortTitle: 'Catchball & Approval',
+    moduleKeys: ['catchball', 'approvals'],
     moduleName: 'Catchball & Formal Approvals',
     targetRoute: 'approvals',
     sopChapter: 5,
@@ -130,6 +140,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 2 · Taktiskt genomförande',
     title: 'Skapa förbättringsinitiativ & SQDC-prioritering',
     shortTitle: 'Initiativ & SQDC',
+    moduleKeys: ['core'],
     moduleName: 'Initiatives & Projects',
     targetRoute: 'projects',
     sopChapter: 6,
@@ -144,6 +155,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 2 · Taktiskt genomförande',
     title: 'Koppla ihop 360° X-Matrix (Initiativ ↔ KPI ↔ Ägare)',
     shortTitle: '360° X-Matrix',
+    moduleKeys: ['xMatrix'],
     moduleName: 'Hoshin 360° X-Matrix',
     targetRoute: 'matrix',
     sopChapter: 4,
@@ -158,6 +170,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 2 · Taktiskt genomförande',
     title: 'Project A3, 5-Why & Konkreta Project Tasks',
     shortTitle: 'Project A3 & Tasks',
+    moduleKeys: ['core'],
     moduleName: 'Project A3 & 5-Why',
     targetRoute: 'projects',
     sopChapter: 6,
@@ -172,6 +185,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 3 · Daglig drift',
     title: 'Aktivera Daily Board (Safety Cross & Pulse Card)',
     shortTitle: 'Daily Board Tier 1–3',
+    moduleKeys: ['dailyBoard'],
     moduleName: 'Daily Management Board',
     targetRoute: 'daily',
     sopChapter: 7,
@@ -186,6 +200,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 4 · Uppföljning & ISO',
     title: 'Registrera KPI-utfall i Bowling Chart',
     shortTitle: 'KPI-utfall',
+    moduleKeys: ['core'],
     moduleName: 'KPIs & Bowling Chart',
     targetRoute: 'kpis',
     sopChapter: 8,
@@ -200,6 +215,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 4 · Uppföljning & ISO',
     title: 'Dokumentera PDCA Review & Åtgärdsbeslut',
     shortTitle: 'PDCA Review',
+    moduleKeys: ['pdca'],
     moduleName: 'PDCA Reviews',
     targetRoute: 'reviews',
     sopChapter: 9,
@@ -214,6 +230,7 @@ const ONBOARDING_STEPS: OnboardingStepDef[] = [
     group: 'Nivå 4 · Uppföljning & ISO',
     title: 'Management Review (ISO 9.3) & Audit Evidence Pack',
     shortTitle: 'ISO & Audit Evidence',
+    moduleKeys: ['iso'],
     moduleName: 'Management Review & Audit Pack',
     targetRoute: 'management',
     sopChapter: 10,
@@ -230,6 +247,9 @@ export const OnboardingWizardPage: React.FC = () => {
   const {
     activeWorkspace,
     workspaces,
+    enabledModules,
+    packageTier,
+    isModuleEnabled,
     members,
     scope,
     year,
@@ -284,6 +304,8 @@ export const OnboardingWizardPage: React.FC = () => {
   const [activeStep, setActiveStep] = useState<number>(1);
   const [step1Confirmed, setStep1Confirmed] = useState<boolean>(false);
   const [busy, setBusy] = useState(false);
+  const [showInactiveSteps, setShowInactiveSteps] = useState(false);
+  const [starterOpen, setStarterOpen] = useState(false);
 
   // Step 1: Blank Workspace Creation
   const [newCustomerName, setNewCustomerName] = useState('');
@@ -505,16 +527,45 @@ export const OnboardingWizardPage: React.FC = () => {
     hasMgmtReview,
   ]);
 
-  const completedCount = useMemo(
-    () => ONBOARDING_STEPS.filter((s) => stepDoneMap[s.step]).length,
-    [stepDoneMap]
+  const isStepActive = (s: OnboardingStepDef) => s.moduleKeys.some((k) => isModuleEnabled(k));
+  const activeSteps = useMemo(
+    () => ONBOARDING_STEPS.filter((s) => s.moduleKeys.some((k) => isModuleEnabled(k))),
+    [isModuleEnabled]
   );
-  const progressPct = Math.round((completedCount / ONBOARDING_STEPS.length) * 100);
+  const inactiveStepCount = ONBOARDING_STEPS.length - activeSteps.length;
+  const visibleSteps = showInactiveSteps ? ONBOARDING_STEPS : activeSteps;
+
+  const tierName =
+    packageTier === 'base'
+      ? 'Bas'
+      : packageTier === 'hoshin'
+        ? 'Hoshin'
+        : packageTier === 'enterprise'
+          ? 'Enterprise ISO'
+          : 'Anpassad';
+
+  useEffect(() => {
+    if (!showInactiveSteps && !activeSteps.some((s) => s.step === activeStep) && activeSteps.length > 0) {
+      setActiveStep(activeSteps[0].step);
+    }
+  }, [showInactiveSteps, activeSteps, activeStep]);
+
+  const completedCount = useMemo(
+    () => activeSteps.filter((s) => stepDoneMap[s.step]).length,
+    [stepDoneMap, activeSteps]
+  );
+  const progressPct =
+    activeSteps.length > 0 ? Math.round((completedCount / activeSteps.length) * 100) : 0;
   const firstIncompleteStep =
-    ONBOARDING_STEPS.find((s) => !stepDoneMap[s.step])?.step || 12;
+    activeSteps.find((s) => !stepDoneMap[s.step])?.step || activeSteps[activeSteps.length - 1]?.step || 1;
 
   const currentStepDef =
-    ONBOARDING_STEPS.find((s) => s.step === activeStep) || ONBOARDING_STEPS[0];
+    visibleSteps.find((s) => s.step === activeStep) ||
+    ONBOARDING_STEPS.find((s) => s.step === activeStep) ||
+    visibleSteps[0] ||
+    ONBOARDING_STEPS[0];
+  const currentVisibleIdx = visibleSteps.findIndex((s) => s.step === currentStepDef.step);
+  const currentStepEnabled = isStepActive(currentStepDef);
 
   const isBlankWorkspace = goals.length === 0 && kpis.length === 0 && initiatives.length === 0;
   const canLeadWrite = activeRole === 'Administratör' || leadershipRole(activeRole);
@@ -522,9 +573,13 @@ export const OnboardingWizardPage: React.FC = () => {
   const canApprove = roleCan(activeRole, 'approve', null, { goals, initiatives });
 
   const openModuleWithHandHold = (route: AppRoute, id?: string) => {
+    if (!isRouteEnabled(route, enabledModules)) {
+      toast('Den här modulen är avstängd i arbetsytan — aktivera den i Inställningar', 'info');
+      return;
+    }
     setOnboardingBanner({
       step: currentStepDef.step,
-      total: ONBOARDING_STEPS.length,
+      total: activeSteps.length,
       title: currentStepDef.title,
       instruction: currentStepDef.moduleInstruction,
     });
@@ -532,16 +587,24 @@ export const OnboardingWizardPage: React.FC = () => {
   };
 
   // --- Handlers ---
+  const parseNum = (v: string | number, fallback = 0) => {
+    const n = Number(String(v ?? '').trim().replace(',', '.'));
+    return Number.isFinite(n) ? n : fallback;
+  };
+
   const handleCreateBlankWs = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCustomerName.trim() || busy) return;
     setBusy(true);
-    const wsId = await createBlankWorkspace(newCustomerName);
-    setBusy(false);
-    if (wsId) {
-      setNewCustomerName('');
-      setStep1Confirmed(true);
-      setActiveStep(2);
+    try {
+      const wsId = await createBlankWorkspace(newCustomerName);
+      if (wsId) {
+        setNewCustomerName('');
+        setStep1Confirmed(true);
+        setActiveStep(2);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -549,19 +612,22 @@ export const OnboardingWizardPage: React.FC = () => {
     e.preventDefault();
     if (!kpiName.trim() || busy) return;
     setBusy(true);
-    const id = await createKpi({
-      name: kpiName,
-      unit: kpiUnit || '%',
-      direction: kpiDir,
-      tolerance: Number(kpiTol || 0),
-      monthlyTarget: Number(kpiTarget || 0),
-      source: 'Kunduppstart · SafeQMS',
-    });
-    setBusy(false);
-    if (id) {
-      setKpiName('');
-      setOrgKpi(id);
-      setSiteKpi(id);
+    try {
+      const id = await createKpi({
+        name: kpiName,
+        unit: kpiUnit || '%',
+        direction: kpiDir,
+        tolerance: parseNum(kpiTol, 0),
+        monthlyTarget: parseNum(kpiTarget, 0),
+        source: 'Kunduppstart · SafeQMS',
+      });
+      if (id) {
+        setKpiName('');
+        setOrgKpi(id);
+        setSiteKpi(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -570,31 +636,34 @@ export const OnboardingWizardPage: React.FC = () => {
     if (!orgTitle.trim() || !orgKpi || busy) return;
     const kObj = kpiById(kpis, orgKpi);
     setBusy(true);
-    const id = await saveGoal(undefined, {
-      title: orgTitle.trim(),
-      level: 'Organization',
-      parent: '',
-      owner: orgOwner.trim() || 'Executive Management',
-      year: `${year}–${Number(year) + 2}`,
-      kpi: orgKpi,
-      baseline: Number(orgBaseline || 0),
-      target: Number(orgTarget || 0),
-      unit: kObj?.unit || '%',
-      status: 'Active',
-      description: orgWhat.trim(),
-      planWhat: orgWhat.trim(),
-      resources: orgResources.trim(),
-      planDue: orgDue,
-      evaluation: orgEval.trim(),
-      isoRefs: [orgIsoRef],
-      riskRefs: 'RISK-OPS-01',
-      processRefs: 'PR-MANUF-01',
-      evidenceRefs: 'DOC-STRAT-2027',
-    });
-    setBusy(false);
-    if (id) {
-      setOrgTitle('');
-      setSiteParent(id);
+    try {
+      const id = await saveGoal(undefined, {
+        title: orgTitle.trim(),
+        level: 'Organization',
+        parent: '',
+        owner: orgOwner.trim() || 'Executive Management',
+        year: `${year}–${Number(year) + 2}`,
+        kpi: orgKpi,
+        baseline: parseNum(orgBaseline, 0),
+        target: parseNum(orgTarget, 0),
+        unit: kObj?.unit || '%',
+        status: 'Active',
+        description: orgWhat.trim(),
+        planWhat: orgWhat.trim(),
+        resources: orgResources.trim(),
+        planDue: orgDue,
+        evaluation: orgEval.trim(),
+        isoRefs: [orgIsoRef],
+        riskRefs: 'RISK-OPS-01',
+        processRefs: 'PR-MANUF-01',
+        evidenceRefs: 'DOC-STRAT-2027',
+      });
+      if (id) {
+        setOrgTitle('');
+        setSiteParent(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -603,31 +672,34 @@ export const OnboardingWizardPage: React.FC = () => {
     if (!siteTitle.trim() || !siteParent || !siteKpi || busy) return;
     const kObj = kpiById(kpis, siteKpi);
     setBusy(true);
-    const id = await saveGoal(undefined, {
-      title: siteTitle.trim(),
-      level: siteLevel,
-      parent: siteParent,
-      owner: siteOwner.trim() || 'Site Manager',
-      year,
-      kpi: siteKpi,
-      baseline: Number(orgBaseline || 55),
-      target: Number(siteTarget || 0),
-      unit: kObj?.unit || '%',
-      status: 'Active',
-      description: `Årligt site-mål nedbrutet från ${siteParent}.`,
-      planWhat: `Genomför lokala förbättringsinitiativ för att nå ${siteTarget} ${kObj?.unit || '%'} på ${siteLevel}.`,
-      resources: 'Site-ledning, produktionsteknik och underhållsteam',
-      planDue: `${year}-12-31`,
-      evaluation: 'Månadsvis uppföljning i Bowling Chart och Tier 2 Scorecard',
-      isoRefs: ['req-9001-6.2'],
-      riskRefs: 'RISK-SITE-01',
-      processRefs: 'PR-SITE-01',
-      evidenceRefs: 'DOC-SITE-PLAN',
-    });
-    setBusy(false);
-    if (id) {
-      setSiteTitle('');
-      setDeptParent(id);
+    try {
+      const id = await saveGoal(undefined, {
+        title: siteTitle.trim(),
+        level: siteLevel,
+        parent: siteParent,
+        owner: siteOwner.trim() || 'Site Manager',
+        year,
+        kpi: siteKpi,
+        baseline: parseNum(orgBaseline, 55),
+        target: parseNum(siteTarget, 0),
+        unit: kObj?.unit || '%',
+        status: 'Active',
+        description: `Årligt site-mål nedbrutet från ${siteParent}.`,
+        planWhat: `Genomför lokala förbättringsinitiativ för att nå ${siteTarget} ${kObj?.unit || '%'} på ${siteLevel}.`,
+        resources: 'Site-ledning, produktionsteknik och underhållsteam',
+        planDue: `${year}-12-31`,
+        evaluation: 'Månadsvis uppföljning i Bowling Chart och Tier 2 Scorecard',
+        isoRefs: ['req-9001-6.2'],
+        riskRefs: 'RISK-SITE-01',
+        processRefs: 'PR-SITE-01',
+        evidenceRefs: 'DOC-SITE-PLAN',
+      });
+      if (id) {
+        setSiteTitle('');
+        setDeptParent(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -636,31 +708,34 @@ export const OnboardingWizardPage: React.FC = () => {
     if (!deptTitle.trim() || !deptParent || !deptKpi || busy) return;
     const kObj = kpiById(kpis, deptKpi);
     setBusy(true);
-    const id = await saveGoal(undefined, {
-      title: deptTitle.trim(),
-      level: deptLevel,
-      parent: deptParent,
-      owner: deptOwner.trim() || 'Production Manager',
-      year,
-      kpi: deptKpi,
-      baseline: 60,
-      target: Number(deptTarget || 0),
-      unit: kObj?.unit || '%',
-      status: 'Active',
-      description: `Avdelningsmål nedbrutet från ${deptParent}.`,
-      planWhat: `Dagliga förbättringar, standardiserat arbetssätt och SMED/TPM inom ${deptLevel}.`,
-      resources: 'Avdelningschef, teamledare och operatörer (2h/vecka)',
-      planDue: `${year}-11-30`,
-      evaluation: 'Veckovis skiftuppföljning och månadsvis KPI i Bowling Chart',
-      isoRefs: ['req-9001-6.2', 'req-9001-8.5'],
-      riskRefs: 'RISK-DEPT-01',
-      processRefs: 'PR-PROD-01',
-      evidenceRefs: 'DOC-DEPT-PLAN',
-    });
-    setBusy(false);
-    if (id) {
-      setDeptTitle('');
-      setInitGoal(id);
+    try {
+      const id = await saveGoal(undefined, {
+        title: deptTitle.trim(),
+        level: deptLevel,
+        parent: deptParent,
+        owner: deptOwner.trim() || 'Production Manager',
+        year,
+        kpi: deptKpi,
+        baseline: 60,
+        target: parseNum(deptTarget, 0),
+        unit: kObj?.unit || '%',
+        status: 'Active',
+        description: `Avdelningsmål nedbrutet från ${deptParent}.`,
+        planWhat: `Dagliga förbättringar, standardiserat arbetssätt och SMED/TPM inom ${deptLevel}.`,
+        resources: 'Avdelningschef, teamledare och operatörer (2h/vecka)',
+        planDue: `${year}-11-30`,
+        evaluation: 'Veckovis skiftuppföljning och månadsvis KPI i Bowling Chart',
+        isoRefs: ['req-9001-6.2', 'req-9001-8.5'],
+        riskRefs: 'RISK-DEPT-01',
+        processRefs: 'PR-PROD-01',
+        evidenceRefs: 'DOC-DEPT-PLAN',
+      });
+      if (id) {
+        setDeptTitle('');
+        setInitGoal(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -668,23 +743,26 @@ export const OnboardingWizardPage: React.FC = () => {
     e.preventDefault();
     if (!initTitle.trim() || !initGoal || busy) return;
     setBusy(true);
-    const id = await createInitiative({
-      title: initTitle.trim(),
-      owner: initOwner.trim() || 'Production Manager',
-      goal: initGoal,
-      status: 'On track',
-      progress: 0,
-      budget: initBudget.trim() || '150 000 kr',
-      description: `Förbättringsinitiativ kopplat till ${initGoal}.`,
-      sqdc: initSqdc,
-      valueStream: initValueStream.trim() || 'Huvudflöde / Flaskhals',
-      isBottleneck: initBottleneck,
-    });
-    setBusy(false);
-    if (id) {
-      setInitTitle('');
-      setMxInitId(id);
-      setProjInit(id);
+    try {
+      const id = await createInitiative({
+        title: initTitle.trim(),
+        owner: initOwner.trim() || 'Production Manager',
+        goal: initGoal,
+        status: 'On track',
+        progress: 0,
+        budget: initBudget.trim() || '150 000 kr',
+        description: `Förbättringsinitiativ kopplat till ${initGoal}.`,
+        sqdc: initSqdc,
+        valueStream: initValueStream.trim() || 'Huvudflöde / Flaskhals',
+        isBottleneck: initBottleneck,
+      });
+      if (id) {
+        setInitTitle('');
+        setMxInitId(id);
+        setProjInit(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -692,38 +770,44 @@ export const OnboardingWizardPage: React.FC = () => {
     e.preventDefault();
     if (!mxInitId || !mxKpiId || busy) return;
     setBusy(true);
-    await setMatrixRelationStrength(mxInitId, mxKpiId, mxStrength, 'Kopplad via Ny kund-uppstart');
-    if (mxOwnerName.trim()) {
-      await setKpiOwnerStrength(mxKpiId, mxOwnerName.trim(), mxOwnerStrength, 'Huvudansvarig KPI-ägare');
+    try {
+      await setMatrixRelationStrength(mxInitId, mxKpiId, mxStrength, 'Kopplad via Ny kund-uppstart');
+      if (mxOwnerName.trim()) {
+        await setKpiOwnerStrength(mxKpiId, mxOwnerName.trim(), mxOwnerStrength, 'Huvudansvarig KPI-ägare');
+      }
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   const handleCreateProjectA3 = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!projTitle.trim() || !projInit || busy) return;
     setBusy(true);
-    const id = await createProjectA3({
-      title: projTitle.trim(),
-      initiative: projInit,
-      owner: projOwner.trim() || 'Process Engineer',
-      escalationTier: projTier,
-      problem: projProblem.trim() || 'Långa ställtider och oplanerade stopp sänker tillgängligheten.',
-      current: projCurrent.trim() || 'Genomsnittlig ställtid 60 min/byte.',
-      target: projTargetText.trim() || 'Genomsnittlig ställtid ≤ 42 min (-30 %) inom Q3.',
-      root: projRoot.trim() || 'Saknad standardiserad verktygsvagn och extern förberedelse före stopp.',
-      fiveWhys: [
-        { level: 1, question: 'Varför tar omställningen 60 minuter?', answer: 'Operatören letar verktyg och väntar på uppvärmning efter stopp.' },
-        { level: 2, question: 'Varför saknas verktyg vid maskinen?', answer: 'Verktyg delas mellan linjer utan skuggtavla eller standardvagn.' },
-        { level: 3, question: 'Varför finns ingen standardvagn?', answer: 'SMED-standard för externt förberedelsearbete saknas idag.' },
-      ],
-      counter: projCounter.trim() || 'Inför SMED-vagn, skuggtavla och standardiserad checklista före stopp.',
-      learning: 'Standardisera arbetssättet och följ upp varje skift på Daily Board.',
-    });
-    setBusy(false);
-    if (id) {
-      setProjTitle('');
-      setTaskProjId(id);
+    try {
+      const id = await createProjectA3({
+        title: projTitle.trim(),
+        initiative: projInit,
+        owner: projOwner.trim() || 'Process Engineer',
+        escalationTier: projTier,
+        problem: projProblem.trim() || 'Långa ställtider och oplanerade stopp sänker tillgängligheten.',
+        current: projCurrent.trim() || 'Genomsnittlig ställtid 60 min/byte.',
+        target: projTargetText.trim() || 'Genomsnittlig ställtid ≤ 42 min (-30 %) inom Q3.',
+        root: projRoot.trim() || 'Saknad standardiserad verktygsvagn och extern förberedelse före stopp.',
+        fiveWhys: [
+          { level: 1, question: 'Varför tar omställningen 60 minuter?', answer: 'Operatören letar verktyg och väntar på uppvärmning efter stopp.' },
+          { level: 2, question: 'Varför saknas verktyg vid maskinen?', answer: 'Verktyg delas mellan linjer utan skuggtavla eller standardvagn.' },
+          { level: 3, question: 'Varför finns ingen standardvagn?', answer: 'SMED-standard för externt förberedelsearbete saknas idag.' },
+        ],
+        counter: projCounter.trim() || 'Inför SMED-vagn, skuggtavla och standardiserad checklista före stopp.',
+        learning: 'Standardisera arbetssättet och följ upp varje skift på Daily Board.',
+      });
+      if (id) {
+        setProjTitle('');
+        setTaskProjId(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -731,52 +815,70 @@ export const OnboardingWizardPage: React.FC = () => {
     e.preventDefault();
     if (!taskProjId || !taskTitle.trim() || busy) return;
     setBusy(true);
-    await addProjectTask(taskProjId, taskTitle.trim(), taskOwner.trim() || 'Team Leader', `${year}-06-30`);
-    setBusy(false);
-    setTaskTitle('');
+    try {
+      await addProjectTask(taskProjId, taskTitle.trim(), taskOwner.trim() || 'Team Leader', `${year}-06-30`);
+      setTaskTitle('');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCreatePulseCard = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pulseTitle.trim() || busy) return;
     setBusy(true);
-    await createPulseCard({
-      title: pulseTitle.trim(),
-      routeType: pulseRoute,
-      kpi: pulseKpi || kpis[0]?.id || '',
-      owner: pulseOwner.trim() || 'Team Leader',
-      details: 'Skapad via daglig styrning under kunduppstart.',
-      due: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-    });
-    setBusy(false);
-    setPulseTitle('');
+    try {
+      await createPulseCard({
+        title: pulseTitle.trim(),
+        routeType: pulseRoute,
+        kpi: pulseKpi || kpis[0]?.id || '',
+        owner: pulseOwner.trim() || 'Team Leader',
+        details: 'Skapad via daglig styrning under kunduppstart.',
+        due: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      });
+      setPulseTitle('');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSaveKpiMonth = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!actualKpiId || actualVal === '' || busy) return;
+    if (!actualKpiId || actualVal.trim() === '' || busy) return;
+    const aNum = Number(actualVal.trim().replace(',', '.'));
+    if (!Number.isFinite(aNum)) {
+      toast('Ange ett giltigt numeriskt värde', 'error');
+      return;
+    }
     const k = kpiById(kpis, actualKpiId);
-    const tNum = actualTargetVal !== '' ? Number(actualTargetVal) : (k?.targets[actualMonthIdx] ?? null);
+    const tTrim = actualTargetVal.trim().replace(',', '.');
+    const tNum = tTrim !== '' && Number.isFinite(Number(tTrim)) ? Number(tTrim) : (k?.targets[actualMonthIdx] ?? null);
     setBusy(true);
-    await updateKpiMonth(actualKpiId, actualMonthIdx, Number(actualVal), tNum);
-    setBusy(false);
-    setActualVal('');
+    try {
+      await updateKpiMonth(actualKpiId, actualMonthIdx, aNum, tNum);
+      setActualVal('');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCreateReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revTitle.trim() || busy) return;
     setBusy(true);
-    const id = await createReview({
-      title: revTitle.trim(),
-      date: new Date().toISOString().slice(0, 10),
-      scope,
-      notes: revNotes.trim() || 'Genomgång av KPI-utfall, projektstatus och korrigerande åtgärder.',
-    });
-    setBusy(false);
-    if (id) {
-      setRevTitle('');
-      setDecRevId(id);
+    try {
+      const id = await createReview({
+        title: revTitle.trim(),
+        date: new Date().toISOString().slice(0, 10),
+        scope,
+        notes: revNotes.trim() || 'Genomgång av KPI-utfall, projektstatus och korrigerande åtgärder.',
+      });
+      if (id) {
+        setRevTitle('');
+        setDecRevId(id);
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -784,26 +886,32 @@ export const OnboardingWizardPage: React.FC = () => {
     e.preventDefault();
     if (!decRevId || !decText.trim() || busy) return;
     setBusy(true);
-    await addDecision(decRevId, {
-      text: decText.trim(),
-      owner: decOwner.trim() || 'Production Manager',
-      due: decDue,
-    });
-    setBusy(false);
-    setDecText('');
+    try {
+      await addDecision(decRevId, {
+        text: decText.trim(),
+        owner: decOwner.trim() || 'Production Manager',
+        due: decDue,
+      });
+      setDecText('');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handlePrepareMgmt = async () => {
     if (busy) return;
     setBusy(true);
-    await prepareManagementReview();
-    setBusy(false);
+    try {
+      await prepareManagementReview();
+    } finally {
+      setBusy(false);
+    }
   };
 
-  // Helper to group the 12 steps in the left rail
+  // Helper to group visible steps in the left rail
   const groupedSteps = useMemo(() => {
     const groups: Array<{ name: string; items: OnboardingStepDef[] }> = [];
-    for (const s of ONBOARDING_STEPS) {
+    for (const s of visibleSteps) {
       let g = groups.find((x) => x.name === s.group);
       if (!g) {
         g = { name: s.group, items: [] };
@@ -812,7 +920,7 @@ export const OnboardingWizardPage: React.FC = () => {
       g.items.push(s);
     }
     return groups;
-  }, []);
+  }, [visibleSteps]);
 
   const selectedActualKpi = kpiById(kpis, actualKpiId);
   const selectedActualStatus = computeKpiStatus(selectedActualKpi);
@@ -839,8 +947,8 @@ export const OnboardingWizardPage: React.FC = () => {
             >
               <Rocket className="w-3.5 h-3.5" />
               <span>
-                {completedCount === ONBOARDING_STEPS.length
-                  ? 'Alla 12 steg klara'
+                {completedCount === activeSteps.length
+                  ? `Alla ${activeSteps.length} aktiva steg klara`
                   : `Gå till Steg ${firstIncompleteStep}`}
               </span>
             </button>
@@ -856,6 +964,8 @@ export const OnboardingWizardPage: React.FC = () => {
               <span className="font-mono font-bold text-teal-700 dark:text-teal-300">AKTIV ARBETSYTA</span>
               <span className="font-bold text-[var(--ink)]">{activeWorkspace?.name || 'SafeQMS'}</span>
               <span className="text-[var(--muted)]">·</span>
+              <span className="font-mono font-semibold text-[var(--ink)]">{tierName}</span>
+              <span className="text-[var(--muted)]">·</span>
               <span className="text-[var(--muted)]">
                 {isBlankWorkspace
                   ? 'Tom kundarbetsyta (0 mål · redo från noll)'
@@ -865,31 +975,39 @@ export const OnboardingWizardPage: React.FC = () => {
             <div className="text-xs text-[var(--muted)]">
               Framsteg i aktiv arbetsyta:{' '}
               <strong className="font-mono tabular-nums text-[var(--ink)]">
-                {completedCount}/{ONBOARDING_STEPS.length} steg klara ({progressPct}%)
+                {completedCount}/{activeSteps.length} aktiva steg klara ({progressPct}%)
               </strong>{' '}
               · Verifieras automatiskt mot skarpt innehåll i databasen.
             </div>
           </div>
 
-          {isActualAdmin && (
-            <form onSubmit={handleCreateBlankWs} className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-              <input
-                type="text"
-                value={newCustomerName}
-                onChange={(e) => setNewCustomerName(e.target.value)}
-                placeholder="Nytt kundnamn (t.ex. Nordisk Industri AB)..."
-                className="flex-1 lg:w-72 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--ink)]"
-              />
+          <div className="flex flex-wrap items-center gap-2">
+            {inactiveStepCount > 0 && (
               <button
-                type="submit"
-                disabled={busy || !newCustomerName.trim()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
+                type="button"
+                onClick={() => setShowInactiveSteps((prev) => !prev)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  showInactiveSteps
+                    ? 'border-teal-700 bg-teal-600/10 text-teal-800 dark:border-teal-400 dark:text-teal-200'
+                    : 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Skapa tom arbetsyta (Från noll)</span>
+                {showInactiveSteps
+                  ? `Dölj avstängda steg (${inactiveStepCount})`
+                  : `Visa även avstängda steg (+${inactiveStepCount})`}
               </button>
-            </form>
-          )}
+            )}
+            {isActualAdmin && (
+              <button
+                type="button"
+                onClick={() => setStarterOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>30s startval (Ny arbetsyta)</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="h-1.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
@@ -899,26 +1017,26 @@ export const OnboardingWizardPage: React.FC = () => {
           />
         </div>
 
-        {!isBlankWorkspace && completedCount >= 8 && isActualAdmin && (
+        {!isBlankWorkspace && completedCount >= Math.max(4, activeSteps.length - 2) && isActualAdmin && (
           <div className="text-[11px] text-[var(--muted)] flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
             <span>
-              Tips: Du tittar just nu på en arbetsyta som redan har data. Skapa en <strong>ny tom arbetsyta</strong> ovan för att testa hela kundflödet från absolut noll — din befintliga arbetsyta ligger kvar orörd.
+              Tips: Du tittar just nu på en arbetsyta som redan har data. Klicka på <strong>30s startval (Ny arbetsyta)</strong> ovan för att starta en ny kund med valfri paketnivå och branschmall — din befintliga arbetsyta ligger kvar orörd.
             </span>
           </div>
         )}
       </Card>
 
-      {/* Main 2-Column Studio: Left 12-Step Rail + Right Active Hand-Holding Workspace */}
+      {/* Main 2-Column Studio: Left Adaptive Step Rail + Right Active Hand-Holding Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left Architecture Step Rail */}
         <aside className="xl:col-span-4 space-y-4">
           <Card className="p-3.5 space-y-4">
             <div className="px-1.5 flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                Modulordning (1–12)
+                Modulordning ({visibleSteps.length} steg)
               </span>
               <span className="font-mono text-[11px] font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-                {completedCount}/12
+                {completedCount}/{activeSteps.length}
               </span>
             </div>
 
@@ -930,6 +1048,7 @@ export const OnboardingWizardPage: React.FC = () => {
                 {grp.items.map((item) => {
                   const done = stepDoneMap[item.step];
                   const isCurrent = activeStep === item.step;
+                  const enabled = isStepActive(item);
                   return (
                     <button
                       key={item.step}
@@ -938,7 +1057,9 @@ export const OnboardingWizardPage: React.FC = () => {
                       className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors flex items-center gap-2.5 cursor-pointer ${
                         isCurrent
                           ? 'bg-teal-700 text-white dark:bg-teal-600'
-                          : 'hover:bg-[var(--surface-subtle)] text-[var(--ink)]'
+                          : !enabled
+                            ? 'hover:bg-[var(--surface-subtle)] text-[var(--muted)] opacity-75'
+                            : 'hover:bg-[var(--surface-subtle)] text-[var(--ink)]'
                       }`}
                     >
                       {done ? (
@@ -961,10 +1082,14 @@ export const OnboardingWizardPage: React.FC = () => {
                           </span>
                           <span
                             className={`font-mono text-[10px] shrink-0 ${
-                              isCurrent ? 'text-white/80' : 'text-[var(--muted)]'
+                              isCurrent
+                                ? 'text-white/80'
+                                : !enabled
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : 'text-[var(--muted)]'
                             }`}
                           >
-                            {done ? 'Klar' : 'Väntar'}
+                            {!enabled ? 'Avstängd' : done ? 'Klar' : 'Väntar'}
                           </span>
                         </div>
                       </div>
@@ -979,19 +1104,43 @@ export const OnboardingWizardPage: React.FC = () => {
         {/* Right Active Hand-Holding Step Panel */}
         <section className="xl:col-span-8 space-y-5">
           <Card className="p-5 sm:p-6 space-y-5">
+            {!currentStepEnabled && (
+              <div className="rounded-xl border border-amber-600/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  <strong>Modul avstängd ({tierName}):</strong> Det här steget hör till en modul som inte är aktiverad i denna arbetsyta.
+                </span>
+                {isActualAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('settings')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer whitespace-nowrap"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Aktivera i Inställningar</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Step Header */}
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
               <div className="space-y-1.5 max-w-2xl">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-mono font-bold text-teal-700 dark:text-teal-300">
-                    {currentStepDef.code} / 12
+                    {currentStepDef.code}
                   </span>
                   <span className="text-[var(--muted)]">·</span>
                   <span className="font-semibold text-[var(--muted)]">{currentStepDef.group}</span>
                   <span className="text-[var(--muted)]">·</span>
                   <StatusBadge
-                    label={stepDoneMap[currentStepDef.step] ? 'Klar i arbetsytan' : 'Att göra nu'}
-                    tone={stepDoneMap[currentStepDef.step] ? 'green' : 'amber'}
+                    label={
+                      !currentStepEnabled
+                        ? 'Modul avstängd'
+                        : stepDoneMap[currentStepDef.step]
+                          ? 'Klar i arbetsytan'
+                          : 'Att göra nu'
+                    }
+                    tone={!currentStepEnabled ? 'slate' : stepDoneMap[currentStepDef.step] ? 'green' : 'amber'}
                   />
                 </div>
                 <h2 className="text-lg font-bold tracking-tight text-[var(--ink)]">
@@ -1003,14 +1152,20 @@ export const OnboardingWizardPage: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openModuleWithHandHold(currentStepDef.targetRoute)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
-                >
-                  <span>Öppna {currentStepDef.moduleName}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                </button>
+                {isRouteEnabled(currentStepDef.targetRoute, enabledModules) ? (
+                  <button
+                    type="button"
+                    onClick={() => openModuleWithHandHold(currentStepDef.targetRoute)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Öppna {currentStepDef.moduleName}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--muted)] whitespace-nowrap">
+                    {currentStepDef.moduleName} (avstängd)
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => navigate('sop', `chapter-${currentStepDef.sopChapter}`)}
@@ -2620,15 +2775,15 @@ export const OnboardingWizardPage: React.FC = () => {
                   </div>
                 </div>
 
-                {completedCount === ONBOARDING_STEPS.length && (
+                {completedCount === activeSteps.length && (
                   <div className="rounded-xl border border-emerald-600/30 bg-emerald-500/10 p-4 flex items-start gap-3 text-xs">
                     <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                     <div className="space-y-1">
                       <div className="font-bold text-[var(--ink)]">
-                        Hela målstyrningskedjan är komplett (12 / 12 steg)!
+                        Alla aktiva steg i arbetsytan är klara ({completedCount} / {activeSteps.length})!
                       </div>
                       <p className="text-[var(--muted)] leading-relaxed">
-                        Arbetsytan <strong>{activeWorkspace?.name}</strong> har nu en komplett obruten spårbarhet från strategiska mål och Goal Cascade via X-Matrix, Catchball, Approvals, Initiativ, Project A3, Daily Board och KPI Bowling Chart hela vägen till PDCA och ISO Management Review.
+                        Arbetsytan <strong>{activeWorkspace?.name}</strong> är uppsatt enligt valt paket ({tierName}) och redo för det dagliga arbetet i Mitt fokus.
                       </p>
                     </div>
                   </div>
@@ -2640,8 +2795,10 @@ export const OnboardingWizardPage: React.FC = () => {
             <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
-                disabled={activeStep === 1}
-                onClick={() => setActiveStep((s) => Math.max(1, s - 1))}
+                disabled={currentVisibleIdx <= 0}
+                onClick={() =>
+                  currentVisibleIdx > 0 && setActiveStep(visibleSteps[currentVisibleIdx - 1].step)
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -2649,32 +2806,41 @@ export const OnboardingWizardPage: React.FC = () => {
               </button>
 
               <span className="font-mono text-xs text-[var(--muted)] tabular-nums">
-                Steg {activeStep} av {ONBOARDING_STEPS.length}
+                Steg {Math.max(1, currentVisibleIdx + 1)} av {visibleSteps.length}
               </span>
 
-              {activeStep < ONBOARDING_STEPS.length ? (
+              {currentVisibleIdx >= 0 && currentVisibleIdx < visibleSteps.length - 1 ? (
                 <button
                   type="button"
-                  onClick={() => setActiveStep((s) => Math.min(ONBOARDING_STEPS.length, s + 1))}
+                  onClick={() => setActiveStep(visibleSteps[currentVisibleIdx + 1].step)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
                 >
-                  <span>Nästa steg ({activeStep + 1})</span>
+                  <span>Nästa steg ({visibleSteps[currentVisibleIdx + 1].shortTitle})</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => navigate('overview')}
+                  onClick={() => navigate('myfocus')}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Gå till Overview</span>
+                  <span>Gå till Mitt fokus</span>
                 </button>
               )}
             </div>
           </Card>
         </section>
       </div>
+
+      <WorkspaceStarterModal
+        open={starterOpen}
+        initialName={newCustomerName}
+        onClose={() => {
+          setStarterOpen(false);
+          setNewCustomerName('');
+        }}
+      />
     </div>
   );
 };

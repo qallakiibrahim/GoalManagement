@@ -36,7 +36,7 @@ const RouteView: React.FC = () => {
     return isActualAdmin ? <SettingsPage /> : <OverviewPage />;
   }
   if (isBasic && ['catchball', 'catchballnew', 'catchballitem', 'approvals', 'iso', 'evidence', 'management'].includes(route)) {
-    return <OverviewPage />;
+    return <MyFocusPage />;
   }
 
   switch (route) {

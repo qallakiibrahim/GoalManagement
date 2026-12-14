@@ -163,9 +163,22 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Top-level Workspace Collection
     // -------------------------------------------------------------------------
+    function isValidEnabledModules(m) {
+      return m is map
+        && m.keys().hasAll(['dailyBoard', 'pdca', 'xMatrix', 'strategyA3', 'catchball', 'approvals', 'iso'])
+        && m.keys().hasOnly(['dailyBoard', 'pdca', 'xMatrix', 'strategyA3', 'catchball', 'approvals', 'iso'])
+        && m.dailyBoard is bool
+        && m.pdca is bool
+        && m.xMatrix is bool
+        && m.strategyA3 is bool
+        && m.catchball is bool
+        && m.approvals is bool
+        && m.iso is bool;
+    }
+
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['id', 'name', 'ownerUid', 'memberUids', 'scope', 'year', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'ownerUid', 'memberUids', 'scope', 'year', 'isoCatalogSource', 'isoStandards', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerUid', 'memberUids', 'scope', 'year', 'isoCatalogSource', 'isoStandards', 'packageTier', 'enabledModules', 'createdAt', 'updatedAt'])
         && data.id == workspaceId
         && isValidId(data.id)
         && isStr(data.name, 1, 140)
@@ -174,7 +187,9 @@ service cloud.firestore {
         && isStr(data.scope, 1, 120)
         && isStr(data.year, 4, 20)
         && isOptStr(data, 'isoCatalogSource', 300)
-        && (!('isoStandards' in data) || (data.isoStandards is list && data.isoStandards.size() <= 20));
+        && (!('isoStandards' in data) || (data.isoStandards is list && data.isoStandards.size() <= 20))
+        && (!('packageTier' in data) || data.packageTier in ['base', 'hoshin', 'enterprise', 'custom'])
+        && (!('enabledModules' in data) || isValidEnabledModules(data.enabledModules));
     }
 
     match /workspaces/{workspaceId} {
@@ -194,7 +209,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'scope', 'year', 'isoCatalogSource', 'isoStandards', 'updatedAt'])) ||
+          (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'scope', 'year', 'isoCatalogSource', 'isoStandards', 'packageTier', 'enabledModules', 'updatedAt'])) ||
           (isWsNonAuditor(workspaceId) && incoming().memberUids == existing().memberUids && incoming().diff(existing()).affectedKeys().hasOnly(['scope', 'year', 'updatedAt']))
         );
       allow delete: if false;

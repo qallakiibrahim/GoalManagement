@@ -94,11 +94,11 @@ const STATUS_SV: Record<string, string> = {
 
 const ROLE_SV: Record<SafeQmsRole, string> = {
   Administratör: 'Administratör',
-  'General director': 'VD / General director',
+  'General director': 'VD',
   'Department director': 'Avdelningschef',
-  'QMS auditor': 'Kvalitetschef (QMS)',
-  'Basic user': 'Medarbetare (Basic)',
-  Auditor: 'Revisor (Auditor)',
+  'QMS auditor': 'Kvalitetschef',
+  'Basic user': 'Medarbetare',
+  Auditor: 'Revisor',
 };
 
 export const ROUTE_TITLES_BY_LANG: Record<AppLanguage, Record<AppRoute, string>> = {
@@ -185,8 +185,12 @@ interface LanguageContextValue {
 
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
-export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const LanguageProvider: React.FC<{
+  children: React.ReactNode;
+  forcedLang?: AppLanguage;
+}> = ({ children, forcedLang }) => {
   const [lang, setLangState] = useState<AppLanguage>(() => {
+    if (forcedLang) return forcedLang;
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved === 'en' || saved === 'sv') return saved;
@@ -198,20 +202,26 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     document.documentElement.lang = lang;
+    if (forcedLang) return;
     try {
       localStorage.setItem(STORAGE_KEY, lang);
     } catch {
       // ignore storage errors
     }
-  }, [lang]);
+  }, [lang, forcedLang]);
 
-  const setLang = useCallback((next: AppLanguage) => {
-    setLangState(next);
-  }, []);
+  const setLang = useCallback(
+    (next: AppLanguage) => {
+      if (forcedLang) return;
+      setLangState(next);
+    },
+    [forcedLang]
+  );
 
   const toggleLang = useCallback(() => {
+    if (forcedLang) return;
     setLangState((prev) => (prev === 'sv' ? 'en' : 'sv'));
-  }, []);
+  }, [forcedLang]);
 
   const t = useCallback(
     (en: string, sv?: string) => {

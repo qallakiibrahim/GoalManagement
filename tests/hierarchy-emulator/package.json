@@ -1,0 +1,19 @@
+{
+  "name": "safeqms-hierarchy-emulator-tests",
+  "private": true,
+  "type": "module",
+  "description": "Standalone isolated Firestore emulator test suite for SafeQMS unit-ID hierarchy and RBAC boundaries (demo-* offline project only).",
+  "scripts": {
+    "test:emulator": "firebase emulators:exec --config firebase.emulator.json --project demo-safeqms-hierarchy --only firestore \"node --test hierarchy.rules.test.mjs\"",
+    "test:integration": "firebase emulators:exec --config firebase.emulator.json --project demo-safeqms-hierarchy --only firestore \"npx tsx --test hierarchy.integration.test.tsx\"",
+    "test:realviews": "SAFEQMS_HIERARCHY_EMULATOR_TEST=1 firebase emulators:exec --config firebase.emulator.json --project demo-safeqms-hierarchy --only firestore \"npx tsx --test hierarchy.realviews.test.tsx\"",
+    "test:mainapp": "npx tsx --test hierarchy.mainapp.test.tsx",
+    "test:domain": "node --test hierarchy.domain.test.mjs",
+    "lint:rules": "npx eslint --config ../../eslint.config.mjs firestore.hierarchy.rules"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "firebase": "^12.0.0",
+    "jsdom": "^26.0.0"
+  }
+}

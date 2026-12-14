@@ -36,7 +36,7 @@ interface GovernanceTabDef {
 
 export const GovernanceHubPage: React.FC = () => {
   const { t } = useLanguage();
-  const { routeId, navigate, activeRole, goals, catchballs, approvals } = useWorkspace();
+  const { routeId, navigate, activeRole, isActualAdmin, enabledModules, goals, catchballs, approvals } = useWorkspace();
 
   const isBasic = activeRole === 'Basic user';
 
@@ -56,54 +56,105 @@ export const GovernanceHubPage: React.FC = () => {
   const tabs: GovernanceTabDef[] = useMemo(
     () =>
       [
-        { id: 'matrix' as const, labelEn: 'X-Matrix', labelSv: 'X-Matrix', icon: Grid3X3 },
-        { id: 'a3' as const, labelEn: 'Strategy A3', labelSv: 'Strategi-A3', icon: Target },
-        {
-          id: 'catchball' as const,
-          labelEn: 'Catchball',
-          labelSv: 'Catchball',
-          icon: MessageSquareMore,
-          restrictedForBasic: true,
-          count: openCatchballCount,
-        },
-        {
-          id: 'approvals' as const,
-          labelEn: 'Approvals',
-          labelSv: 'Godkännanden',
-          icon: CheckCircle2,
-          restrictedForBasic: true,
-          count: pendingApprovalCount,
-        },
-        {
-          id: 'iso' as const,
-          labelEn: 'ISO Compliance',
-          labelSv: 'ISO-efterlevnad',
-          icon: Award,
-          restrictedForBasic: true,
-        },
-        {
-          id: 'evidence' as const,
-          labelEn: 'Audit Evidence',
-          labelSv: 'Revisionsbevis',
-          icon: ClipboardCheck,
-          restrictedForBasic: true,
-        },
-        {
-          id: 'management' as const,
-          labelEn: 'Management Review',
-          labelSv: 'Ledningens genomgång',
-          icon: FileSpreadsheet,
-          restrictedForBasic: true,
-        },
+        ...(enabledModules.xMatrix
+          ? [{ id: 'matrix' as const, labelEn: 'X-Matrix', labelSv: 'X-Matrix', icon: Grid3X3 }]
+          : []),
+        ...(enabledModules.strategyA3
+          ? [{ id: 'a3' as const, labelEn: 'Strategy A3', labelSv: 'Strategi-A3', icon: Target }]
+          : []),
+        ...(enabledModules.catchball
+          ? [
+              {
+                id: 'catchball' as const,
+                labelEn: 'Catchball',
+                labelSv: 'Catchball',
+                icon: MessageSquareMore,
+                restrictedForBasic: true,
+                count: openCatchballCount,
+              },
+            ]
+          : []),
+        ...(enabledModules.approvals
+          ? [
+              {
+                id: 'approvals' as const,
+                labelEn: 'Approvals',
+                labelSv: 'Godkännanden',
+                icon: CheckCircle2,
+                restrictedForBasic: true,
+                count: pendingApprovalCount,
+              },
+            ]
+          : []),
+        ...(enabledModules.iso
+          ? [
+              {
+                id: 'iso' as const,
+                labelEn: 'ISO Compliance',
+                labelSv: 'ISO-efterlevnad',
+                icon: Award,
+                restrictedForBasic: true,
+              },
+              {
+                id: 'evidence' as const,
+                labelEn: 'Audit Evidence',
+                labelSv: 'Revisionsbevis',
+                icon: ClipboardCheck,
+                restrictedForBasic: true,
+              },
+              {
+                id: 'management' as const,
+                labelEn: 'Management Review',
+                labelSv: 'Ledningens genomgång',
+                icon: FileSpreadsheet,
+                restrictedForBasic: true,
+              },
+            ]
+          : []),
       ].filter((tab) => !(isBasic && tab.restrictedForBasic)),
-    [isBasic, openCatchballCount, pendingApprovalCount]
+    [isBasic, openCatchballCount, pendingApprovalCount, enabledModules]
   );
 
-  const activeTab: GovernanceTabId = useMemo(() => {
+  const activeTab: GovernanceTabId | null = useMemo(() => {
+    if (tabs.length === 0) return null;
     const requested = routeId as GovernanceTabId;
     if (tabs.some((tb) => tb.id === requested)) return requested;
-    return tabs[0]?.id || 'matrix';
+    return tabs[0].id;
   }, [routeId, tabs]);
+
+  if (!activeTab) {
+    return (
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-xs text-[var(--muted)] space-y-3">
+        <div className="text-sm font-bold text-[var(--ink)]">
+          {t('No Governance or ISO modules are active', 'Inga styrnings- eller ISO-moduler är aktiverade')}
+        </div>
+        <p>
+          {t(
+            'This workspace currently runs in a simplified package without Hoshin or ISO modules.',
+            'Den här arbetsytan körs just nu med ett förenklat paket utan Hoshin- eller ISO-moduler.'
+          )}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('myfocus')}
+            className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+          >
+            {t('Go to My Focus', 'Gå till Mitt fokus')}
+          </button>
+          {isActualAdmin && (
+            <button
+              type="button"
+              onClick={() => navigate('settings')}
+              className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+            >
+              {t('Manage Modules in Settings', 'Hantera moduler i Inställningar')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

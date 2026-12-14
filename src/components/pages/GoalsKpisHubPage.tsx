@@ -3,13 +3,21 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
+  Eye,
   GitBranch,
+  Lock,
   Plus,
+  ShieldAlert,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import {
+  InjectedHierarchyData,
+  InjectedHierarchyKpiDefinition,
+  InjectedHierarchyKpiSeries,
+  useWorkspace,
+} from '../../context/WorkspaceDataContext';
 import {
   computeKpiStatus,
   isLimitedRole,
@@ -21,10 +29,741 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { KpisPage } from './PerformancePages';
 import { CascadePage } from './StrategyPages';
+import { ASSIGNED_DEPARTMENT, ASSIGNED_SITE, KpiMetric, SafeQmsRole } from '../../types/safeqms';
+import { buildBasicGoalContext, formatGoalPerformanceText } from '../../domain/basicWorkView';
+import { isInjectedHierarchyDataActive } from '../../domain/hierarchyDevFlag';
+import {
+  buildExecutiveOrgSummary,
+  buildOrgHierarchyIndex,
+  getUnitBreadcrumb,
+  isOrgWideRole,
+  selectSeparatedUnitGoals,
+} from '../../domain/orgHierarchy';
+import { BackToBasicWorkLink } from './BasicWorkPage';
+
+const BasicGoalsPage: React.FC = () => {
+  const { lang, t, tScope } = useLanguage();
+  const { goals, kpis, initiatives, navigate } = useWorkspace();
+  const currentMonthIdx = useMemo(() => new Date().getMonth(), []);
+
+  const goalItems = useMemo(
+    () =>
+      buildBasicGoalContext({
+        goals,
+        kpis,
+        initiatives,
+        currentMonthIdx,
+        lang,
+      }),
+    [goals, kpis, initiatives, currentMonthIdx, lang]
+  );
+
+  const toneClass = (tone: 'ok' | 'warn' | 'bad' | 'neutral') => {
+    if (tone === 'ok') return 'text-emerald-700 dark:text-emerald-400 font-semibold';
+    if (tone === 'warn') return 'text-amber-700 dark:text-amber-400 font-semibold';
+    if (tone === 'bad') return 'text-rose-700 dark:text-rose-400 font-semibold';
+    return 'text-[var(--muted)] font-medium';
+  };
+
+  return (
+    <div className="max-w-4xl space-y-6">
+      <BackToBasicWorkLink />
+      <div className="border-b border-[var(--border)] pb-5 space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+          {t('My Goals', 'Mina mål')}
+        </h1>
+        <p className="text-sm text-[var(--muted)]">
+          {t(
+            'Approved goals that apply to your department and site.',
+            'Godkända mål som gäller för din avdelning och anläggning.'
+          )}{' '}
+          · {tScope(ASSIGNED_DEPARTMENT)} · {tScope(ASSIGNED_SITE)}
+        </p>
+      </div>
+
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+        {goalItems.length === 0 ? (
+          <div className="px-6 py-10 text-center text-sm text-[var(--muted)]">
+            {t('No approved goals assigned right now.', 'Inga godkända mål tilldelade just nu.')}
+          </div>
+        ) : (
+          <ul className="divide-y divide-[var(--border)]">
+            {goalItems.map((g) => (
+              <li
+                key={g.id}
+                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-semibold text-[var(--ink)] leading-snug">
+                    {g.title}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)]">
+                    <span>{tScope(g.level)}</span>
+                    {g.kpiName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{g.kpiName}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 shrink-0 text-xs">
+                  {(g.actual !== null || g.target !== null) && (
+                    <span className="tabular-nums text-[var(--muted)]">
+                      {g.actual !== null
+                        ? `${t('Actual', 'Utfall')} ${g.actual}${g.unit ? ` ${g.unit}` : ''}`
+                        : t('No result yet', 'Inget utfall ännu')}
+                      {g.target !== null
+                        ? ` / ${t('Target', 'Mål')} ${g.target}${g.unit ? ` ${g.unit}` : ''}`
+                        : ''}
+                    </span>
+                  )}
+                  <span className={toneClass(g.statusTone)}>
+                    {t('Status', 'Status')}: {g.statusText}
+                  </span>
+                  {g.canReportKpi && g.reportActionLabel && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('kpis')}
+                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-[var(--surface-subtle)] cursor-pointer"
+                    >
+                      {g.reportActionLabel}
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+};
+
+function seriesToMetric(
+  def: InjectedHierarchyKpiDefinition,
+  ser: InjectedHierarchyKpiSeries
+): KpiMetric {
+  return {
+    id: ser.id,
+    workspaceId: ser.workspaceId,
+    ownerUid: '',
+    memberUids: [],
+    name: def.name,
+    unit: def.unit,
+    direction: def.direction,
+    tolerance: def.tolerance,
+    targets: ser.targets,
+    values: ser.values,
+  };
+}
+
+const MONTH_NAMES_SV = [
+  'januari',
+  'februari',
+  'mars',
+  'april',
+  'maj',
+  'juni',
+  'juli',
+  'augusti',
+  'september',
+  'oktober',
+  'november',
+  'december',
+];
+const MONTH_NAMES_EN = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const HierarchyGoalsKpisView: React.FC<{
+  data: InjectedHierarchyData;
+  activeRole: SafeQmsRole;
+}> = ({ data, activeRole }) => {
+  const { lang, t, tStatus } = useLanguage();
+  const [kpiDrafts, setKpiDrafts] = useState<Record<string, string>>({});
+  const [savingSeriesId, setSavingSeriesId] = useState<string | null>(null);
+  const [feedbackState, setFeedbackState] = useState<{
+    uid: string;
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const feedback =
+    feedbackState && feedbackState.uid === data.memberUid ? feedbackState : null;
+  const draftKey = (seriesId: string) => `${data.memberUid}:${seriesId}`;
+
+  const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
+  const principal = useMemo(
+    () => ({
+      uid: data.memberUid,
+      role: activeRole,
+      assignedUnitIds: data.assignedUnitIds,
+    }),
+    [data.memberUid, activeRole, data.assignedUnitIds]
+  );
+
+  const defMap = useMemo(() => {
+    const map = new Map<string, InjectedHierarchyKpiDefinition>();
+    for (const d of data.kpiDefinitions) map.set(d.id, d);
+    return map;
+  }, [data.kpiDefinitions]);
+
+  const isExecutive = isOrgWideRole(activeRole);
+  const isAuditor = activeRole === 'Auditor';
+  const isBasic = activeRole === 'Basic user';
+  const isDirector = activeRole === 'Department director';
+  const hasZeroAssignment = !isExecutive && data.assignedUnitIds.length === 0;
+
+  const assignedBreadcrumbs = useMemo(
+    () =>
+      data.assignedUnitIds
+        .map((id) => getUnitBreadcrumb(index, id))
+        .filter((label): label is string => Boolean(label)),
+    [data.assignedUnitIds, index]
+  );
+
+  const primaryUnitId = data.assignedUnitIds[0] || '';
+  const directorSeparated = useMemo(() => {
+    if (!isDirector || !primaryUnitId) return null;
+    return selectSeparatedUnitGoals({
+      index,
+      principal,
+      selectedUnitId: primaryUnitId,
+      goals: data.allGoals,
+    });
+  }, [isDirector, primaryUnitId, index, principal, data.allGoals]);
+
+  const executiveSummary = useMemo(() => {
+    if (!isExecutive) return null;
+    return buildExecutiveOrgSummary({
+      index,
+      principal,
+      goals: data.allGoals,
+    });
+  }, [isExecutive, index, principal, data.allGoals]);
+
+  const getNextPeriodIndex = (values: (number | null)[]) => {
+    const emptyIdx = values.findIndex((v) => v === null || v === undefined);
+    return emptyIdx >= 0 ? emptyIdx : Math.max(0, values.length - 1);
+  };
+
+  const formatPeriodLabel = (monthIdx: number, year: string, capitalize = false) => {
+    const name = (lang === 'en' ? MONTH_NAMES_EN : MONTH_NAMES_SV)[monthIdx] || '';
+    const formatted = capitalize && name ? `${name[0].toUpperCase()}${name.slice(1)}` : name;
+    return `${formatted} ${year}`.trim();
+  };
+
+  const handleSaveKpiActual = async (ser: InjectedHierarchyKpiSeries) => {
+    if (savingSeriesId) return;
+    const key = draftKey(ser.id);
+    const raw = (kpiDrafts[key] || '').trim().replace(',', '.');
+    const numeric = Number(raw);
+    if (!raw || !Number.isFinite(numeric)) {
+      setFeedbackState({
+        uid: data.memberUid,
+        tone: 'err',
+        text: t('Enter a valid number.', 'Ange ett giltigt numeriskt värde.'),
+      });
+      return;
+    }
+    setSavingSeriesId(ser.id);
+    setFeedbackState(null);
+    try {
+      const nextValues = [...ser.values];
+      const writeIdx = getNextPeriodIndex(nextValues);
+      nextValues[writeIdx] = numeric;
+      const ok = await data.saveUnitKpiActual(ser.id, nextValues);
+      if (ok) {
+        const def = defMap.get(ser.definitionId);
+        const crumb = getUnitBreadcrumb(index, ser.unitId);
+        const periodText = formatPeriodLabel(writeIdx, ser.year, false);
+        setKpiDrafts((prev) => ({ ...prev, [key]: '' }));
+        setFeedbackState({
+          uid: data.memberUid,
+          tone: 'ok',
+          text: `${t('Actual saved', 'Utfall sparat')}: ${numeric}${def?.unit ? ` ${def.unit}` : ''} ${t('for', 'för')} ${periodText} (${crumb}).`,
+        });
+      } else {
+        setFeedbackState({
+          uid: data.memberUid,
+          tone: 'err',
+          text: t('Could not save KPI actual.', 'Kunde inte spara utfall.'),
+        });
+      }
+    } finally {
+      setSavingSeriesId(null);
+    }
+  };
+
+  if (hasZeroAssignment) {
+    return (
+      <div className="max-w-4xl space-y-6" data-testid="gk-zero-assignment">
+        <div className="border-b border-[var(--border)] pb-5 space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+            {isBasic ? t('My Goals', 'Mina mål') : t('Goals & KPIs', 'Mål & KPI')}
+          </h1>
+          <p className="text-sm text-[var(--muted)]">{t('No assigned unit', 'Ingen tilldelad avdelning')}</p>
+        </div>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center space-y-2">
+          <ShieldAlert className="w-7 h-7 mx-auto text-amber-600 dark:text-amber-400" />
+          <p className="text-sm font-semibold text-[var(--ink)]">
+            {t('No unit assigned', 'Ingen tilldelad avdelning')}
+          </p>
+          <p className="text-xs text-[var(--muted)]">
+            {t(
+              'You have no access to goals or KPIs until a unit is assigned.',
+              'Du saknar åtkomst till mål och nyckeltal tills en avdelning har tilldelats.'
+            )}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isBasic) {
+    return (
+      <div className="max-w-4xl space-y-6" data-testid="gk-basic-hierarchy">
+        <BackToBasicWorkLink />
+        <div className="border-b border-[var(--border)] pb-5 space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+            {t('My Goals', 'Mina mål')}
+          </h1>
+          <p className="text-sm text-[var(--muted)]" data-testid="gk-basic-breadcrumbs">
+            {assignedBreadcrumbs.join(' · ')}
+          </p>
+        </div>
+
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">
+            {t('Goals for your department', 'Mål för din avdelning')} ({data.directGoals.length})
+          </h2>
+          <ul
+            data-testid="gk-basic-direct-goals"
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
+          >
+            {data.directGoals.map((g) => (
+              <li key={g.id} data-testid={`gk-basic-direct-${g.id}`} className="px-5 py-3.5 flex justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--ink)]">{g.title}</div>
+                  <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
+                </div>
+                <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">{tStatus(g.approval)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">
+            {t('Parent goals', 'Överordnade mål')} ({data.parentContextGoals.length})
+          </h2>
+          <ul
+            data-testid="gk-basic-parent-goals"
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
+          >
+            {data.parentContextGoals.map((g) => (
+              <li key={g.id} data-testid={`gk-basic-parent-${g.id}`} className="px-5 py-3.5 flex justify-between gap-2">
+                <div>
+                  <div className="text-sm font-medium text-[var(--ink)]">{g.title}</div>
+                  <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
+                </div>
+                <span className="text-xs text-[var(--muted)]">{t('Parent goal', 'Överordnat mål')}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+    );
+  }
+
+  if (isDirector) {
+    const unitKpiSeries = data.kpiSeries.filter((s) => data.assignedUnitIds.includes(s.unitId));
+    return (
+      <div className="max-w-5xl space-y-6" data-testid="gk-director-hierarchy">
+        <div className="border-b border-[var(--border)] pb-5 space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+            {t('My Department · Goals & KPIs', 'Min avdelning · Mål & KPI')}
+          </h1>
+          <p className="text-sm text-[var(--muted)]" data-testid="gk-director-breadcrumb">
+            {getUnitBreadcrumb(index, primaryUnitId)}
+          </p>
+        </div>
+
+        {feedback && (
+          <div
+            role={feedback.tone === 'err' ? 'alert' : 'status'}
+            data-testid="gk-director-feedback"
+            className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+              feedback.tone === 'ok'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100'
+                : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-400/30 dark:bg-rose-400/10 dark:text-rose-100'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--ink)]">
+              {t('Report actuals', 'Rapportera utfall')}
+            </h2>
+            <p className="text-xs text-[var(--muted)]">
+              {t(
+                'Enter the next monthly actual for your department. Each department keeps its own targets and results.',
+                'Fyll i nästa månads utfall för din avdelning. Mål och utfall hålls isär från andra avdelningar.'
+              )}
+            </p>
+          </div>
+          <div
+            data-testid="gk-director-kpi-list"
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
+          >
+            {unitKpiSeries.map((ser) => {
+              const def = defMap.get(ser.definitionId);
+              if (!def) return null;
+              const status = computeKpiStatus(seriesToMetric(def, ser));
+              const perf = formatGoalPerformanceText(status.label, lang);
+              const yearEndTarget = ser.targets[ser.targets.length - 1];
+              const nextPeriodIdx = getNextPeriodIndex(ser.values);
+              const periodLabel = formatPeriodLabel(nextPeriodIdx, ser.year, true);
+              const crumb = getUnitBreadcrumb(index, ser.unitId);
+
+              return (
+                <div
+                  key={ser.id}
+                  data-testid={`gk-kpi-series-${ser.id}`}
+                  className="p-5 flex flex-wrap items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold text-[var(--ink)]">
+                      {def.code} · {def.name}
+                    </div>
+                    <div className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                      {t('Period', 'Period')}: {periodLabel} · {crumb}
+                    </div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {t('Latest actual', 'Senaste utfall')}:{' '}
+                      <strong data-testid={`gk-kpi-actual-${ser.id}`}>
+                        {status.actual ?? '-'} {def.unit}
+                      </strong>{' '}
+                      · {t('Period target', 'Periodmål')}: {status.target ?? '-'} {def.unit} ·{' '}
+                      {t('Year target', 'Årsmål')}: {yearEndTarget ?? '-'} {def.unit} · {perf.text}
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <label htmlFor={`gk-kpi-input-${ser.id}`} className="text-xs font-medium text-[var(--muted)]">
+                      {t('Actual', 'Utfall')} ({periodLabel}, {def.unit})
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id={`gk-kpi-input-${ser.id}`}
+                        type="number"
+                        step="any"
+                        aria-label={`Utfall ${def.code} ${periodLabel}`}
+                        data-testid={`gk-kpi-input-${ser.id}`}
+                        value={kpiDrafts[draftKey(ser.id)] ?? ''}
+                        onChange={(e) =>
+                          setKpiDrafts((prev) => ({ ...prev, [draftKey(ser.id)]: e.target.value }))
+                        }
+                        placeholder={t('New value', 'Nytt värde')}
+                        className="w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid={`gk-kpi-save-${ser.id}`}
+                        disabled={Boolean(savingSeriesId)}
+                        onClick={() => void handleSaveKpiActual(ser)}
+                        className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        {t('Save actual', 'Spara utfall')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {directorSeparated && (
+          <section className="space-y-3 pt-2 border-t border-[var(--border)]">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+              {t('Goals for reference', 'Mål i översikt')}
+            </h2>
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                  {t('Goals for your department', 'Mål för din avdelning')} ({directorSeparated.directGoals.length})
+                </h3>
+                <ul data-testid="gk-director-direct-goals" className="divide-y divide-[var(--border)] text-xs">
+                  {directorSeparated.directGoals.map((g) => (
+                    <li key={g.id} data-testid={`gk-dir-direct-${g.id}`} className="py-2 flex justify-between gap-2">
+                      <span>{g.title}</span>
+                      <span className="font-mono text-[var(--muted)]">{tStatus(g.approval)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                  {t('Parent goals', 'Överordnade mål')} ({directorSeparated.parentContextGoals.length})
+                </h3>
+                <ul data-testid="gk-director-parent-goals" className="divide-y divide-[var(--border)] text-xs">
+                  {directorSeparated.parentContextGoals.map((g) => (
+                    <li key={g.id} data-testid={`gk-dir-parent-${g.id}`} className="py-2 flex justify-between gap-2">
+                      <span>{g.title}</span>
+                      <span className="text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  if (isAuditor) {
+    return (
+      <div className="max-w-5xl space-y-6" data-testid="gk-auditor-hierarchy">
+        <div className="border-b border-[var(--border)] pb-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+              {t('Audit Overview · Goals & KPIs', 'Revisionsöversikt · Mål & KPI')}
+            </h1>
+            <p className="text-sm text-[var(--muted)]" data-testid="gk-auditor-breadcrumbs">
+              {assignedBreadcrumbs.join(' · ')}
+            </p>
+          </div>
+          <div
+            data-testid="gk-auditor-readonly-badge"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--muted)]"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>{t('Auditor · read-only', 'Revisor · endast läsläge')}</span>
+          </div>
+        </div>
+
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-1.5">
+            <Eye className="w-4 h-4" />
+            <span>{t('Department goals', 'Mål för avdelningen')} ({data.directGoals.length})</span>
+          </h2>
+          <ul data-testid="gk-auditor-direct-goals" className="divide-y divide-[var(--border)] text-xs">
+            {data.directGoals.map((g) => (
+              <li key={g.id} data-testid={`gk-auditor-goal-${g.id}`} className="py-2 flex justify-between gap-2">
+                <span>{g.title} · {getUnitBreadcrumb(index, g.unitId)}</span>
+                <span className="font-mono">{tStatus(g.approval)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[var(--ink)]">
+            {t('Parent goals', 'Överordnade mål')} ({data.parentContextGoals.length})
+          </h2>
+          <ul data-testid="gk-auditor-parent-goals" className="divide-y divide-[var(--border)] text-xs">
+            {data.parentContextGoals.map((g) => (
+              <li key={g.id} className="py-2 flex justify-between gap-2">
+                <span>{g.title}</span>
+                <span className="text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {data.kpiSeries.length > 0 && (
+          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[var(--ink)]">
+              {t('KPI actuals (read-only)', 'Nyckeltal och utfall (endast läsläge)')}
+            </h2>
+            <ul data-testid="gk-auditor-kpis" className="divide-y divide-[var(--border)] text-xs">
+              {data.kpiSeries.map((ser) => {
+                const def = defMap.get(ser.definitionId);
+                if (!def) return null;
+                const status = computeKpiStatus(seriesToMetric(def, ser));
+                const yearEndTarget = ser.targets[ser.targets.length - 1];
+                return (
+                  <li key={ser.id} className="py-2 flex flex-wrap justify-between gap-2">
+                    <span className="font-semibold text-[var(--ink)]">
+                      {def.code} · {getUnitBreadcrumb(index, ser.unitId)}
+                    </span>
+                    <span className="tabular-nums text-[var(--muted)]">
+                      Utfall: <strong>{status.actual ?? '-'} {def.unit}</strong> · Periodmål:{' '}
+                      <strong>{status.target ?? '-'} {def.unit}</strong> · Årsmål:{' '}
+                      <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  // Executive / VD / QMS auditor / Admin: Koncernöversikt without double-counting
+  return (
+    <div className="max-w-5xl space-y-6" data-testid="gk-executive-hierarchy">
+      <div className="border-b border-[var(--border)] pb-5 space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+          {t('Organization Overview · Goals & KPIs', 'Koncernöversikt · Mål & KPI')}
+        </h1>
+        <p className="text-sm text-[var(--muted)]">
+          {t(
+            'Own goals and shared group goals are shown separately — every goal is counted once.',
+            'Egna mål och gemensamma koncernmål visas separat — koncernmål räknas aldrig två gånger.'
+          )}
+        </p>
+      </div>
+
+      {executiveSummary && (
+        <>
+          <div className="grid sm:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-xs text-[var(--muted)]">{t('Total unique goals', 'Totalt unika mål')}</div>
+              <div className="text-2xl font-bold text-[var(--ink)]" data-testid="gk-exec-total-unique">
+                {executiveSummary.totalUniqueGoals}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-xs text-[var(--muted)]">
+                {t('Direct group goals', 'Egna koncernmål')} ({executiveSummary.breadcrumb})
+              </div>
+              <div className="text-2xl font-bold text-[var(--ink)]" data-testid="gk-exec-org-direct">
+                {executiveSummary.orgDirectGoalCount}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-xs text-[var(--muted)]">{t('Plants', 'Anläggningar')}</div>
+              <div className="text-2xl font-bold text-[var(--ink)]">{executiveSummary.sites.length}</div>
+            </div>
+          </div>
+
+          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+            <div className="px-5 py-3 border-b border-[var(--border)] text-sm font-semibold text-[var(--ink)]">
+              {t('Goals per plant (no double-counting)', 'Mål per anläggning (utan dubbelräkning)')}
+            </div>
+            <ul className="divide-y divide-[var(--border)]">
+              {executiveSummary.sites.map((row) => (
+                <li
+                  key={row.siteId}
+                  data-testid={`gk-exec-site-${row.siteId}`}
+                  className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
+                >
+                  <span className="font-semibold text-[var(--ink)]">{row.breadcrumb}</span>
+                  <span className="tabular-nums text-[var(--muted)]">
+                    {t('Own goals', 'Egna mål')}:{' '}
+                    <strong data-testid={`gk-exec-site-own-${row.siteId}`}>{row.siteOwnTotalCount}</strong> ·{' '}
+                    {t('Shared group goals (not counted twice)', 'Gemensamma koncernmål (räknas inte två gånger)')}:{' '}
+                    <strong data-testid={`gk-exec-site-shared-${row.siteId}`}>{row.sharedOrgContextCount}</strong>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section className="grid md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                {t('Parent group goals', 'Överordnade koncernmål')} ({executiveSummary.orgDirectGoalCount})
+              </h2>
+              <ul data-testid="gk-exec-org-goals-list" className="divide-y divide-[var(--border)] text-xs">
+                {data.allGoals
+                  .filter((g) => g.unitId === executiveSummary.orgUnitId)
+                  .map((g) => (
+                    <li key={g.id} className="py-2 flex justify-between gap-2">
+                      <span className="font-medium text-[var(--ink)]">{g.title}</span>
+                      <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                {t('Own plant & department goals', 'Egna anläggnings- och avdelningsmål')} (
+                {executiveSummary.totalUniqueGoals - executiveSummary.orgDirectGoalCount})
+              </h2>
+              <ul data-testid="gk-exec-unit-goals-list" className="divide-y divide-[var(--border)] text-xs">
+                {data.allGoals
+                  .filter((g) => g.unitId !== executiveSummary.orgUnitId)
+                  .map((g) => (
+                    <li key={g.id} className="py-2 flex justify-between gap-2">
+                      <span className="font-medium text-[var(--ink)]">{g.title}</span>
+                      <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          </section>
+        </>
+      )}
+
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+        <div className="px-5 py-3 border-b border-[var(--border)] text-sm font-semibold text-[var(--ink)]">
+          {t('KPIs per plant and department', 'Nyckeltal per anläggning och avdelning')}
+        </div>
+        <ul className="divide-y divide-[var(--border)]">
+          {data.kpiSeries.map((ser) => {
+            const def = defMap.get(ser.definitionId);
+            if (!def) return null;
+            const status = computeKpiStatus(seriesToMetric(def, ser));
+            const yearEndTarget = ser.targets[ser.targets.length - 1];
+            const crumb = getUnitBreadcrumb(index, ser.unitId);
+            return (
+              <li
+                key={ser.id}
+                data-testid={`gk-exec-kpi-${ser.id}`}
+                className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
+              >
+                <span className="font-semibold text-[var(--ink)]">
+                  {def.code} · {crumb}
+                </span>
+                <span className="tabular-nums text-[var(--muted)]">
+                  Utfall: <strong>{status.actual ?? '-'} {def.unit}</strong> · Periodmål:{' '}
+                  <strong>{status.target ?? '-'} {def.unit}</strong> · Årsmål:{' '}
+                  <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    </div>
+  );
+};
 
 type GoalsKpisView = 'quick' | 'bowling' | 'goals';
 
 export const GoalsKpisHubPage: React.FC = () => {
+  const { activeRole, hierarchyData } = useWorkspace();
+  if (isInjectedHierarchyDataActive(hierarchyData) && hierarchyData) {
+    return <HierarchyGoalsKpisView data={hierarchyData} activeRole={activeRole} />;
+  }
+  if (activeRole === 'Basic user') {
+    return <BasicGoalsPage />;
+  }
+  return <FullGoalsKpisHubPage />;
+};
+
+const FullGoalsKpisHubPage: React.FC = () => {
   const { t, tScope, tMonth } = useLanguage();
   const {
     scope,
@@ -36,6 +775,7 @@ export const GoalsKpisHubPage: React.FC = () => {
     navigate,
     updateKpiMonth,
     openQuickCreate,
+    toast,
   } = useWorkspace();
 
   const initialView: GoalsKpisView =
@@ -104,9 +844,12 @@ export const GoalsKpisHubPage: React.FC = () => {
     const raw = draftValues[kpiId];
     const currentActual = kpi.values[selectedMonth];
     const textVal = raw !== undefined ? raw : currentActual !== null && currentActual !== undefined ? String(currentActual) : '';
-    const trimmed = textVal.trim();
+    const trimmed = textVal.trim().replace(',', '.');
     const parsed = trimmed === '' ? null : Number(trimmed);
-    if (trimmed !== '' && !Number.isFinite(parsed)) return;
+    if (trimmed !== '' && !Number.isFinite(parsed)) {
+      toast(t('Enter a valid number (e.g. 72.5)', 'Ange ett giltigt tal (t.ex. 72,5)'), 'error');
+      return;
+    }
 
     setSavingKpiId(kpiId);
     try {
@@ -116,6 +859,8 @@ export const GoalsKpisHubPage: React.FC = () => {
         delete next[kpiId];
         return next;
       });
+    } catch {
+      // failMutation already surfaced toast and error banner
     } finally {
       setSavingKpiId(null);
     }

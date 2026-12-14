@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, MessageSquareMore, Plus, RefreshCw, Send } from 'lucide-react';
 import { ASSIGNED_DEPARTMENT } from '../../types/safeqms';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
 import {
   cbCanAct,
   cbCanRead,

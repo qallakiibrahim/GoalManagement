@@ -34,8 +34,10 @@ import {
   X,
 } from 'lucide-react';
 import { AppRoute, SAFEQMS_ROLES, SafeQmsRole } from '../../types/safeqms';
+import { hasAnyGovernanceModule } from '../../domain/moduleConfig';
 import { useLanguage } from '../../context/LanguageContext';
-import { useWorkspace } from '../../context/WorkspaceContext';
+import { useWorkspace } from '../../context/WorkspaceDataContext';
+import { isInjectedHierarchyDataActive } from '../../domain/hierarchyDevFlag';
 import { useWalkthrough } from '../../context/WalkthroughContext';
 import {
   cbCanRead,
@@ -73,6 +75,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     signOutUser,
     activeWorkspace,
     workspaces,
+    enabledModules,
     switchWorkspace,
     retryWorkspaceSetup,
     theme,
@@ -94,6 +97,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     approvals,
     activities,
     markActivityRead,
+    hierarchyData,
+    isLocalExampleWorkspace,
+    localExampleChangeCount,
+    localExamplePersonas,
+    activeLocalPersonaUid,
+    openLocalExampleWorkspace,
+    exitLocalExampleWorkspace,
+    resetLocalExampleWorkspace,
+    selectLocalExamplePersona,
   } = useWorkspace();
   const { onboardingBanner, setOnboardingBanner } = useWalkthrough();
 
@@ -188,15 +200,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }, [userMenuOpen]);
 
   const isBasic = activeRole === 'Basic user';
+  const isHierarchyActive = isInjectedHierarchyDataActive(hierarchyData);
+  const isDeptDirectorHierarchy = isHierarchyActive && activeRole === 'Department director';
+  const isExecutiveHierarchy = isHierarchyActive && activeRole === 'General director';
   const canCreateGoal = roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
   const canWriteKpi = roleCan(activeRole, 'kpiWrite', { id: 'K-002' }, { goals, initiatives });
+  const hasGovernance = hasAnyGovernanceModule(enabledModules);
+
+  const myFocusNavLabel = isDeptDirectorHierarchy
+    ? t('My Department', 'Min avdelning')
+    : t('My Focus (Obeya)', 'Mitt fokus');
+  const overviewNavLabel = isExecutiveHierarchy
+    ? t('Group Overview', 'Koncernöversikt')
+    : t('Overview', 'Översikt');
 
   const sections: NavSection[] = [
     {
       id: 'Workspace',
       title: t('Workspace', 'Arbetsyta'),
       items: [
-        { route: 'overview', label: t('Overview', 'Översikt'), icon: LayoutDashboard },
+        { route: 'myfocus', label: myFocusNavLabel, icon: Compass },
+        { route: 'overview', label: overviewNavLabel, icon: LayoutDashboard },
         { route: 'sop', label: t('SOP & User Guide', 'SOP & Användarguide'), icon: BookOpen },
         { route: 'onboarding', label: t('Start from Zero', 'Starta från noll'), icon: Rocket },
       ],
@@ -205,8 +229,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       id: 'Daily Operations',
       title: t('Daily Operations', 'Daglig drift'),
       items: [
-        { route: 'daily', label: t('Daily Board', 'Daily Board'), icon: Kanban },
-        { route: 'myfocus', label: t('My Focus (Obeya)', 'Mitt fokus (Obeya)'), icon: Compass },
+        { route: 'daily', label: t('Daily Board', 'Daily Board'), icon: Kanban, hidden: !enabledModules.dailyBoard },
       ],
     },
     {
@@ -215,8 +238,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       items: [
         { route: 'pillars', label: t('Strategic Pillars', 'Strategiska pelare'), icon: Layers },
         { route: 'cascade', label: t('Goal Cascade', 'Målkaskad (Cascade)'), icon: GitBranch },
-        { route: 'matrix', label: 'X-Matrix', icon: Grid3X3 },
-        { route: 'a3', label: t('Strategy A3', 'Strategi-A3'), icon: Target },
+        { route: 'matrix', label: 'X-Matrix', icon: Grid3X3, hidden: !enabledModules.xMatrix },
+        { route: 'a3', label: t('Strategy A3', 'Strategi-A3'), icon: Target, hidden: !enabledModules.strategyA3 },
       ],
     },
     {
@@ -232,43 +255,115 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       id: 'Governance',
       title: t('Governance', 'Styrning & Beslut'),
       items: [
-        { route: 'catchball', label: t('Catchball Alignment', 'Catchball-förankring'), icon: MessageSquareMore, hidden: isBasic },
-        { route: 'reviews', label: t('PDCA Reviews', 'PDCA-genomgångar'), icon: RefreshCw },
-        { route: 'approvals', label: t('Formal Approvals', 'Formella godkännanden'), icon: CheckCircle2, hidden: isBasic },
+        { route: 'catchball', label: t('Catchball Alignment', 'Catchball-förankring'), icon: MessageSquareMore, hidden: isBasic || !enabledModules.catchball },
+        { route: 'reviews', label: t('PDCA Reviews', 'PDCA-genomgångar'), icon: RefreshCw, hidden: !enabledModules.pdca },
+        { route: 'approvals', label: t('Formal Approvals', 'Formella godkännanden'), icon: CheckCircle2, hidden: isBasic || !enabledModules.approvals },
       ],
     },
     {
       id: 'ISO Assurance',
       title: t('ISO Assurance', 'ISO & Revision'),
       items: [
-        { route: 'iso', label: t('ISO Compliance', 'ISO-efterlevnad'), icon: Award, hidden: isBasic },
-        { route: 'evidence', label: t('Audit Evidence Pack', 'Revisionsbevis (Audit)'), icon: ClipboardCheck, hidden: isBasic },
-        { route: 'management', label: t('Management Review', 'Ledningens genomgång'), icon: FileSpreadsheet, hidden: isBasic },
+        { route: 'iso', label: t('ISO Compliance', 'ISO-efterlevnad'), icon: Award, hidden: isBasic || !enabledModules.iso },
+        { route: 'evidence', label: t('Audit Evidence Pack', 'Revisionsbevis (Audit)'), icon: ClipboardCheck, hidden: isBasic || !enabledModules.iso },
+        { route: 'management', label: t('Management Review', 'Ledningens genomgång'), icon: FileSpreadsheet, hidden: isBasic || !enabledModules.iso },
       ],
     },
   ];
 
-  const focusPrimaryItems: NavItem[] = [
-    { route: 'myfocus', label: t('My Focus', 'Mitt fokus'), icon: Compass },
-    { route: 'daily', label: 'Daily Board', icon: Kanban },
-    { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
-    { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
-    { route: 'reviews', label: t('PDCA & Exceptions', 'PDCA & Avvikelser'), icon: RefreshCw },
-    { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: Grid3X3 },
-  ];
+  const focusPrimaryItems: NavItem[] = (
+    [
+      {
+        route: 'myfocus',
+        label: isDeptDirectorHierarchy ? t('My Department', 'Min avdelning') : t('My Focus', 'Mitt fokus'),
+        icon: Compass,
+      },
+      { route: 'daily', label: 'Daily Board', icon: Kanban, hidden: !enabledModules.dailyBoard },
+      { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
+      { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
+      { route: 'reviews', label: t('PDCA & Exceptions', 'PDCA & Avvikelser'), icon: RefreshCw, hidden: !enabledModules.pdca },
+      { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: Grid3X3, hidden: !hasGovernance },
+    ] as NavItem[]
+  ).filter((item) => !item.hidden);
 
   const focusSecondaryItems: NavItem[] = [
-    { route: 'overview', label: t('Executive Overview', 'Översikt'), icon: LayoutDashboard },
+    {
+      route: 'overview',
+      label: isExecutiveHierarchy ? t('Group Overview', 'Koncernöversikt') : t('Executive Overview', 'Översikt'),
+      icon: LayoutDashboard,
+    },
     { route: 'onboarding', label: t('Start from Zero', 'Starta från noll'), icon: Rocket },
     { route: 'sop', label: t('SOP & User Guide', 'SOP & Användarguide'), icon: BookOpen },
   ];
 
   const pendingApprovalsCount = useMemo(
-    () => approvals.filter((a) => a.status === 'Pending').length,
-    [approvals]
+    () => (enabledModules.approvals ? approvals.filter((a) => a.status === 'Pending').length : 0),
+    [approvals, enabledModules.approvals]
   );
 
   const quickSearchItems = useMemo(() => {
+    if (isBasic) {
+      const basicList: Array<{
+        key: string;
+        category: string;
+        code?: string;
+        label: string;
+        meta: string;
+        route: AppRoute;
+        id?: string;
+      }> = [
+        {
+          key: 'nav-myfocus',
+          category: t('View', 'Vy'),
+          label: t('My Work', 'Mitt arbete'),
+          meta: t('To do now', 'Att göra nu'),
+          route: 'myfocus',
+        },
+        {
+          key: 'nav-goalskpis',
+          category: t('View', 'Vy'),
+          label: t('My Goals', 'Mina mål'),
+          meta: t('Approved goals', 'Godkända mål'),
+          route: 'goalskpis',
+        },
+        {
+          key: 'nav-sop',
+          category: t('View', 'Vy'),
+          label: t('Help', 'Hjälp'),
+          meta: t('Guide for your role', 'Hjälp för din roll'),
+          route: 'sop',
+        },
+      ];
+
+      for (const g of goals) {
+        if (visibleToRole(g, activeRole)) {
+          basicList.push({
+            key: `goal-${g.id}`,
+            category: t('Goal', 'Mål'),
+            label: g.title,
+            meta: g.level,
+            route: 'goal',
+            id: g.id,
+          });
+        }
+      }
+
+      for (const p of projects) {
+        if (visibleProject(p, initiatives, goals, activeRole)) {
+          basicList.push({
+            key: `proj-${p.id}`,
+            category: t('Task', 'Uppgift'),
+            label: p.title,
+            meta: p.owner,
+            route: 'project',
+            id: p.id,
+          });
+        }
+      }
+
+      return basicList;
+    }
+
     const list: Array<{
       key: string;
       category: string;
@@ -285,13 +380,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         meta: t('Focus Mode', 'Fokusläge'),
         route: 'goalskpis',
       },
-      {
-        key: 'nav-governance',
-        category: t('View', 'Vy'),
-        label: t('Governance & ISO Hub', 'Styrning & ISO (Samlad vy)'),
-        meta: t('X-Matrix · Catchball · Approvals · ISO', 'X-Matrix · Catchball · Godkännanden · ISO'),
-        route: 'governance',
-      },
+      ...(hasGovernance
+        ? [
+            {
+              key: 'nav-governance',
+              category: t('View', 'Vy'),
+              label: t('Governance & ISO Hub', 'Styrning & ISO (Samlad vy)'),
+              meta: t('Governance & ISO', 'Styrning & ISO'),
+              route: 'governance' as AppRoute,
+            },
+          ]
+        : []),
     ];
 
     for (const sec of sections) {
@@ -371,22 +470,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       }
     }
 
-    for (const c of catchballs) {
-      if (cbCanRead(c, goals, activeRole)) {
-        list.push({
-          key: `cb-${c.id}`,
-          category: 'Catchball',
-          code: c.id,
-          label: `${t('Goal', 'Mål')} ${c.goal} · ${t('Target', 'Målvärde')} ${c.proposal.target}`,
-          meta: c.status,
-          route: 'catchballitem',
-          id: c.id,
-        });
+    if (enabledModules.catchball) {
+      for (const c of catchballs) {
+        if (cbCanRead(c, goals, activeRole)) {
+          list.push({
+            key: `cb-${c.id}`,
+            category: 'Catchball',
+            code: c.id,
+            label: `${t('Goal', 'Mål')} ${c.goal} · ${t('Target', 'Målvärde')} ${c.proposal.target}`,
+            meta: c.status,
+            route: 'catchballitem',
+            id: c.id,
+          });
+        }
       }
     }
 
     return list;
-  }, [activeRole, isActualAdmin, canWriteKpi, isBasic, goals, kpis, initiatives, projects, catchballs, lang]);
+  }, [activeRole, isActualAdmin, canWriteKpi, isBasic, goals, kpis, initiatives, projects, catchballs, lang, enabledModules, hasGovernance]);
 
   const filteredQuickResults = useMemo(() => {
     const q = quickSearchQuery.trim().toLowerCase();
@@ -438,16 +539,43 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            className="w-full flex items-center justify-center gap-2.5 rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
-          >
-            <span>{t('Sign in with Google', 'Logga in med Google')}</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={signInWithGoogle}
+              className="w-full flex items-center justify-center gap-2.5 rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+            >
+              <span>{t('Sign in with Google', 'Logga in med Google')}</span>
+            </button>
+
+            {openLocalExampleWorkspace && (
+              <div className="pt-1 space-y-1.5">
+                <button
+                  type="button"
+                  data-testid="open-local-hierarchy-btn"
+                  onClick={() => openLocalExampleWorkspace()}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-teal-700/35 bg-teal-600/8 px-4 py-3 text-xs font-semibold text-teal-900 dark:border-teal-400/35 dark:bg-teal-400/10 dark:text-teal-200 hover:bg-teal-600/14 transition-colors cursor-pointer"
+                >
+                  <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <span>
+                    {t('Open local example workspace', 'Öppna lokal exempelarbetsyta')}
+                  </span>
+                </button>
+                <p className="text-[11px] text-center text-[var(--muted)]">
+                  {t(
+                    'Try all roles directly with sample data — no sign-in needed and no changes to real workspaces.',
+                    'Prova alla roller direkt med exempeldata — ingen inloggning krävs och inga riktiga arbetsytor ändras.'
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
 
           <p className="text-[11px] text-center text-[var(--muted)]">
-            {t('Shared team workspaces sync in real time via Firebase Firestore.', 'Delade arbetsytor synkas i realtid via Firebase Firestore.')}
+            {t(
+              'Shared team workspaces sync via Firebase Firestore.',
+              'Delade arbetsytor synkas via Firebase Firestore.'
+            )}
           </p>
         </div>
         <ToastHost />
@@ -456,16 +584,18 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }
 
   // Unread Catchball notifications for current role
-  const cbUnread = activities.filter(
-    (a) =>
-      a.kind === 'cbNotification' &&
-      !a.read &&
-      (a.payload?.recipient === activeRole || (leadershipRole(activeRole) && leadershipRole(String(a.payload?.recipient || ''))))
-  );
+  const cbUnread = enabledModules.catchball
+    ? activities.filter(
+        (a) =>
+          a.kind === 'cbNotification' &&
+          !a.read &&
+          (a.payload?.recipient === activeRole || (leadershipRole(activeRole) && leadershipRole(String(a.payload?.recipient || ''))))
+      )
+    : [];
 
   // Director unread notifications
   const dirUnread =
-    activeRole === 'General director'
+    enabledModules.approvals && activeRole === 'General director'
       ? activities.filter((a) => a.kind === 'directorNotification' && !a.read)
       : [];
 
@@ -478,13 +608,38 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     (itemRoute === 'catchball' && (route === 'catchballnew' || route === 'catchballitem')) ||
     (itemRoute === 'reviews' && (route === 'review' || route === 'newreview'));
 
+  const basicPrimaryItems: NavItem[] = [
+    { route: 'myfocus', label: t('My Work', 'Mitt arbete'), icon: Compass },
+    { route: 'goalskpis', label: t('My Goals', 'Mina mål'), icon: Target },
+  ];
+
+  const basicPageTitle = (r: AppRoute): string => {
+    switch (r) {
+      case 'myfocus':
+        return t('My Work', 'Mitt arbete');
+      case 'goalskpis':
+      case 'kpis':
+      case 'cascade':
+      case 'goal':
+        return t('My Goals', 'Mina mål');
+      case 'sop':
+        return t('Help', 'Hjälp');
+      case 'daily':
+        return t('Pulse Card', 'Pulskort');
+      case 'project':
+        return t('Task Details', 'Uppgift');
+      default:
+        return routeTitle(r);
+    }
+  };
+
   const renderModeSwitcher = (collapsed: boolean) =>
-    collapsed ? null : (
+    collapsed || !hasGovernance || isBasic ? null : (
       <div className="border-t border-[var(--border)] px-3 py-2.5 space-y-1.5">
         <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--muted)]">
           <span>{t('Workspace Mode', 'Arbetsläge')}</span>
           <span className="font-mono text-[10px]">
-            {uiMode === 'focus' ? t('6 views', '6 vyer') : t('Full', 'Alla')}
+            {uiMode === 'focus' ? `${focusPrimaryItems.length} ${t('views', 'vyer')}` : t('Full', 'Alla')}
           </span>
         </div>
         <div
@@ -520,7 +675,73 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </div>
     );
 
-  const renderNavList = (collapsed: boolean) => (
+  const renderNavList = (collapsed: boolean) => {
+    if (isBasic) {
+      return (
+        <nav
+          aria-label={t('Everyday navigation', 'Vardagsmeny')}
+          className={`flex-1 flex flex-col justify-between overflow-y-auto ${
+            collapsed ? 'px-2 py-3' : 'px-3 py-3'
+          }`}
+        >
+          <div className="space-y-1">
+            {basicPrimaryItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.route === 'myfocus'
+                  ? route === 'myfocus' || route === 'daily' || route === 'project'
+                  : isNavItemActive(item.route);
+              return (
+                <button
+                  key={item.route}
+                  type="button"
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  onClick={() => {
+                    navigate(item.route);
+                    setMobileOpen(false);
+                  }}
+                  className={`w-full flex items-center rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    collapsed ? 'justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-2.5'
+                  } ${
+                    isActive
+                      ? 'bg-teal-600/10 text-teal-800 ring-1 ring-inset ring-teal-700/15 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20'
+                      : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <Icon className={`${collapsed ? 'w-[18px] h-[18px]' : 'w-4 h-4'} shrink-0`} />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-3 border-t border-[var(--border)]">
+            <button
+              type="button"
+              title={collapsed ? t('Help', 'Hjälp') : undefined}
+              aria-label={t('Help', 'Hjälp')}
+              onClick={() => {
+                navigate('sop');
+                setMobileOpen(false);
+              }}
+              className={`w-full flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-2'
+              } ${
+                route === 'sop'
+                  ? 'bg-teal-600/10 text-teal-800 ring-1 ring-inset ring-teal-700/15 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20'
+                  : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
+              }`}
+            >
+              <BookOpen className={`${collapsed ? 'w-[18px] h-[18px]' : 'w-4 h-4'} shrink-0`} />
+              {!collapsed && <span className="truncate">{t('Help', 'Hjälp')}</span>}
+            </button>
+          </div>
+        </nav>
+      );
+    }
+
+    return (
     <nav className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-3 space-y-3' : 'px-3 py-3 space-y-1.5'}`}>
       {!collapsed && workspaces.length > 1 && (
         <div className="px-2 pb-2">
@@ -686,7 +907,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           })
       )}
     </nav>
-  );
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
@@ -713,7 +935,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </button>
           <button
             type="button"
-            onClick={() => navigate('overview')}
+            onClick={() => navigate('myfocus')}
             className="flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1 pr-1 hover:opacity-90 transition-opacity"
           >
             <div className="w-7 h-7 rounded-lg bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
@@ -726,7 +948,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Center: Active Page Title */}
         <div className="hidden md:flex items-center justify-center min-w-0">
           <span className="text-[13px] font-semibold tracking-tight text-[var(--ink)] truncate">
-            {routeTitle(route)}
+            {isBasic
+              ? basicPageTitle(route)
+              : isDeptDirectorHierarchy && route === 'myfocus'
+                ? t('My Department', 'Min avdelning')
+                : isExecutiveHierarchy && route === 'overview'
+                  ? t('Group Overview', 'Koncernöversikt')
+                  : routeTitle(route)}
           </span>
         </div>
 
@@ -748,7 +976,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <span className="hidden md:inline">{t('Search...', 'Sök...')}</span>
             <kbd className="hidden lg:inline font-mono text-[10px] text-[var(--muted)]">⌘K</kbd>
           </button>
-          {canCreateGoal && (
+          {canCreateGoal && !isBasic && (
             <button
               type="button"
               onClick={openQuickCreate}
@@ -895,6 +1123,29 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   </div>
                 )}
 
+                {!isLocalExampleWorkspace && openLocalExampleWorkspace && (
+                  <div className="py-1.5 border-b border-[var(--border)]">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="usermenu-open-local-example-btn"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        openLocalExampleWorkspace();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                    >
+                      <GitBranch className="w-4 h-4 shrink-0" />
+                      <div className="min-w-0">
+                        <div>{t('Open local example workspace', 'Öppna lokal exempelarbetsyta')}</div>
+                        <div className="text-[10px] font-normal text-[var(--muted)]">
+                          {t('Try roles with sample data', 'Prova alla roller med exempeldata')}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+
                 <div className="pt-1">
                   <button
                     type="button"
@@ -924,6 +1175,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         >
           {renderNavList(sidebarCollapsed)}
           {renderModeSwitcher(sidebarCollapsed)}
+          {!isLocalExampleWorkspace && openLocalExampleWorkspace && !sidebarCollapsed && (
+            <div className="border-t border-[var(--border)] p-3">
+              <button
+                type="button"
+                data-testid="sidebar-open-local-example-btn"
+                onClick={() => openLocalExampleWorkspace()}
+                className="w-full flex items-center gap-2 rounded-lg border border-teal-700/25 bg-teal-600/8 px-2.5 py-2 text-left text-xs font-semibold text-teal-900 dark:border-teal-400/25 dark:bg-teal-400/10 dark:text-teal-200 hover:bg-teal-600/14 transition-colors cursor-pointer"
+              >
+                <GitBranch className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                <div className="min-w-0 leading-tight">
+                  <div className="truncate">{t('Local example workspace', 'Öppna exempelarbetsyta')}</div>
+                  <div className="text-[10px] font-normal text-[var(--muted)] truncate">
+                    {t('Try roles with sample data', 'Prova alla roller lokalt')}
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
           {isActualAdmin && !sidebarCollapsed && (
             <div className="border-t border-[var(--border)] p-3.5 space-y-1.5">
               <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
@@ -968,6 +1237,100 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Main Workspace Canvas */}
         <main className="flex-1 min-w-0 flex flex-col">
           <FirestoreErrorBanner />
+
+          {/* Built-in Local ID-Hierarchy Example Workspace Bar (visible for all roles so Basic/Auditor never get trapped) */}
+          {isLocalExampleWorkspace && (
+            <div
+              data-testid="local-example-bar"
+              className="mx-4 sm:mx-6 mt-4 rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3 no-print"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
+                  <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {t(
+                      'Local example workspace · synthetic test data only',
+                      'Lokal exempelarbetsyta · endast testdata'
+                    )}
+                  </span>
+                </span>
+                <span className="text-[11px] text-[var(--muted)]">
+                  {t(
+                    '(does not affect real workspaces)',
+                    '(ändrar inte riktiga arbetsytor)'
+                  )}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)]">
+                    <span className="text-[var(--muted)]">{t('View as', 'Visa som')}:</span>
+                    <select
+                      id="local-persona-select"
+                      data-testid="local-persona-select"
+                      aria-label={t('View as', 'Visa som')}
+                      value={activeLocalPersonaUid || localExamplePersonas[0].uid}
+                      onChange={(e) => selectLocalExamplePersona(e.target.value)}
+                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)]"
+                    >
+                      {localExamplePersonas.map((p) => (
+                        <option key={p.uid} value={p.uid}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {resetLocalExampleWorkspace && (
+                  <button
+                    type="button"
+                    data-testid="local-reset-btn"
+                    onClick={resetLocalExampleWorkspace}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>
+                      {t('Reset example data', 'Återställ exempeldata')}
+                      {localExampleChangeCount && localExampleChangeCount > 0
+                        ? ` (${localExampleChangeCount})`
+                        : ''}
+                    </span>
+                  </button>
+                )}
+
+                {(() => {
+                  const realWorkspaces = workspaces.filter((w) => w.id !== activeWorkspace?.id);
+                  if (realWorkspaces.length > 0) {
+                    return (
+                      <button
+                        type="button"
+                        data-testid="local-exit-btn"
+                        onClick={() => switchWorkspace(realWorkspaces[0].id)}
+                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                      >
+                        {t('Switch to', 'Byt till')} {realWorkspaces[0].name}
+                      </button>
+                    );
+                  }
+                  if (exitLocalExampleWorkspace) {
+                    return (
+                      <button
+                        type="button"
+                        data-testid="local-exit-btn"
+                        onClick={exitLocalExampleWorkspace}
+                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                      >
+                        {t('Back to sign-in', 'Till inloggning')}
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
+              </div>
+            </div>
+          )}
 
           {/* Cross-Module Onboarding Follow-Along Banner */}
           {onboardingBanner && route !== 'onboarding' && (

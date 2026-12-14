@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -25,6 +25,7 @@ import {
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
+import { BackToBasicWorkLink } from './BasicWorkPage';
 
 const SAFETY_CROSS_SLOTS: Array<number | null> = [
   null, null, 1, 2, 3, null, null,
@@ -70,6 +71,7 @@ export const DailyBoardPage: React.FC = () => {
     setDailyTier,
     safetyMonth,
     setSafetyMonth,
+    routeId,
     navigate,
     toggleSafetyDay,
     createPulseCard,
@@ -118,11 +120,15 @@ export const DailyBoardPage: React.FC = () => {
     [pulseCards, drawerCardId]
   );
   const [editTitle, setEditTitle] = useState('');
+  const [savingCard, setSavingCard] = useState(false);
   const [editDetails, setEditDetails] = useState('');
   const [editDue, setEditDue] = useState('');
   const [editRoute, setEditRoute] = useState<PulseCard['routeType']>('Direct fix');
   const [editKpi, setEditKpi] = useState('');
   const [commentText, setCommentText] = useState('');
+
+  const newCardInputRef = useRef<HTMLInputElement | null>(null);
+  const handledRouteIdRef = useRef<string | undefined>(undefined);
 
   const openDrawer = (c: PulseCard) => {
     setDrawerCardId(c.id);
@@ -133,6 +139,27 @@ export const DailyBoardPage: React.FC = () => {
     setEditKpi(c.kpi || '');
     setCommentText('');
   };
+
+  useEffect(() => {
+    if (!routeId) {
+      handledRouteIdRef.current = undefined;
+      return;
+    }
+    if (handledRouteIdRef.current === routeId) return;
+    if (routeId === 'new') {
+      handledRouteIdRef.current = routeId;
+      window.setTimeout(() => {
+        newCardInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        newCardInputRef.current?.focus();
+      }, 60);
+      return;
+    }
+    const matched = pulseCards.find((c) => c.id === routeId);
+    if (matched) {
+      handledRouteIdRef.current = routeId;
+      openDrawer(matched);
+    }
+  }, [routeId, pulseCards]);
 
   // Safety Cross calculations for active scope + month & YTD cumulative
   const monthCrossDoc = safetyCross.find((s) => s.scope === scope && s.month === safetyMonth);
@@ -534,6 +561,7 @@ export const DailyBoardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {activeRole === 'Basic user' && <BackToBasicWorkLink />}
       <SectionHeader
         title={t('Daily Management Board (Tier 1–3)', 'Daglig styrning · Daily Board (Nivå 1–3)')}
         subtitle={t(
@@ -578,6 +606,7 @@ export const DailyBoardPage: React.FC = () => {
               {t('Quick Log:', 'Snabblogga:')}
             </span>
             <input
+              ref={newCardInputRef}
               type="text"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
@@ -1001,18 +1030,27 @@ export const DailyBoardPage: React.FC = () => {
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={() =>
-                        savePulseCardDetails(drawerCard.id, {
-                          title: editTitle,
-                          details: editDetails,
-                          due: editDue,
-                          routeType: editRoute,
-                          kpi: editKpi,
-                        })
-                      }
-                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                      disabled={savingCard}
+                      onClick={async () => {
+                        if (savingCard) return;
+                        setSavingCard(true);
+                        try {
+                          await savePulseCardDetails(drawerCard.id, {
+                            title: editTitle,
+                            details: editDetails,
+                            due: editDue,
+                            routeType: editRoute,
+                            kpi: editKpi,
+                          });
+                        } catch {
+                          // failMutation already surfaced toast and error banner
+                        } finally {
+                          setSavingCard(false);
+                        }
+                      }}
+                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
                     >
-                      {t('Save Card Details', 'Spara kortdetaljer')}
+                      {savingCard ? t('Saving...', 'Sparar...') : t('Save Card Details', 'Spara kortdetaljer')}
                     </button>
                   </div>
                 )}

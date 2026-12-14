@@ -30,15 +30,18 @@ import {
   ASSIGNED_SITE,
   AppRoute,
   CatchballThread,
+  EnabledModules,
   EscalatedBlocker,
   EscalationTier,
   FiveWhyStep,
   GoalApproval,
+  IndustryTemplateId,
   Initiative,
   IsoStandard,
   KpiMetric,
   KpiOwnerLink,
   MatrixRelation,
+  PackageTier,
   PdcaReview,
   ProjectA3,
   ProjectTask,
@@ -55,6 +58,7 @@ import {
   WorkspaceActivity,
   WorkspaceDoc,
   WorkspaceMember,
+  WorkspaceModuleKey,
   formatRoleLabel,
 } from '../types/safeqms';
 import {
@@ -80,42 +84,48 @@ import {
   visibleToRole,
 } from '../domain/syncEngine';
 import { ISO_EXAMPLE_CATALOG, createSeedDataset } from '../domain/seedData';
+import {
+  PACKAGE_PRESETS,
+  inferTierFromModules,
+  isModuleEnabled as checkModuleEnabled,
+  isRouteEnabled,
+  normalizeEnabledModules,
+  resolveEnabledModules,
+  resolvePackageTier,
+} from '../domain/moduleConfig';
+import { buildIndustryTemplateDataset } from '../domain/industryTemplates';
+import {
+  InjectedHierarchyData,
+  ModalConfig,
+  ToastMessage,
+  WorkspaceContext,
+  WorkspaceContextValue,
+  useWorkspace,
+} from './WorkspaceDataContext';
+import { LOCAL_HIERARCHY_PROJECT_ID } from '../domain/hierarchyDevFlag';
+import {
+  DEFAULT_LOCAL_PERSONA_UID,
+  LOCAL_HIERARCHY_ENABLED_MODULES,
+  LOCAL_HIERARCHY_KPI_DEFINITIONS,
+  LOCAL_HIERARCHY_PERSONAS,
+  LOCAL_HIERARCHY_WORKSPACE_DOC,
+  LOCAL_HIERARCHY_WORKSPACE_ID,
+  LOCAL_ORG_UNITS,
+  LocalHierarchySessionState,
+  buildScopedLocalWorkspaceProjection,
+  clearLocalHierarchySessionState,
+  createInitialLocalHierarchyState,
+  getLocalPersonaByUid,
+  isLocalHierarchyWorkspaceId,
+  loadLocalHierarchySessionState,
+  saveLocalHierarchySessionState,
+} from '../domain/localHierarchyWorkspace';
 
-export interface ModalConfig {
-  isOpen: boolean;
-  type: 'alert' | 'confirm' | 'prompt' | 'counter' | 'escalate' | 'pdcaDecision' | 'kpiMonth';
-  title: string;
-  message: string;
-  items?: string[];
-  defaultValue?: string;
-  placeholder?: string;
-  required?: boolean;
-  isNumber?: boolean;
-  counterTarget?: number;
-  counterResources?: string;
-  itemLabel?: string;
-  defaultCategory?: string;
-  defaultSeverity?: string;
-  reviewsList?: { id: string; label: string }[];
-  defaultReviewId?: string;
-  defaultOwner?: string;
-  defaultDue?: string;
-  kpiMonth?: {
-    kpiId: string;
-    monthIndex: number;
-    monthLabel: string;
-    unit: string;
-    actual: number | null;
-    target: number | null;
-  };
-  resolve?: (value: any) => void;
-}
+export { useWorkspace };
+export type { ModalConfig, ToastMessage, WorkspaceContextValue };
 
-export interface ToastMessage {
-  id: number;
-  text: string;
-  tone?: 'info' | 'success' | 'error';
-}
+const LOCAL_ACTIVE_SESSION_KEY = 'safeqms_local_hierarchy_active_v1';
+const LOCAL_PERSONA_SESSION_KEY = 'safeqms_local_hierarchy_persona_v1';
 
 const ROUTE_GROUP_MAP: Record<AppRoute, RouteGroup> = {
   overview: 'overview',
@@ -184,181 +194,9 @@ async function commitBatchedOps(ops: Array<(batch: ReturnType<typeof writeBatch>
   }
 }
 
-interface WorkspaceContextValue {
-  // Auth & Boot
-  authReady: boolean;
-  user: User | null;
-  userProfile: UserProfile | null;
-  loadingWorkspace: boolean;
-  firestoreError: string | null;
-  clearFirestoreError: () => void;
-  signInWithGoogle: () => Promise<void>;
-  signOutUser: () => Promise<void>;
-
-  // Workspaces
-  workspaces: WorkspaceDoc[];
-  activeWorkspace: WorkspaceDoc | null;
-  switchWorkspace: (workspaceId: string) => Promise<void>;
-  createWorkspace: (name: string) => Promise<void>;
-  createBlankWorkspace: (name: string) => Promise<string | null>;
-  seedOrResetWorkspace: () => Promise<void>;
-  retryWorkspaceSetup: () => Promise<void>;
-
-  // Theme, UI Mode & Navigation
-  theme: 'dark' | 'light';
-  toggleTheme: () => void;
-  uiMode: UiMode;
-  setUiMode: (mode: UiMode) => void;
-  quickCreateOpen: boolean;
-  openQuickCreate: () => void;
-  closeQuickCreate: () => void;
-  route: AppRoute;
-  routeId: string;
-  routeGroup: RouteGroup;
-  navigate: (route: AppRoute, id?: string) => void;
-
-  // Scope, Year, Role
-  scope: string;
-  year: string;
-  setScope: (scope: string) => Promise<void>;
-  setYear: (year: string) => Promise<void>;
-  actualRole: SafeQmsRole;
-  activeRole: SafeQmsRole;
-  isActualAdmin: boolean;
-  setPreviewRole: (role: SafeQmsRole) => void;
-  myFocusOwner: string;
-  setMyFocusOwner: (owner: string) => void;
-
-  // Domain Collections
-  members: WorkspaceMember[];
-  plans: StrategyPlan[];
-  goals: StrategicGoal[];
-  kpis: KpiMetric[];
-  initiatives: Initiative[];
-  projects: ProjectA3[];
-  tasks: ProjectTask[];
-  relations: MatrixRelation[];
-  kpiOwners: KpiOwnerLink[];
-  pulseCards: PulseCard[];
-  safetyCross: SafetyCrossMonth[];
-  blockers: EscalatedBlocker[];
-  reviews: PdcaReview[];
-  catchballs: CatchballThread[];
-  approvals: GoalApproval[];
-  activities: WorkspaceActivity[];
-  isoStandards: IsoStandard[];
-  isoCatalogSource: string;
-  domainSnapshot: DomainSnapshot;
-
-  // Daily UI selection helpers
-  dailyTier: 'tier1' | 'tier2' | 'tier3';
-  setDailyTier: (t: 'tier1' | 'tier2' | 'tier3') => void;
-  safetyMonth: string;
-  setSafetyMonth: (m: string) => void;
-
-  // Toast & Modal
-  toasts: ToastMessage[];
-  toast: (text: string, tone?: 'info' | 'success' | 'error') => void;
-  modal: ModalConfig;
-  showModal: (cfg: Omit<ModalConfig, 'isOpen' | 'resolve'>) => Promise<any>;
-  closeModal: (result: any) => void;
-
-  // Domain Mutations
-  saveGoal: (id: string | undefined, data: Partial<StrategicGoal>) => Promise<string | null>;
-  submitGoal: (id: string) => Promise<void>;
-  decideApproval: (approvalId: string, status: 'Approved' | 'Changes requested') => Promise<void>;
-  revisePlan: (planId: string) => Promise<void>;
-  recordKpiActual: (kpiId: string) => Promise<void>;
-  updateKpiMonth: (kpiId: string, monthIndex: number, actual: number | null, target: number | null) => Promise<void>;
-  createKpi: (input: {
-    name: string;
-    unit: string;
-    direction: 'higher' | 'lower' | 'range';
-    tolerance: number;
-    monthlyTarget: number;
-    initialActual?: number | null;
-    source?: string;
-  }) => Promise<string | null>;
-  commitCsvImport: (records: ParsedCsvRecord[]) => Promise<boolean>;
-  cycleMatrixRelation: (from: string, to: string) => Promise<void>;
-  setMatrixRelationStrength: (from: string, to: string, strength: 0 | 0.5 | 1 | 2, note?: string) => Promise<void>;
-  editMatrixNote: (from: string, to: string) => Promise<void>;
-  cycleKpiOwner: (kpiId: string, ownerName: string) => Promise<void>;
-  setKpiOwnerStrength: (kpiId: string, ownerName: string, strength: 0 | 1 | 2, note?: string) => Promise<void>;
-  editKpiOwnerNote: (kpiId: string, ownerName: string) => Promise<void>;
-  createInitiative: (data: Omit<Initiative, 'id' | 'workspaceId' | 'ownerUid' | 'memberUids' | 'createdAt' | 'updatedAt'>) => Promise<string | null>;
-  updateInitiativeFocus: (id: string, patch: Pick<Initiative, 'progress' | 'status' | 'valueStream' | 'isBottleneck' | 'sqdc'>) => Promise<void>;
-  createProjectA3: (input: {
-    title: string;
-    initiative: string;
-    owner: string;
-    escalationTier?: EscalationTier;
-    problem?: string;
-    current?: string;
-    target?: string;
-    root?: string;
-    fiveWhys?: FiveWhyStep[];
-    counter?: string;
-    learning?: string;
-  }) => Promise<string | null>;
-  saveProjectA3: (
-    id: string,
-    patch: {
-      escalationTier: EscalationTier;
-      problem: string;
-      current: string;
-      target: string;
-      root: string;
-      fiveWhys: FiveWhyStep[];
-      counter: string;
-      learning: string;
-    }
-  ) => Promise<void>;
-  addProjectTask: (projectId: string, title?: string, owner?: string, due?: string) => Promise<void>;
-  toggleTaskStatus: (taskId: string) => Promise<void>;
-  createPulseCard: (input: { title: string; routeType: PulseCard['routeType']; kpi: string; owner: string; details?: string; due?: string }) => Promise<void>;
-  savePulseCardDetails: (cardId: string, patch: { title: string; details: string; due: string; routeType: PulseCard['routeType']; kpi: string }) => Promise<void>;
-  movePulseCardStatus: (cardId: string, nextStatus: PulseCard['status']) => Promise<void>;
-  togglePulseCardDone: (cardId: string) => Promise<void>;
-  escalatePulseCard: (cardId: string) => Promise<void>;
-  delegatePulseCard: (cardId: string, scope: string, owner: string, note: string) => Promise<void>;
-  addPulseCardComment: (cardId: string, text: string) => Promise<void>;
-  toggleSafetyDay: (scopeKey: string, month: string, day: number) => Promise<void>;
-  escalateBlocker: (targetType: EscalatedBlocker['targetType'], targetId: string) => Promise<void>;
-  resolveBlocker: (blockerId: string) => Promise<void>;
-  reopenBlocker: (blockerId: string) => Promise<void>;
-  convertToPdcaDecision: (blockerId: string, targetType: string, targetId: string, fixedReviewId?: string) => Promise<string | null>;
-  createReview: (input: { title: string; date: string; scope: string; notes: string }) => Promise<string | null>;
-  toggleDecision: (reviewId: string, idx: number) => Promise<void>;
-  addDecision: (reviewId: string, decision: { text: string; owner: string; due: string }) => Promise<void>;
-  prepareManagementReview: () => Promise<string | null>;
-  createCatchball: (input: { goalId: string; target: number; resources: string; due: string; reason: string; recipientScope: string }) => Promise<string | null>;
-  commentCatchball: (id: string, message: string) => Promise<void>;
-  sendCatchball: (id: string) => Promise<void>;
-  counterCatchball: (id: string) => Promise<void>;
-  alignCatchball: (id: string) => Promise<void>;
-  requestChangesCatchball: (id: string) => Promise<void>;
-  submitCatchballForApproval: (id: string) => Promise<void>;
-  decideCatchballApproval: (approvalId: string, decision: 'Approved' | 'Changes requested') => Promise<void>;
-  markActivityRead: (activityId: string) => Promise<void>;
-  importIsoCatalog: (standards: IsoStandard[], sourceLabel: string) => Promise<void>;
-  restoreDemoIso: () => Promise<void>;
-  addTeamMember: (uid: string, displayName: string, safeqmsRole: SafeQmsRole, assignedSite: string, assignedDepartment: string) => Promise<void>;
-  updateTeamMember: (uid: string, patch: { displayName: string; safeqmsRole: SafeQmsRole; assignedSite: string; assignedDepartment: string }) => Promise<void>;
-  removeTeamMember: (uid: string) => Promise<void>;
-}
-
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
-
-export function useWorkspace() {
-  const ctx = useContext(WorkspaceContext);
-  if (!ctx) throw new Error('useWorkspace must be used inside WorkspaceProvider');
-  return ctx;
-}
-
 function parseHashRoute(): { route: AppRoute; routeId: string } {
-  const raw = (window.location.hash.replace(/^#/, '') || 'overview').split('/');
-  const routeName = (raw[0] || 'overview') as AppRoute;
+  const raw = (window.location.hash.replace(/^#/, '') || 'myfocus').split('/');
+  const routeName = (raw[0] || 'myfocus') as AppRoute;
   const aliases: Record<string, AppRoute> = {
     strategy: 'pillars',
     execution: 'projects',
@@ -367,7 +205,7 @@ function parseHashRoute(): { route: AppRoute; routeId: string } {
     compliance: 'iso',
   };
   const resolved = aliases[routeName] || routeName;
-  const valid = resolved in ROUTE_GROUP_MAP ? resolved : 'overview';
+  const valid = resolved in ROUTE_GROUP_MAP ? resolved : 'myfocus';
   return { route: valid, routeId: raw[1] ? decodeURIComponent(raw[1]) : '' };
 }
 
@@ -438,6 +276,52 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(1);
   const [modal, setModal] = useState<ModalConfig>({ isOpen: false, type: 'alert', title: '', message: '' });
+
+  // Built-in local synthetic ID-hierarchy example workspace state (isolated from Firestore)
+  const [localExampleActive, setLocalExampleActive] = useState<boolean>(() => {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LOCAL_ACTIVE_SESSION_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [localPersonaUid, setLocalPersonaUid] = useState<string>(() => {
+    try {
+      const saved =
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(LOCAL_PERSONA_SESSION_KEY) : null;
+      return saved ? getLocalPersonaByUid(saved).uid : DEFAULT_LOCAL_PERSONA_UID;
+    } catch {
+      return DEFAULT_LOCAL_PERSONA_UID;
+    }
+  });
+  const [localSessionState, setLocalSessionState] = useState<LocalHierarchySessionState>(
+    loadLocalHierarchySessionState
+  );
+
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        if (localExampleActive) sessionStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, '1');
+        else sessionStorage.removeItem(LOCAL_ACTIVE_SESSION_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [localExampleActive]);
+
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(LOCAL_PERSONA_SESSION_KEY, localPersonaUid);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [localPersonaUid]);
+
+  useEffect(() => {
+    saveLocalHierarchySessionState(localSessionState);
+  }, [localSessionState]);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -807,6 +691,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [workspaces, activeWorkspaceId]
   );
 
+  const enabledModules = useMemo(() => resolveEnabledModules(activeWorkspace), [activeWorkspace]);
+  const packageTier = useMemo(() => resolvePackageTier(activeWorkspace), [activeWorkspace]);
+  const isModuleEnabled = useCallback(
+    (key: WorkspaceModuleKey) => checkModuleEnabled(key, enabledModules),
+    [enabledModules]
+  );
+
+  // Route guard: redirect gently to My Focus if the current route's module is disabled
+  useEffect(() => {
+    if (!activeWorkspace) return;
+    if (!isRouteEnabled(navState.route, enabledModules)) {
+      navigate('myfocus');
+    }
+  }, [activeWorkspace, navState.route, enabledModules, navigate]);
+
   const isBootstrappedAdminEmail = Boolean(
     user?.email && user.email.toLowerCase() === 'ibrahim.qallaki@gmail.com' && user.emailVerified
   );
@@ -897,7 +796,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const signOutUser = useCallback(async () => {
     await signOut(auth);
     setPreviewRoleState(null);
-    navigate('overview');
+    navigate('myfocus');
   }, [navigate]);
 
   const baseFields = useCallback(
@@ -967,8 +866,44 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [isActualAdmin, actualRole, toast]
   );
 
+  const openLocalExampleWorkspace = useCallback(
+    (personaUid?: string) => {
+      const targetPersona = getLocalPersonaByUid(personaUid || localPersonaUid);
+      setLocalPersonaUid(targetPersona.uid);
+      setLocalExampleActive(true);
+      setFirestoreError(null);
+      navigate(targetPersona.defaultRoute);
+    },
+    [localPersonaUid, navigate]
+  );
+
+  const exitLocalExampleWorkspace = useCallback(() => {
+    setLocalExampleActive(false);
+    navigate('myfocus');
+  }, [navigate]);
+
+  const selectLocalExamplePersona = useCallback(
+    (uid: string) => {
+      const next = getLocalPersonaByUid(uid);
+      setLocalPersonaUid(next.uid);
+      navigate(next.defaultRoute);
+    },
+    [navigate]
+  );
+
+  const resetLocalExampleWorkspace = useCallback(() => {
+    clearLocalHierarchySessionState();
+    setLocalSessionState(createInitialLocalHierarchyState());
+    toast('Exempeldata återställda till ursprungligt läge.', 'info');
+  }, [toast]);
+
   const switchWorkspace = useCallback(
     async (wsId: string) => {
+      if (isLocalHierarchyWorkspaceId(wsId)) {
+        openLocalExampleWorkspace();
+        return;
+      }
+      setLocalExampleActive(false);
       setActiveWorkspaceId(wsId);
       setLocalScope('');
       setLocalYear('');
@@ -983,9 +918,55 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           // ignore
         }
       }
-      navigate('overview');
+      navigate('myfocus');
     },
-    [user, navigate]
+    [user, navigate, openLocalExampleWorkspace]
+  );
+
+  const updateWorkspaceModules = useCallback(
+    async (next: EnabledModules, explicitTier?: PackageTier) => {
+      if (!activeWorkspace) {
+        toast('Ingen aktiv arbetsyta vald att spara på', 'error');
+        throw new Error('Ingen aktiv arbetsyta är laddad.');
+      }
+      if (!isActualAdmin) {
+        toast('Endast administratörer kan ändra arbetsytans moduler', 'error');
+        throw new Error('Endast administratörer kan ändra arbetsytans moduler.');
+      }
+      const normalized = normalizeEnabledModules(next);
+      const nextTier = explicitTier || inferTierFromModules(normalized);
+      try {
+        await updateDoc(doc(db, 'workspaces', activeWorkspace.id), {
+          packageTier: nextTier,
+          enabledModules: normalized,
+          updatedAt: serverTimestamp(),
+        });
+        setFirestoreError(null);
+        setWorkspaces((prev) =>
+          prev.map((ws) =>
+            ws.id === activeWorkspace.id
+              ? { ...ws, packageTier: nextTier, enabledModules: normalized }
+              : ws
+          )
+        );
+        toast('Arbetsytans moduler har sparats', 'success');
+      } catch (err) {
+        failMutation(
+          err,
+          OperationType.UPDATE,
+          `workspaces/${activeWorkspace.id}`,
+          'Kunde inte spara arbetsytans moduler'
+        );
+      }
+    },
+    [activeWorkspace, isActualAdmin, toast, failMutation]
+  );
+
+  const applyPackageTier = useCallback(
+    async (tier: Exclude<PackageTier, 'custom'>) => {
+      await updateWorkspaceModules({ ...PACKAGE_PRESETS[tier] }, tier);
+    },
+    [updateWorkspaceModules]
   );
 
   const createWorkspace = useCallback(
@@ -1008,7 +989,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         setActiveWorkspaceId(wsId);
         toast(`Workspace "${cleanName}" created`, 'success');
-        navigate('overview');
+        navigate('myfocus');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `workspaces/${wsId}`);
       } finally {
@@ -1016,6 +997,167 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [user, userProfile?.displayName, seedWorkspaceIntoFirestore, toast, navigate]
+  );
+
+  const createWorkspaceFromWizard = useCallback(
+    async (input: {
+      name: string;
+      year: string;
+      packageTier: Exclude<PackageTier, 'custom'>;
+      enabledModules: EnabledModules;
+      templateId: IndustryTemplateId;
+      lang: 'sv' | 'en';
+    }): Promise<string | null> => {
+      if (!user) return null;
+      const cleanName = input.name.trim().slice(0, 140);
+      if (!cleanName) {
+        toast(
+          input.lang === 'sv' ? 'Ange ett namn för arbetsytan' : 'Enter a workspace name',
+          'error'
+        );
+        return null;
+      }
+      const cleanYear = input.year.trim().slice(0, 20) || '2027';
+      const normalizedModules = normalizeEnabledModules(input.enabledModules);
+      const resolvedTier = inferTierFromModules(normalizedModules);
+      const wsId = toValidDocId(`ws_start_${Date.now().toString(36)}_${user.uid.slice(0, 6)}`);
+      const ownerDisplayName =
+        (userProfile?.displayName || user.displayName || 'Administrator').trim().slice(0, 120) ||
+        'Administrator';
+      const todayStr = new Date().toISOString().slice(0, 10);
+
+      setLoadingWorkspace(true);
+      try {
+        // Step 1: Create parent workspace doc with chosen package tier & module flags
+        await setDoc(doc(db, 'workspaces', wsId), {
+          id: wsId,
+          name: cleanName,
+          ownerUid: user.uid,
+          memberUids: [user.uid],
+          scope: 'Organization',
+          year: cleanYear,
+          isoCatalogSource: 'SafeQMS Standard ISO 9001 / 14001 / 45001',
+          isoStandards: ISO_EXAMPLE_CATALOG,
+          packageTier: resolvedTier,
+          enabledModules: normalizedModules,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        // Step 2: Create owner admin membership doc
+        await setDoc(doc(db, 'workspaces', wsId, 'members', user.uid), {
+          uid: user.uid,
+          workspaceId: wsId,
+          ownerUid: user.uid,
+          memberUids: [user.uid],
+          displayName: ownerDisplayName,
+          safeqmsRole: 'Administratör',
+          assignedSite: ASSIGNED_SITE,
+          assignedDepartment: ASSIGNED_DEPARTMENT,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        // Step 3: Build starter template records and write atomically
+        const starter = buildIndustryTemplateDataset(input.templateId, {
+          ownerName: ownerDisplayName,
+          year: cleanYear,
+          lang: input.lang,
+          enabledModules: normalizedModules,
+        });
+
+        const baseMeta = {
+          workspaceId: wsId,
+          ownerUid: user.uid,
+          memberUids: [user.uid],
+        };
+
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        ops.push((b) =>
+          b.set(doc(db, 'workspaces', wsId, 'plans', 'PL-001'), {
+            ...baseMeta,
+            id: 'PL-001',
+            scope: 'Organization',
+            period: `${cleanYear.slice(0, 4)}–${Number(cleanYear.slice(0, 4)) + 2 || 2029}`,
+            name: `${cleanName} · Strategic Plan`.slice(0, 240),
+            status: 'Draft',
+            revision: 1,
+            owner: ownerDisplayName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        ops.push((b) =>
+          b.set(doc(db, 'workspaces', wsId, 'activities', 'ACT-001'), {
+            ...baseMeta,
+            id: 'ACT-001',
+            kind: 'history',
+            payload: {
+              time: todayStr,
+              text:
+                input.lang === 'sv'
+                  ? `Arbetsyta "${cleanName}" skapad (${resolvedTier} · ${input.templateId})`
+                  : `Workspace "${cleanName}" created (${resolvedTier} · ${input.templateId})`,
+            },
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        const enqueue = (sub: string, arr: any[]) => {
+          for (const item of arr) {
+            const docId = toValidDocId(String(item.id));
+            ops.push((b) =>
+              b.set(doc(db, 'workspaces', wsId, sub, docId), {
+                ...stripUndefined({ ...baseMeta, ...item }),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        };
+
+        enqueue('goals', starter.goals);
+        enqueue('kpis', starter.kpis);
+        enqueue('initiatives', starter.initiatives);
+        enqueue('projects', starter.projects);
+        enqueue('tasks', starter.tasks);
+        enqueue('relations', starter.relations);
+        enqueue('kpiOwners', starter.kpiOwners);
+        enqueue('pulseCards', starter.pulseCards);
+        enqueue('reviews', starter.reviews);
+
+        await commitBatchedOps(ops);
+
+        await updateDoc(doc(db, 'users', user.uid), {
+          defaultWorkspaceId: wsId,
+          updatedAt: serverTimestamp(),
+        });
+
+        setActiveWorkspaceId(wsId);
+        setLocalScope('Organization');
+        setLocalYear(cleanYear);
+        setPreviewRoleState(null);
+        toast(
+          input.lang === 'sv'
+            ? `Arbetsytan "${cleanName}" är klar att använda`
+            : `Workspace "${cleanName}" is ready`,
+          'success'
+        );
+        navigate('myfocus');
+        return wsId;
+      } catch (err) {
+        return failMutation(
+          err,
+          OperationType.WRITE,
+          `workspaces/${wsId}`,
+          input.lang === 'sv' ? 'Kunde inte skapa ny arbetsyta' : 'Could not create workspace'
+        );
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    [user, userProfile?.displayName, toast, navigate, failMutation]
   );
 
   const createBlankWorkspace = useCallback(
@@ -1629,10 +1771,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         toast(`${id} submitted for formal approval`, 'success');
         navigate('approvals');
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/approvals/${aid}`);
+        failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/approvals/${aid}`, 'Could not submit goal for approval');
       }
     },
-    [activeWorkspaceId, goals, catchballs, navigate, submitCatchballForApproval, kpis, showModal, approvals, baseFields, today, addHistoryEntry, toast]
+    [activeWorkspaceId, goals, catchballs, navigate, submitCatchballForApproval, kpis, showModal, approvals, baseFields, today, addHistoryEntry, toast, failMutation]
   );
 
   const decideApproval = useCallback(
@@ -1758,10 +1900,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         toast(`Revision ${(p.revision || 1) + 1} created`, 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/plans/${planId}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/plans/${planId}`, 'Could not create strategy plan revision');
       }
     },
-    [activeWorkspaceId, activeRole, goals, initiatives, plans, showModal, addHistoryEntry, toast]
+    [activeWorkspaceId, activeRole, goals, initiatives, plans, showModal, addHistoryEntry, toast, failMutation]
   );
 
   const recordKpiActual = useCallback(
@@ -1788,12 +1930,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isNumber: true,
       });
       if (val === null) return;
-      if (String(val).trim() === '' || !Number.isFinite(Number(val))) {
+      const parsedVal = Number(String(val).trim().replace(',', '.'));
+      if (String(val).trim() === '' || !Number.isFinite(parsedVal)) {
         toast('Enter a valid number', 'error');
         return;
       }
 
-      const nextValues = [...k.values, Number(val)];
+      const nextValues = [...k.values, parsedVal];
       const nextKpi = { ...k, values: nextValues };
       const nextPerf = computeKpiStatus(nextKpi).label;
 
@@ -1814,10 +1957,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         toast('KPI saved & goal performance updated', 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI actual');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, showModal, today, toast]
+    [activeWorkspaceId, kpis, activeRole, goals, initiatives, showModal, today, toast, failMutation]
   );
 
   const updateKpiMonth = useCallback(
@@ -1866,10 +2009,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         toast(`${k.id} (${months[monthIndex]}) updated`, 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI month');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, today, toast]
+    [activeWorkspaceId, kpis, activeRole, goals, initiatives, today, toast, failMutation]
   );
 
   const commitCsvImport = useCallback(
@@ -1945,32 +2088,44 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const ref = doc(db, 'workspaces', activeWorkspaceId, 'relations', docId);
       try {
         if (strength === 0) {
-          if (existing) await deleteDoc(ref);
+          if (existing) {
+            await deleteDoc(ref);
+          } else {
+            const snap = await getDoc(ref);
+            if (snap.exists()) await deleteDoc(ref);
+          }
         } else if (existing) {
           const patch: Record<string, any> = { strength, updatedAt: serverTimestamp() };
           if (note !== undefined) patch.note = note.trim();
           await updateDoc(ref, patch);
         } else {
-          await setDoc(ref, {
-            ...baseFields(),
-            id: docId,
-            from,
-            to,
-            strength,
-            note: (note || '').trim(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const patch: Record<string, any> = { strength, updatedAt: serverTimestamp() };
+            if (note !== undefined) patch.note = note.trim();
+            await updateDoc(ref, patch);
+          } else {
+            await setDoc(ref, {
+              ...baseFields(),
+              id: docId,
+              from,
+              to,
+              strength,
+              note: (note || '').trim(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         toast(
           `Relationship set to ${strength === 2 ? 'Strong' : strength === 1 ? 'Medium' : strength === 0.5 ? 'Weak' : 'None'}`,
           'success'
         );
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/relations/${docId}`);
+        failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/relations/${docId}`, 'Could not save X-Matrix relationship');
       }
     },
-    [activeWorkspaceId, activeRole, goals, initiatives, relations, baseFields, toast]
+    [activeWorkspaceId, activeRole, goals, initiatives, relations, baseFields, toast, failMutation]
   );
 
   const cycleMatrixRelation = useCallback(
@@ -2009,10 +2164,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         toast('Rationale saved', 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/relations/${r.id}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/relations/${r.id}`, 'Could not save relationship rationale');
       }
     },
-    [activeWorkspaceId, activeRole, goals, initiatives, relations, showModal, toast]
+    [activeWorkspaceId, activeRole, goals, initiatives, relations, showModal, toast, failMutation]
   );
 
   const setKpiOwnerStrength = useCallback(
@@ -2027,32 +2182,44 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const ref = doc(db, 'workspaces', activeWorkspaceId, 'kpiOwners', docId);
       try {
         if (strength === 0) {
-          if (existing) await deleteDoc(ref);
+          if (existing) {
+            await deleteDoc(ref);
+          } else {
+            const snap = await getDoc(ref);
+            if (snap.exists()) await deleteDoc(ref);
+          }
         } else if (existing) {
           const patch: Record<string, any> = { strength, updatedAt: serverTimestamp() };
           if (note !== undefined) patch.note = note.trim();
           await updateDoc(ref, patch);
         } else {
-          await setDoc(ref, {
-            ...baseFields(),
-            id: docId,
-            kpi: kpiId,
-            owner: ownerName,
-            strength,
-            note: (note || '').trim(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const patch: Record<string, any> = { strength, updatedAt: serverTimestamp() };
+            if (note !== undefined) patch.note = note.trim();
+            await updateDoc(ref, patch);
+          } else {
+            await setDoc(ref, {
+              ...baseFields(),
+              id: docId,
+              kpi: kpiId,
+              owner: ownerName,
+              strength,
+              note: (note || '').trim(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         toast(
           `${ownerName}: ${strength === 2 ? 'Primary Owner' : strength === 1 ? 'Cross-Functional Support' : 'Removed'}`,
           'success'
         );
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/kpiOwners/${docId}`);
+        failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/kpiOwners/${docId}`, 'Could not save KPI owner assignment');
       }
     },
-    [activeWorkspaceId, activeRole, kpiOwners, baseFields, toast]
+    [activeWorkspaceId, activeRole, kpiOwners, baseFields, toast, failMutation]
   );
 
   const cycleKpiOwner = useCallback(
@@ -2091,10 +2258,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         toast('Accountability note saved', 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpiOwners/${r.id}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpiOwners/${r.id}`, 'Could not save accountability note');
       }
     },
-    [activeWorkspaceId, activeRole, kpiOwners, showModal, toast]
+    [activeWorkspaceId, activeRole, kpiOwners, showModal, toast, failMutation]
   );
 
   const createInitiative = useCallback(
@@ -2322,10 +2489,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         toast('Project A3 & 5-Why saved', 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/projects/${id}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/projects/${id}`, 'Could not save Project A3');
       }
     },
-    [activeWorkspaceId, projects, activeRole, goals, initiatives, toast]
+    [activeWorkspaceId, projects, activeRole, goals, initiatives, toast, failMutation]
   );
 
   const syncProjectAndInitiativeBatch = useCallback(
@@ -2377,7 +2544,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addProjectTask = useCallback(
     async (projectId: string, providedTitle?: string, providedOwner?: string, providedDue?: string) => {
       if (!activeWorkspaceId) return;
-      const p = projects.find((x) => x.id === projectId);
+      let p = projects.find((x) => x.id === projectId);
+      if (!p) {
+        try {
+          const snap = await getDoc(doc(db, 'workspaces', activeWorkspaceId, 'projects', projectId));
+          if (snap.exists()) p = snap.data() as ProjectA3;
+        } catch {
+          // fall through to role check
+        }
+      }
       if (!p || !roleCan(activeRole, 'projectWrite', p, { goals, initiatives })) {
         toast('Your role cannot add activities to this project', 'error');
         return;
@@ -2419,23 +2594,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const toggleTaskStatus = useCallback(
-    async (taskId: string) => {
-      if (!activeWorkspaceId) return;
+    async (taskId: string, explicitStatus?: ProjectTask['status']): Promise<boolean> => {
+      if (!activeWorkspaceId) return false;
       const t = tasks.find((x) => x.id === taskId);
       const p = t ? projects.find((x) => x.id === t.project) : undefined;
       if (!t || !p || activeRole === 'Auditor') {
         toast('Read-only role cannot update tasks', 'error');
-        return;
+        return false;
       }
       if (activeRole === 'Basic user' && !roleCan(activeRole, 'taskOwn', t, { goals, initiatives })) {
         toast('Basic user can only update tasks assigned to Team Leader', 'error');
-        return;
+        return false;
       }
       if (activeRole !== 'Basic user' && !roleCan(activeRole, 'projectWrite', p, { goals, initiatives })) {
         toast('Your role cannot update tasks on this project', 'error');
-        return;
+        return false;
       }
-      const nextStatus: ProjectTask['status'] = t.status === 'Open' ? 'In progress' : t.status === 'In progress' ? 'Done' : 'Open';
+      const nextStatus: ProjectTask['status'] =
+        explicitStatus ?? (t.status === 'Open' ? 'In progress' : t.status === 'In progress' ? 'Done' : 'Open');
       const batch = writeBatch(db);
       batch.update(doc(db, 'workspaces', activeWorkspaceId, 'tasks', t.id), {
         status: nextStatus,
@@ -2446,8 +2622,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         await batch.commit();
         toast(`Task ${t.id} → ${nextStatus}`, 'success');
+        return true;
       } catch (err) {
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/tasks/${t.id}`, 'Could not update task status');
+        return false;
       }
     },
     [activeWorkspaceId, tasks, projects, activeRole, goals, initiatives, syncProjectAndInitiativeBatch, toast, failMutation]
@@ -2827,10 +3005,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/safetyCross/${docId}`);
+        failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/safetyCross/${docId}`, 'Could not save Safety Cross status');
       }
     },
-    [activeWorkspaceId, activeRole, safetyCross, baseFields, toast]
+    [activeWorkspaceId, activeRole, safetyCross, baseFields, toast, failMutation]
   );
 
   const escalateBlocker = useCallback(
@@ -3515,10 +3693,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         toast('ISO requirement references imported', 'success');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}`);
+        failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}`, 'Could not import ISO requirement references');
       }
     },
-    [activeWorkspaceId, isActualAdmin, toast]
+    [activeWorkspaceId, isActualAdmin, toast, failMutation]
   );
 
   const restoreDemoIso = useCallback(async () => {
@@ -3666,7 +3844,439 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [activeWorkspace, isActualAdmin, propagateMemberUids, toast, failMutation]
   );
 
-  const value: WorkspaceContextValue = {
+  const combinedWorkspaces = useMemo<WorkspaceDoc[]>(() => {
+    const hasLocal = workspaces.some((w) => w.id === LOCAL_HIERARCHY_WORKSPACE_ID);
+    return hasLocal ? workspaces : [...workspaces, LOCAL_HIERARCHY_WORKSPACE_DOC];
+  }, [workspaces]);
+
+  const activeLocalPersona = useMemo(
+    () => getLocalPersonaByUid(localPersonaUid),
+    [localPersonaUid]
+  );
+
+  const localProjection = useMemo(
+    () =>
+      localExampleActive
+        ? buildScopedLocalWorkspaceProjection(activeLocalPersona, localSessionState)
+        : null,
+    [localExampleActive, activeLocalPersona, localSessionState]
+  );
+
+  const localCompleteOwnTask = useCallback(
+    async (taskId: string): Promise<boolean> => {
+      if (!localProjection || !localProjection.canCompleteTask(taskId)) {
+        toast('Endast egen tilldelad uppgift kan klarmarkeras.', 'error');
+        return false;
+      }
+      setLocalSessionState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((tk) =>
+          tk.id === taskId ? { ...tk, status: 'Done', updatedAt: today } : tk
+        ),
+        changeCount: prev.changeCount + 1,
+      }));
+      toast('Uppgift klarmarkerad i lokal exempelarbetsyta.', 'success');
+      return true;
+    },
+    [localProjection, today, toast]
+  );
+
+  const localSaveUnitKpiActual = useCallback(
+    async (seriesId: string, nextValues: (number | null)[]): Promise<boolean> => {
+      if (!localProjection || !localProjection.canWriteKpiSeries(seriesId)) {
+        toast('Saknar skrivbehörighet för denna KPI-serie.', 'error');
+        return false;
+      }
+      setLocalSessionState((prev) => ({
+        ...prev,
+        kpiSeries: prev.kpiSeries.map((ser) =>
+          ser.id === seriesId ? { ...ser, values: [...nextValues] } : ser
+        ),
+        changeCount: prev.changeCount + 1,
+      }));
+      toast('KPI-utfall sparat i lokal exempelarbetsyta.', 'success');
+      return true;
+    },
+    [localProjection, toast]
+  );
+
+  const localResolveBlocker = useCallback(
+    async (blockerId: string) => {
+      if (!localProjection || !localProjection.canResolveBlocker(blockerId)) {
+        toast('Saknar behörighet att lösa hindret.', 'error');
+        return;
+      }
+      setLocalSessionState((prev) => ({
+        ...prev,
+        blockers: prev.blockers.map((b) =>
+          b.blocker.id === blockerId
+            ? { ...b, blocker: { ...b.blocker, status: 'Resolved' } }
+            : b
+        ),
+        changeCount: prev.changeCount + 1,
+      }));
+      toast('Hinder markerat som löst i lokal exempelarbetsyta.', 'success');
+    },
+    [localProjection, toast]
+  );
+
+  const localReopenBlocker = useCallback(
+    async (blockerId: string) => {
+      if (!localProjection || !localProjection.canResolveBlocker(blockerId)) return;
+      setLocalSessionState((prev) => ({
+        ...prev,
+        blockers: prev.blockers.map((b) =>
+          b.blocker.id === blockerId
+            ? { ...b, blocker: { ...b.blocker, status: 'Open' } }
+            : b
+        ),
+        changeCount: prev.changeCount + 1,
+      }));
+      toast('Hinder återöppnat i lokal exempelarbetsyta.', 'info');
+    },
+    [localProjection, toast]
+  );
+
+  const localUpdateCatchball = useCallback(
+    async (
+      id: string,
+      status: CatchballThread['status'],
+      entryType: 'Comment' | 'Counterproposal' | 'Alignment' | 'Changes requested',
+      message: string,
+      nextTarget?: number,
+      nextResources?: string
+    ) => {
+      if (!localProjection || !localProjection.canActOnCatchball(id)) {
+        toast('Saknar behörighet att uppdatera förslaget.', 'error');
+        return;
+      }
+      setLocalSessionState((prev) => ({
+        ...prev,
+        catchballs: prev.catchballs.map((item) => {
+          if (item.thread.id !== id) return item;
+          const nextProposal = {
+            ...item.thread.proposal,
+            ...(nextTarget !== undefined ? { target: nextTarget } : {}),
+            ...(nextResources !== undefined ? { resources: nextResources } : {}),
+          };
+          return {
+            ...item,
+            thread: {
+              ...item.thread,
+              status,
+              proposal: nextProposal,
+              messages: [
+                ...item.thread.messages,
+                {
+                  id: `MSG_${Date.now().toString(36)}`,
+                  by: activeLocalPersona.displayName,
+                  at: today,
+                  kind: entryType,
+                  target: nextProposal.target,
+                  resources: nextProposal.resources,
+                  text: message,
+                },
+              ],
+            },
+          };
+        }),
+        changeCount: prev.changeCount + 1,
+      }));
+      toast('Catchball-svar sparat i lokal exempelarbetsyta.', 'success');
+    },
+    [localProjection, activeLocalPersona.displayName, today, toast]
+  );
+
+  const localNoopAsync = useCallback(async () => {}, []);
+  const localNoopNullAsync = useCallback(async () => null, []);
+  const localNoopFalseAsync = useCallback(async () => false, []);
+
+  const localWorkspaceValue: WorkspaceContextValue | null = useMemo(() => {
+    if (!localExampleActive || !localProjection) return null;
+    const role = activeLocalPersona.safeqmsRole;
+    const hierarchyData: InjectedHierarchyData = {
+      enabled: true,
+      source: 'workspace-id-model',
+      projectId: LOCAL_HIERARCHY_PROJECT_ID,
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      memberUid: activeLocalPersona.uid,
+      memberDisplayName: activeLocalPersona.displayName,
+      assignedUnitIds: activeLocalPersona.assignedUnitIds,
+      contextAncestorUnitIds: localProjection.contextAncestorUnitIds,
+      units: LOCAL_ORG_UNITS,
+      directGoals: localProjection.directGoals,
+      parentContextGoals: localProjection.parentContextGoals,
+      allGoals: localProjection.allGoals,
+      tasks: localProjection.tasks,
+      pulseCards: localProjection.pulseCards,
+      kpiDefinitions: LOCAL_HIERARCHY_KPI_DEFINITIONS,
+      kpiSeries: localProjection.kpiSeries,
+      catchballs: localProjection.hierarchyCatchballs,
+      blockers: localProjection.hierarchyBlockers,
+      completeOwnTask: localCompleteOwnTask,
+      saveUnitKpiActual: localSaveUnitKpiActual,
+      reload: localNoopAsync,
+    };
+
+    const syntheticUser = (user ||
+      ({
+        uid: activeLocalPersona.uid,
+        displayName: activeLocalPersona.displayName,
+        email: `${activeLocalPersona.uid}@local.safeqms`,
+        emailVerified: true,
+      } as User)) as User;
+
+    return {
+      hierarchyData,
+      isLocalExampleWorkspace: true,
+      localExampleChangeCount: localSessionState.changeCount,
+      localExamplePersonas: LOCAL_HIERARCHY_PERSONAS,
+      activeLocalPersonaUid: activeLocalPersona.uid,
+      openLocalExampleWorkspace,
+      exitLocalExampleWorkspace,
+      resetLocalExampleWorkspace,
+      selectLocalExamplePersona,
+      authReady: true,
+      user: syntheticUser,
+      userProfile: {
+        uid: activeLocalPersona.uid,
+        email: `${activeLocalPersona.uid}@local.safeqms`,
+        displayName: activeLocalPersona.displayName,
+        defaultWorkspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      },
+      loadingWorkspace: false,
+      firestoreError: null,
+      clearFirestoreError: () => setFirestoreError(null),
+      signInWithGoogle,
+      signOutUser: async () => {
+        if (user) {
+          await signOutUser();
+        }
+        exitLocalExampleWorkspace();
+      },
+      workspaces: combinedWorkspaces,
+      activeWorkspace: LOCAL_HIERARCHY_WORKSPACE_DOC,
+      enabledModules: LOCAL_HIERARCHY_ENABLED_MODULES,
+      packageTier: 'enterprise',
+      isModuleEnabled: () => true,
+      updateWorkspaceModules: localNoopAsync,
+      applyPackageTier: localNoopAsync,
+      switchWorkspace,
+      createWorkspace: localNoopAsync,
+      createBlankWorkspace: localNoopNullAsync,
+      createWorkspaceFromWizard: localNoopNullAsync,
+      seedOrResetWorkspace: async () => {
+        resetLocalExampleWorkspace();
+      },
+      retryWorkspaceSetup: localNoopAsync,
+      theme,
+      toggleTheme,
+      uiMode,
+      setUiMode,
+      quickCreateOpen,
+      openQuickCreate,
+      closeQuickCreate,
+      route: navState.route,
+      routeId: navState.routeId,
+      routeGroup: ROUTE_GROUP_MAP[navState.route] || 'overview',
+      navigate: (nextRoute, nextId) => {
+        if (nextRoute === 'daily' && nextId && nextId !== 'new' && navState.route === 'myfocus') {
+          return;
+        }
+        navigate(nextRoute, nextId);
+      },
+      scope: 'Organization',
+      year: '2027',
+      setScope: localNoopAsync,
+      setYear: localNoopAsync,
+      actualRole: role,
+      activeRole: role,
+      isActualAdmin: false,
+      setPreviewRole: () => {},
+      myFocusOwner: activeLocalPersona.displayName,
+      setMyFocusOwner: () => {},
+      members: localProjection.legacyMembers,
+      plans: localProjection.legacyPlans,
+      goals: localProjection.legacyGoals,
+      kpis: localProjection.legacyKpis,
+      initiatives: localProjection.legacyInitiatives,
+      projects: localProjection.legacyProjects,
+      tasks: localProjection.legacyTasks,
+      relations: [],
+      kpiOwners: [],
+      pulseCards: localProjection.legacyPulseCards,
+      safetyCross: [],
+      blockers: localProjection.legacyBlockers,
+      reviews: localProjection.legacyReviews,
+      catchballs: localProjection.legacyCatchballs,
+      approvals: localProjection.legacyApprovals,
+      activities: localProjection.legacyActivities,
+      isoStandards: ISO_EXAMPLE_CATALOG,
+      isoCatalogSource: 'SafeQMS Synthetic ISO Catalog (local)',
+      domainSnapshot: {
+        scope: 'Organization',
+        year: '2027',
+        activeRole: role,
+        goals: localProjection.legacyGoals,
+        kpis: localProjection.legacyKpis,
+        initiatives: localProjection.legacyInitiatives,
+        projects: localProjection.legacyProjects,
+        tasks: localProjection.legacyTasks,
+        relations: [],
+        kpiOwners: [],
+        blockers: localProjection.legacyBlockers,
+        reviews: localProjection.legacyReviews,
+        catchballs: localProjection.legacyCatchballs,
+        approvals: localProjection.legacyApprovals,
+        isoStandards: ISO_EXAMPLE_CATALOG,
+        isoCatalogSource: 'SafeQMS Synthetic ISO Catalog (local)',
+        activities: localProjection.legacyActivities,
+      },
+      dailyTier,
+      setDailyTier,
+      safetyMonth,
+      setSafetyMonth,
+      toasts,
+      toast,
+      modal,
+      showModal,
+      closeModal,
+      saveGoal: localNoopNullAsync,
+      submitGoal: localNoopAsync,
+      decideApproval: localNoopAsync,
+      revisePlan: localNoopAsync,
+      recordKpiActual: localNoopAsync,
+      updateKpiMonth: localNoopAsync,
+      createKpi: localNoopNullAsync,
+      commitCsvImport: localNoopFalseAsync,
+      cycleMatrixRelation: localNoopAsync,
+      setMatrixRelationStrength: localNoopAsync,
+      editMatrixNote: localNoopAsync,
+      cycleKpiOwner: localNoopAsync,
+      setKpiOwnerStrength: localNoopAsync,
+      editKpiOwnerNote: localNoopAsync,
+      createInitiative: localNoopNullAsync,
+      updateInitiativeFocus: localNoopAsync,
+      createProjectA3: localNoopNullAsync,
+      saveProjectA3: localNoopAsync,
+      addProjectTask: localNoopAsync,
+      toggleTaskStatus: async (taskId) => localCompleteOwnTask(taskId),
+      createPulseCard: localNoopAsync,
+      savePulseCardDetails: localNoopAsync,
+      movePulseCardStatus: localNoopAsync,
+      togglePulseCardDone: localNoopAsync,
+      escalatePulseCard: localNoopAsync,
+      delegatePulseCard: localNoopAsync,
+      addPulseCardComment: localNoopAsync,
+      toggleSafetyDay: localNoopAsync,
+      escalateBlocker: localNoopAsync,
+      resolveBlocker: localResolveBlocker,
+      reopenBlocker: localReopenBlocker,
+      convertToPdcaDecision: localNoopNullAsync,
+      createReview: localNoopNullAsync,
+      toggleDecision: localNoopAsync,
+      addDecision: localNoopAsync,
+      prepareManagementReview: localNoopNullAsync,
+      createCatchball: localNoopNullAsync,
+      commentCatchball: async (id, message) => {
+        const current = localSessionState.catchballs.find((c) => c.thread.id === id);
+        if (!current) return;
+        await localUpdateCatchball(id, current.thread.status, 'Comment', message);
+      },
+      sendCatchball: localNoopAsync,
+      counterCatchball: async (id) => {
+        const current = localSessionState.catchballs.find((c) => c.thread.id === id);
+        if (!current) return;
+        const res = await showModal({
+          type: 'counter',
+          title: 'Lämna motförslag',
+          message: 'Föreslå justerat målvärde och resurser (sparas endast i lokal exempelarbetsyta).',
+          counterTarget: current.thread.proposal.target,
+          counterResources: current.thread.proposal.resources,
+        });
+        if (!res) return;
+        await localUpdateCatchball(
+          id,
+          'Awaiting director',
+          'Counterproposal',
+          res.reason || 'Motförslag skickat',
+          Number(res.target),
+          res.resources
+        );
+      },
+      alignCatchball: async (id) => {
+        await localUpdateCatchball(id, 'Aligned', 'Alignment', 'Enades om föreslaget målvärde.');
+      },
+      requestChangesCatchball: async (id) => {
+        const reason = await showModal({
+          type: 'prompt',
+          title: 'Begär ändringar',
+          message: 'Beskriv vad som behöver justeras innan ni kan enas.',
+          required: true,
+        });
+        if (!reason) return;
+        await localUpdateCatchball(id, 'Changes requested', 'Changes requested', String(reason));
+      },
+      submitCatchballForApproval: localNoopAsync,
+      decideCatchballApproval: localNoopAsync,
+      markActivityRead: localNoopAsync,
+      importIsoCatalog: localNoopAsync,
+      restoreDemoIso: localNoopAsync,
+      addTeamMember: localNoopAsync,
+      updateTeamMember: localNoopAsync,
+      removeTeamMember: localNoopAsync,
+    };
+  }, [
+    localExampleActive,
+    localProjection,
+    activeLocalPersona,
+    localSessionState.changeCount,
+    localSessionState.catchballs,
+    openLocalExampleWorkspace,
+    exitLocalExampleWorkspace,
+    resetLocalExampleWorkspace,
+    selectLocalExamplePersona,
+    user,
+    signInWithGoogle,
+    signOutUser,
+    combinedWorkspaces,
+    switchWorkspace,
+    theme,
+    toggleTheme,
+    uiMode,
+    setUiMode,
+    quickCreateOpen,
+    openQuickCreate,
+    closeQuickCreate,
+    navState.route,
+    navState.routeId,
+    navigate,
+    dailyTier,
+    safetyMonth,
+    toasts,
+    toast,
+    modal,
+    showModal,
+    closeModal,
+    localCompleteOwnTask,
+    localSaveUnitKpiActual,
+    localResolveBlocker,
+    localReopenBlocker,
+    localUpdateCatchball,
+    localNoopAsync,
+    localNoopNullAsync,
+    localNoopFalseAsync,
+  ]);
+
+  const value: WorkspaceContextValue = localWorkspaceValue || {
+    isLocalExampleWorkspace: false,
+    localExampleChangeCount: localSessionState.changeCount,
+    localExamplePersonas: LOCAL_HIERARCHY_PERSONAS,
+    activeLocalPersonaUid: activeLocalPersona.uid,
+    openLocalExampleWorkspace,
+    exitLocalExampleWorkspace,
+    resetLocalExampleWorkspace,
+    selectLocalExamplePersona,
     authReady,
     user,
     userProfile,
@@ -3675,11 +4285,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     clearFirestoreError: () => setFirestoreError(null),
     signInWithGoogle,
     signOutUser,
-    workspaces,
+    workspaces: combinedWorkspaces,
     activeWorkspace,
+    enabledModules,
+    packageTier,
+    isModuleEnabled,
+    updateWorkspaceModules,
+    applyPackageTier,
     switchWorkspace,
     createWorkspace,
     createBlankWorkspace,
+    createWorkspaceFromWizard,
     seedOrResetWorkspace,
     retryWorkspaceSetup,
     theme,

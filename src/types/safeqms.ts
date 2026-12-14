@@ -106,6 +106,31 @@ export interface IsoStandard {
   requirements: IsoRequirement[];
 }
 
+export type PackageTier = 'base' | 'hoshin' | 'enterprise' | 'custom';
+
+export type OptionalModuleKey =
+  | 'dailyBoard'
+  | 'pdca'
+  | 'xMatrix'
+  | 'strategyA3'
+  | 'catchball'
+  | 'approvals'
+  | 'iso';
+
+export type WorkspaceModuleKey = 'core' | OptionalModuleKey;
+
+export interface EnabledModules {
+  dailyBoard: boolean;
+  pdca: boolean;
+  xMatrix: boolean;
+  strategyA3: boolean;
+  catchball: boolean;
+  approvals: boolean;
+  iso: boolean;
+}
+
+export type IndustryTemplateId = 'manufacturing' | 'service' | 'quality_iso' | 'blank';
+
 export interface WorkspaceDoc {
   id: string;
   name: string;
@@ -115,6 +140,8 @@ export interface WorkspaceDoc {
   year: string;
   isoCatalogSource?: string;
   isoStandards?: IsoStandard[];
+  packageTier?: PackageTier;
+  enabledModules?: EnabledModules;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

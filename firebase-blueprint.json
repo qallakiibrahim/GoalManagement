@@ -27,6 +27,8 @@
         "year": { "type": "string", "minLength": 4, "maxLength": 20 },
         "isoCatalogSource": { "type": "string", "maxLength": 300 },
         "isoStandards": { "type": "array" },
+        "packageTier": { "type": "string", "enum": ["base", "hoshin", "enterprise", "custom"] },
+        "enabledModules": { "type": "object", "description": "Strict boolean toggle map for optional workspace modules (dailyBoard, pdca, xMatrix, strategyA3, catchball, approvals, iso)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
