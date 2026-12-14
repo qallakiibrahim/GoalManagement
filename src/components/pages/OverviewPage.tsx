@@ -120,6 +120,31 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
     ? data.units
     : data.units.filter((u) => data.assignedUnitIds.includes(u.id));
 
+  const selectedUnit = selectedUnitId ? index.byId.get(selectedUnitId) : undefined;
+  const activeSite = useMemo(() => {
+    if (!selectedUnit) return null;
+    if (selectedUnit.kind === 'site') return selectedUnit;
+    let cursor = selectedUnit.parentId ? index.byId.get(selectedUnit.parentId) : undefined;
+    while (cursor) {
+      if (cursor.kind === 'site') return cursor;
+      cursor = cursor.parentId ? index.byId.get(cursor.parentId) : undefined;
+    }
+    return null;
+  }, [selectedUnit, index]);
+
+  const activeDepartment = selectedUnit?.kind === 'department' ? selectedUnit : null;
+  const activeSiteDepartments = useMemo(
+    () =>
+      activeSite
+        ? data.units.filter((u) => u.kind === 'department' && u.parentId === activeSite.id)
+        : [],
+    [activeSite, data.units]
+  );
+
+  const selectUnit = (unitId: string) => {
+    setSelectedUnitByUid({ uid: data.memberUid, unitId });
+  };
+
   return (
     <div
       className="space-y-6"
@@ -246,50 +271,183 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
 
       {/* Interactive Unit Drill-down */}
       <Card className="p-5 space-y-4" data-testid="vd-unit-drilldown">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-[var(--ink)] flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400" />
               <span>{t('Choose plant or department', 'Välj anläggning eller avdelning')}</span>
             </h2>
             <p className="text-[11px] text-[var(--muted)]">
-              {t(
-                'Select a plant or department to see its own goals separately from parent and sub-unit goals.',
-                'Välj en anläggning eller avdelning för att se egna mål separat från överordnade och underordnade mål.'
-              )}
+              {isOrgWide
+                ? t(
+                    'Start with Group or a plant. Selecting a plant reveals its departments below.',
+                    'Välj Koncern eller en anläggning. När du väljer en anläggning visas dess avdelningar nedanför.'
+                  )
+                : t(
+                    'Select a plant or department to see its own goals separately from parent and sub-unit goals.',
+                    'Välj en anläggning eller avdelning för att se egna mål separat från överordnade och underordnade mål.'
+                  )}
             </p>
           </div>
           {selectedUnitId && (
-            <span
-              data-testid="vd-selected-breadcrumb"
-              className="font-mono text-xs font-semibold text-teal-800 dark:text-teal-300"
-            >
-              {getUnitBreadcrumb(index, selectedUnitId)}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="vd-selected-breadcrumb"
+                className="font-mono text-xs font-semibold text-teal-800 dark:text-teal-300"
+              >
+                {getUnitBreadcrumb(index, selectedUnitId)}
+              </span>
+              {isOrgWide && activeDepartment && activeSite && (
+                <button
+                  type="button"
+                  data-testid="vd-back-to-site"
+                  onClick={() => selectUnit(activeSite.id)}
+                  className="min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
+                >
+                  ← {t(`Back to ${activeSite.name}`, `Tillbaka till ${activeSite.name}`)}
+                </button>
+              )}
+              {isOrgWide && orgUnit && selectedUnitId !== orgUnit.id && (
+                <button
+                  type="button"
+                  data-testid="vd-back-to-org"
+                  onClick={() => selectUnit(orgUnit.id)}
+                  className="min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
+                >
+                  ← {orgUnit.name}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {selectableUnits.map((u) => {
-            const active = u.id === selectedUnitId;
-            return (
-              <button
-                key={u.id}
-                type="button"
-                data-testid={`vd-drill-${u.id}`}
-                aria-pressed={active}
-                onClick={() => setSelectedUnitByUid({ uid: data.memberUid, unitId: u.id })}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  active
-                    ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
-                    : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 text-[var(--ink)] hover:border-teal-600/50'
-                }`}
+        {isOrgWide ? (
+          <div className="space-y-3">
+            {/* Row 1: Group + Plants */}
+            <div className="space-y-1.5" data-testid="vd-level-primary">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                {t('Group and plants', 'Koncern och anläggningar')}
+              </div>
+              <div
+                role="group"
+                aria-label={t('Choose group or plant', 'Välj koncern eller anläggning')}
+                className="flex flex-wrap gap-2"
               >
-                {getUnitBreadcrumb(index, u.id)}
-              </button>
-            );
-          })}
-        </div>
+                {orgUnit && (
+                  <button
+                    key={orgUnit.id}
+                    type="button"
+                    data-testid={`vd-drill-${orgUnit.id}`}
+                    aria-pressed={selectedUnitId === orgUnit.id}
+                    onClick={() => selectUnit(orgUnit.id)}
+                    className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] ${
+                      selectedUnitId === orgUnit.id
+                        ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                        : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 text-[var(--ink)] hover:border-teal-600/50'
+                    }`}
+                  >
+                    {orgUnit.name}
+                  </button>
+                )}
+                {siteUnits.map((site) => {
+                  const isExactSite = selectedUnitId === site.id;
+                  const isSiteActiveBranch = activeSite?.id === site.id;
+                  return (
+                    <button
+                      key={site.id}
+                      type="button"
+                      data-testid={`vd-drill-${site.id}`}
+                      aria-pressed={isSiteActiveBranch}
+                      onClick={() => selectUnit(site.id)}
+                      className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] ${
+                        isExactSite
+                          ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                          : isSiteActiveBranch
+                            ? 'border-teal-700/70 bg-teal-700/12 text-teal-900 dark:border-teal-400/70 dark:bg-teal-500/15 dark:text-teal-200'
+                            : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 text-[var(--ink)] hover:border-teal-600/50'
+                      }`}
+                    >
+                      {site.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Row 2: Departments of the selected plant only */}
+            {activeSite && activeSiteDepartments.length > 0 && (
+              <div
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 p-3 space-y-2"
+                data-testid="vd-level-departments"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    {t(`Departments in ${activeSite.name}`, `Avdelningar i ${activeSite.name}`)}
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {activeDepartment
+                      ? t(
+                          `Showing ${activeDepartment.name} — choose ${activeSite.name} above to step back`,
+                          `Visar ${activeDepartment.name} — välj ${activeSite.name} ovan för att gå tillbaka`
+                        )
+                      : t(
+                          `Showing all of ${activeSite.name} — pick a department to narrow down`,
+                          `Visar hela ${activeSite.name} — välj en avdelning för att fördjupa`
+                        )}
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label={t(`Departments in ${activeSite.name}`, `Avdelningar i ${activeSite.name}`)}
+                  className="flex flex-wrap gap-2"
+                >
+                  {activeSiteDepartments.map((dept) => {
+                    const active = dept.id === selectedUnitId;
+                    return (
+                      <button
+                        key={dept.id}
+                        type="button"
+                        data-testid={`vd-drill-${dept.id}`}
+                        aria-label={getUnitBreadcrumb(index, dept.id)}
+                        aria-pressed={active}
+                        onClick={() => selectUnit(dept.id)}
+                        className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] ${
+                          active
+                            ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                            : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:border-teal-600/50'
+                        }`}
+                      >
+                        {dept.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {selectableUnits.map((u) => {
+              const active = u.id === selectedUnitId;
+              return (
+                <button
+                  key={u.id}
+                  type="button"
+                  data-testid={`vd-drill-${u.id}`}
+                  aria-pressed={active}
+                  onClick={() => selectUnit(u.id)}
+                  className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] ${
+                    active
+                      ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                      : 'border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 text-[var(--ink)] hover:border-teal-600/50'
+                  }`}
+                >
+                  {getUnitBreadcrumb(index, u.id)}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
           <div className="rounded-lg border border-[var(--border)] p-4 space-y-2" data-testid="vd-drill-own-goals">

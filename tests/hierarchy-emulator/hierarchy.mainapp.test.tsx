@@ -100,18 +100,25 @@ interface HarnessProps {
   initialSignedInLegacy?: boolean;
   initialLocalActive?: boolean;
   initialPersonaUid?: string;
+  initialLang?: 'sv' | 'en';
+  initialUiMode?: 'focus' | 'full';
   onLegacyMutation?: (op: string) => void;
+  onNavigate?: (route: AppRoute) => void;
 }
 
 const MainAppHarness: React.FC<HarnessProps> = ({
   initialSignedInLegacy = false,
   initialLocalActive = false,
   initialPersonaUid = DEFAULT_LOCAL_PERSONA_UID,
+  initialLang = 'sv',
+  initialUiMode = 'focus',
   onLegacyMutation,
+  onNavigate,
 }) => {
   const [localActive, setLocalActive] = useState(initialLocalActive);
   const [signedInLegacy] = useState(initialSignedInLegacy);
   const [personaUid, setPersonaUid] = useState(initialPersonaUid);
+  const [uiMode, setUiMode] = useState<'focus' | 'full'>(initialUiMode);
   const [sessionState, setSessionState] = useState<LocalHierarchySessionState>(() =>
     loadLocalHierarchySessionState()
   );
@@ -250,8 +257,9 @@ const MainAppHarness: React.FC<HarnessProps> = ({
       }
       setRoute(nextRoute);
       setRouteId(id ?? '');
+      onNavigate?.(nextRoute);
     },
-    [localActive, route]
+    [localActive, route, onNavigate]
   );
 
   const noopAsync = useCallback(async () => {
@@ -367,8 +375,8 @@ const MainAppHarness: React.FC<HarnessProps> = ({
         retryWorkspaceSetup: noopAsync,
         theme: 'light',
         toggleTheme: () => {},
-        uiMode: 'focus',
-        setUiMode: () => {},
+        uiMode,
+        setUiMode,
         quickCreateOpen: false,
         openQuickCreate: () => {},
         closeQuickCreate: () => {},
@@ -689,6 +697,7 @@ const MainAppHarness: React.FC<HarnessProps> = ({
     projection,
     route,
     routeId,
+    uiMode,
     navigate,
     completeOwnTask,
     resolveBlocker,
@@ -715,7 +724,7 @@ const MainAppHarness: React.FC<HarnessProps> = ({
   };
 
   return (
-    <LanguageProvider forcedLang="sv">
+    <LanguageProvider forcedLang={initialLang}>
       <WorkspaceDataProvider value={value}>
         <WalkthroughProvider>
           <AppShell>{renderPage()}</AppShell>
@@ -955,7 +964,11 @@ test('MA-5: VD lands on Koncernöversikt with 9 unique goals, zero double-counti
   assert.equal(document.querySelector('[data-testid="vd-unique-goals-count"]')?.textContent?.trim(), '9');
   assert.equal(document.querySelector('[data-testid="vd-org-goals-count"]')?.textContent?.trim(), '2');
 
-  // Drill into Uppsala Produktion
+  // Drill into Uppsala plant first, then Uppsala Produktion department
+  const drillUppSite = await waitForSelector('[data-testid="vd-drill-site_uppsala"]');
+  await act(async () => {
+    drillUppSite.click();
+  });
   const drillUpp = await waitForSelector('[data-testid="vd-drill-dept_uppsala_prod"]');
   await act(async () => {
     drillUpp.click();
@@ -969,7 +982,11 @@ test('MA-5: VD lands on Koncernöversikt with 9 unique goals, zero double-counti
     /Koncernmål OEE 80 %/
   );
 
-  // Drill into Falkenberg Produktion
+  // Switch to Falkenberg plant, then drill into Falkenberg Produktion department
+  const drillFalSite = await waitForSelector('[data-testid="vd-drill-site_falkenberg"]');
+  await act(async () => {
+    drillFalSite.click();
+  });
   const drillFal = await waitForSelector('[data-testid="vd-drill-dept_falkenberg_prod"]');
   await act(async () => {
     drillFal.click();
@@ -1170,4 +1187,218 @@ test('MA-9: Plain Swedish wording across Basic, Department director, VD, and Rev
   assert.equal(auditorView.querySelectorAll('input').length, 0);
   assert.equal(auditorView.querySelectorAll('button').length, 0);
 });
+
+test('MA-10: Sidebar shows Swedish "Daglig styrning" and English "Daily Board" in both Focus and Full modes without changing route', async () => {
+  const navigatedRoutes: AppRoute[] = [];
+
+  // 1. Swedish Focus mode (VD)
+  mount(
+    <MainAppHarness
+      initialLocalActive={true}
+      initialPersonaUid="uid_ceo"
+      initialLang="sv"
+      initialUiMode="focus"
+      onNavigate={(r) => navigatedRoutes.push(r)}
+    />
+  );
+  await waitForSelector('[data-testid="vd-overview-page"]');
+  const svFocusNavs = Array.from(document.querySelectorAll('nav'));
+  const svFocusText = svFocusNavs.map((n) => n.textContent || '').join(' ');
+  assert.match(svFocusText, /Daglig styrning/);
+  assert.doesNotMatch(svFocusText, /Daily Board/);
+
+  const svDailyBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+    (b.textContent || '').includes('Daglig styrning')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(svDailyBtn, 'Swedish Focus sidebar must expose Daglig styrning button');
+  await act(async () => {
+    svDailyBtn.click();
+  });
+  assert.equal(navigatedRoutes.at(-1), 'daily', 'Clicking Daglig styrning must still navigate to unchanged route "daily"');
+
+  // 2. Swedish Full mode (VD) -> expand "Daglig drift" group
+  mount(
+    <MainAppHarness
+      initialLocalActive={true}
+      initialPersonaUid="uid_ceo"
+      initialLang="sv"
+      initialUiMode="full"
+    />
+  );
+  await waitForSelector('[data-testid="vd-overview-page"]');
+  const svDailyGroupBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+    (b.textContent || '').includes('Daglig drift')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(svDailyGroupBtn, 'Swedish Full sidebar must have Daglig drift group');
+  await act(async () => {
+    svDailyGroupBtn.click();
+  });
+  const svFullText = Array.from(document.querySelectorAll('nav'))
+    .map((n) => n.textContent || '')
+    .join(' ');
+  assert.match(svFullText, /Daglig styrning/);
+  assert.doesNotMatch(svFullText, /Daily Board/);
+
+  // 3. English Focus mode (VD) -> Daily Board unchanged
+  mount(
+    <MainAppHarness
+      initialLocalActive={true}
+      initialPersonaUid="uid_ceo"
+      initialLang="en"
+      initialUiMode="focus"
+      onNavigate={(r) => navigatedRoutes.push(r)}
+    />
+  );
+  await waitForSelector('[data-testid="vd-overview-page"]');
+  const enFocusText = Array.from(document.querySelectorAll('nav'))
+    .map((n) => n.textContent || '')
+    .join(' ');
+  assert.match(enFocusText, /Daily Board/);
+  assert.doesNotMatch(enFocusText, /Daglig styrning/);
+
+  const enDailyBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+    (b.textContent || '').includes('Daily Board')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(enDailyBtn, 'English Focus sidebar must keep Daily Board label');
+  await act(async () => {
+    enDailyBtn.click();
+  });
+  assert.equal(navigatedRoutes.at(-1), 'daily', 'Clicking Daily Board must navigate to unchanged route "daily"');
+
+  // 4. English Full mode (VD) -> ensure "Daily Operations" group is open, Daily Board unchanged
+  mount(
+    <MainAppHarness
+      initialLocalActive={true}
+      initialPersonaUid="uid_ceo"
+      initialLang="en"
+      initialUiMode="full"
+    />
+  );
+  await waitForSelector('[data-testid="vd-overview-page"]');
+  const enDailyGroupBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+    (b.textContent || '').includes('Daily Operations')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(enDailyGroupBtn, 'English Full sidebar must have Daily Operations group');
+  if (enDailyGroupBtn.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => {
+      enDailyGroupBtn.click();
+    });
+  }
+  const enFullText = Array.from(document.querySelectorAll('nav'))
+    .map((n) => n.textContent || '')
+    .join(' ');
+  assert.match(enFullText, /Daily Board/);
+  assert.doesNotMatch(enFullText, /Daglig styrning/);
+});
+
+test('MA-11: VD Koncernöversikt two-level selector shows Group + plants first, reveals only active plant departments, resets on plant switch, and supports back navigation with 9 unique goals', async () => {
+  mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_ceo" initialLang="sv" />);
+  await waitForSelector('[data-testid="vd-overview-page"]');
+
+  // Initial state: 9 unique goals, Koncern selected, primary row shows only Koncern + plants, no department row yet
+  assert.equal(document.querySelector('[data-testid="vd-unique-goals-count"]')?.textContent?.trim(), '9');
+  assert.equal(document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(), 'Koncern');
+  const primaryRow = await waitForSelector('[data-testid="vd-level-primary"]');
+  assert.ok(primaryRow.querySelector('[data-testid="vd-drill-org_koncern"]'));
+  assert.ok(primaryRow.querySelector('[data-testid="vd-drill-site_uppsala"]'));
+  assert.ok(primaryRow.querySelector('[data-testid="vd-drill-site_falkenberg"]'));
+  assert.equal(document.querySelector('[data-testid="vd-level-departments"]'), null, 'No department row before selecting a plant');
+  assert.equal(document.querySelector('[data-testid="vd-drill-dept_uppsala_prod"]'), null);
+  assert.equal(document.querySelector('[data-testid="vd-drill-dept_falkenberg_prod"]'), null);
+  assert.equal(document.querySelector('[data-testid="vd-back-to-org"]'), null);
+  assert.equal(document.querySelector('[data-testid="vd-back-to-site"]'), null);
+
+  // Select Uppsala -> reveals ONLY Uppsala's departments in separate row
+  const uppSiteBtn = (await waitForSelector('[data-testid="vd-drill-site_uppsala"]')) as HTMLButtonElement;
+  assert.equal(uppSiteBtn.type, 'button');
+  await act(async () => {
+    uppSiteBtn.click();
+  });
+  assert.equal(document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(), 'Koncern › Uppsala');
+  assert.equal(uppSiteBtn.getAttribute('aria-pressed'), 'true');
+  const uppDeptRow = await waitForSelector('[data-testid="vd-level-departments"]');
+  assert.match(uppDeptRow.textContent || '', /Avdelningar i Uppsala/);
+  assert.ok(uppDeptRow.querySelector('[data-testid="vd-drill-dept_uppsala_prod"]'));
+  assert.equal(
+    uppDeptRow.querySelector('[data-testid="vd-drill-dept_falkenberg_prod"]'),
+    null,
+    'Falkenberg Produktion must not appear while Uppsala is selected'
+  );
+  assert.ok(document.querySelector('[data-testid="vd-back-to-org"]'), 'Return to Koncern must be available');
+
+  // Select Uppsala Produktion -> full path shown + back-to-Uppsala button works
+  const uppDeptBtn = (await waitForSelector('[data-testid="vd-drill-dept_uppsala_prod"]')) as HTMLButtonElement;
+  await act(async () => {
+    uppDeptBtn.click();
+  });
+  assert.equal(
+    document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(),
+    'Koncern › Uppsala › Produktion'
+  );
+  assert.equal(uppDeptBtn.getAttribute('aria-pressed'), 'true');
+  assert.match(document.querySelector('[data-testid="vd-drill-own-goals"]')?.textContent || '', /Uppsala Produktion/);
+  const backToSiteBtn = await waitForSelector('[data-testid="vd-back-to-site"]');
+  assert.match(backToSiteBtn.textContent || '', /Tillbaka till Uppsala/);
+
+  // Step back from department to its parent plant (Uppsala)
+  await act(async () => {
+    backToSiteBtn.click();
+  });
+  assert.equal(document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(), 'Koncern › Uppsala');
+  assert.equal(document.querySelector('[data-testid="vd-back-to-site"]'), null);
+  assert.equal(
+    document.querySelector('[data-testid="vd-drill-dept_uppsala_prod"]')?.getAttribute('aria-pressed'),
+    'false'
+  );
+
+  // Re-select Uppsala Produktion, then switch directly to Falkenberg -> department selection resets to Falkenberg
+  await act(async () => {
+    (await waitForSelector('[data-testid="vd-drill-dept_uppsala_prod"]')).click();
+  });
+  assert.equal(
+    document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(),
+    'Koncern › Uppsala › Produktion'
+  );
+  const falSiteBtn = (await waitForSelector('[data-testid="vd-drill-site_falkenberg"]')) as HTMLButtonElement;
+  await act(async () => {
+    falSiteBtn.click();
+  });
+  assert.equal(
+    document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(),
+    'Koncern › Falkenberg',
+    'Switching plant must reset department selection back to the newly selected plant'
+  );
+  assert.equal(document.querySelector('[data-testid="vd-back-to-site"]'), null);
+  const falDeptRow = await waitForSelector('[data-testid="vd-level-departments"]');
+  assert.match(falDeptRow.textContent || '', /Avdelningar i Falkenberg/);
+  assert.ok(falDeptRow.querySelector('[data-testid="vd-drill-dept_falkenberg_prod"]'));
+  assert.equal(
+    falDeptRow.querySelector('[data-testid="vd-drill-dept_uppsala_prod"]'),
+    null,
+    'Uppsala Produktion must disappear immediately when switching to Falkenberg'
+  );
+
+  // Select Falkenberg Produktion -> distinct Produktion department, zero Uppsala leakage, still 9 unique goals
+  const falDeptBtn = (await waitForSelector('[data-testid="vd-drill-dept_falkenberg_prod"]')) as HTMLButtonElement;
+  await act(async () => {
+    falDeptBtn.click();
+  });
+  assert.equal(
+    document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(),
+    'Koncern › Falkenberg › Produktion'
+  );
+  assert.match(document.querySelector('[data-testid="vd-drill-own-goals"]')?.textContent || '', /Falkenberg Produktion/);
+  assert.doesNotMatch(document.querySelector('[data-testid="vd-drill-own-goals"]')?.textContent || '', /Uppsala/);
+  assert.equal(document.querySelector('[data-testid="vd-unique-goals-count"]')?.textContent?.trim(), '9');
+
+  // Easy return to Koncern hides department row and preserves 9 unique goals
+  const backToOrgBtn = await waitForSelector('[data-testid="vd-back-to-org"]');
+  await act(async () => {
+    backToOrgBtn.click();
+  });
+  assert.equal(document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(), 'Koncern');
+  assert.equal(document.querySelector('[data-testid="vd-level-departments"]'), null);
+  assert.equal(document.querySelector('[data-testid="vd-unique-goals-count"]')?.textContent?.trim(), '9');
+});
+
 

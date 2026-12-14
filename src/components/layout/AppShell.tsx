@@ -229,7 +229,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       id: 'Daily Operations',
       title: t('Daily Operations', 'Daglig drift'),
       items: [
-        { route: 'daily', label: t('Daily Board', 'Daily Board'), icon: Kanban, hidden: !enabledModules.dailyBoard },
+        { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
       ],
     },
     {
@@ -278,7 +278,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         label: isDeptDirectorHierarchy ? t('My Department', 'Min avdelning') : t('My Focus', 'Mitt fokus'),
         icon: Compass,
       },
-      { route: 'daily', label: 'Daily Board', icon: Kanban, hidden: !enabledModules.dailyBoard },
+      { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
       { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
       { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
       { route: 'reviews', label: t('PDCA & Exceptions', 'PDCA & Avvikelser'), icon: RefreshCw, hidden: !enabledModules.pdca },
