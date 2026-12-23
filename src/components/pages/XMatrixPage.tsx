@@ -22,9 +22,11 @@ import {
 import {
   analyzeGoalKpiTargetAlignment,
   evaluateKpiAtMonth,
+  formatGoalPeriodLabel,
   formatMonthName,
   formatPeriodLabel,
   getKpiPeriodSummary,
+  isStrategicOrMultiYearGoal,
   resolveSeriesAnnualTargetContext,
 } from '../../domain/reportingPeriod';
 import {
@@ -807,20 +809,28 @@ export const XMatrixPage: React.FC = () => {
                   const selGoal = goalById(goals, selection.id);
                   const selGoalKpi = selGoal?.kpi ? kpiById(domainSnapshot.kpis, selGoal.kpi) : undefined;
                   if (!selGoal) return null;
+                  const isStratGoal = isStrategicOrMultiYearGoal(selGoal);
+                  const goalPeriod = formatGoalPeriodLabel(selGoal);
                   const align = selGoalKpi
                     ? analyzeGoalKpiTargetAlignment({
                         goal: selGoal,
-                        kpi: selGoalKpi,
+                        kpi: { ...selGoalKpi, year },
                         selectedMonthIndex: reportingMonth,
                         sharingGoals: goals.filter((other) => other.kpi === selGoalKpi.id),
+                        allGoals: goals,
                       })
                     : null;
                   return (
                     <div className="space-y-1 text-xs tabular-nums text-[var(--muted)]">
                       <div>
-                        {selGoal.approval === 'Approved'
-                          ? t('Approved year target', 'Godkänt årsmål')
-                          : t('Goal year target', 'Målvärde (årsmål)')}:{' '}
+                        {isStratGoal
+                          ? t(
+                              `Strategic goal${goalPeriod ? ` (${goalPeriod})` : ''}`,
+                              `Strategiskt mål${goalPeriod ? ` (${goalPeriod})` : ''}`
+                            )
+                          : selGoal.approval === 'Approved'
+                            ? t('Approved year target', 'Godkänt årsmål')
+                            : t('Goal year target', 'Målvärde (årsmål)')}:{' '}
                         <strong className="text-[var(--ink)]">
                           {selGoal.target ?? '—'} {selGoal.unit || selGoalKpi?.unit || ''}
                         </strong>
@@ -832,10 +842,21 @@ export const XMatrixPage: React.FC = () => {
                               {align.kpiSelectedMonthTarget ?? '—'} {selGoalKpi.unit}
                             </strong>
                             {' · '}
-                            {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {align.kpiEndOfYearTarget ?? '—'} {selGoalKpi.unit}
+                            {t(
+                              `KPI plan ${year} (year-end)`,
+                              `KPI-plan ${year} (årsslut)`
+                            )}: {align.kpiEndOfYearTarget ?? '—'} {selGoalKpi.unit}
                           </>
                         )}
                       </div>
+                      {isStratGoal && align && align.linkedAnnualGoals.length > 0 && (
+                        <div className="text-[11px] text-[var(--ink)]">
+                          {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
+                          {align.linkedAnnualGoals
+                            .map((ag) => `${ag.title} (${ag.target} ${ag.unit || selGoalKpi?.unit || ''})`)
+                            .join(' · ')}
+                        </div>
+                      )}
                       {align?.needsReview && (
                         <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           {align.unitMismatch
@@ -854,14 +875,15 @@ export const XMatrixPage: React.FC = () => {
                 })()}
                 {periodSummary && selectedKpi && (() => {
                   const linkedGoals = goals.filter((other) => other.kpi === selectedKpi.id);
-                  const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, selectedKpi.unit);
+                  const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, selectedKpi.unit, year, goals);
                   const align =
                     targetCtx.mode === 'single'
                       ? analyzeGoalKpiTargetAlignment({
                           goal: targetCtx.goal,
-                          kpi: selectedKpi,
+                          kpi: { ...selectedKpi, year },
                           selectedMonthIndex: reportingMonth,
                           sharingGoals: linkedGoals,
+                          allGoals: goals,
                         })
                       : null;
                   return (
@@ -872,8 +894,39 @@ export const XMatrixPage: React.FC = () => {
                           {periodSummary.selectedActual ?? '—'} {selectedKpi.unit}
                         </strong>{' '}
                         / {t('Period target', 'Periodmål')} {periodSummary.selectedTarget ?? '—'} {selectedKpi.unit} ·{' '}
-                        {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
+                        {t(
+                          `KPI plan ${year} (year-end)`,
+                          `KPI-plan ${year} (årsslut)`
+                        )}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
                       </div>
+                      {targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 && (
+                        <div data-testid={`xmatrix-inspector-strategic-${selectedKpi.id}`} className="space-y-0.5">
+                          {targetCtx.strategicGoals.map((sg) => {
+                            const sgPeriod = formatGoalPeriodLabel(sg);
+                            return (
+                              <div key={sg.id}>
+                                {t(
+                                  `Strategic goal${sgPeriod ? ` (${sgPeriod})` : ''}`,
+                                  `Strategiskt mål${sgPeriod ? ` (${sgPeriod})` : ''}`
+                                )}:{' '}
+                                <strong className="text-[var(--ink)]">
+                                  {sg.target ?? '—'} {sg.unit || selectedKpi.unit}
+                                </strong>
+                              </div>
+                            );
+                          })}
+                          {targetCtx.linkedAnnualGoals.length > 0 && (
+                            <div>
+                              {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
+                              <strong className="text-[var(--ink)]">
+                                {targetCtx.linkedAnnualGoals
+                                  .map((ag) => `${ag.title} (${ag.target} ${ag.unit || selectedKpi.unit})`)
+                                  .join(' · ')}
+                              </strong>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {targetCtx.mode === 'single' && (
                         <div>
                           {t('Approved year target', 'Godkänt årsmål')}:{' '}
@@ -1219,26 +1272,38 @@ export const XMatrixPage: React.FC = () => {
                         )}
                       </div>
                       <div className="text-[11px] tabular-nums text-[var(--ink)] break-words space-y-1">
-                        <div>
-                          <span className="text-[var(--muted)]">
-                            {g.approval === 'Approved'
-                              ? t('Approved year target', 'Godkänt årsmål')
-                              : t('Year target', 'Årsmål')}:{' '}
-                          </span>
-                          <strong data-testid={`xmatrix-goal-annual-target-${g.id}`}>
-                            {g.target ?? '—'} {g.unit || kpi?.unit || ''}
-                          </strong>
-                          {g.revision ? (
-                            <span className="text-[var(--muted)]"> · Rev {g.revision}</span>
-                          ) : null}
-                        </div>
+                        {(() => {
+                          const isStratRow = isStrategicOrMultiYearGoal(g);
+                          const gPeriod = formatGoalPeriodLabel(g);
+                          return (
+                            <div>
+                              <span className="text-[var(--muted)]">
+                                {isStratRow
+                                  ? t(
+                                      `Strategic goal${gPeriod ? ` (${gPeriod})` : ''}`,
+                                      `Strategiskt mål${gPeriod ? ` (${gPeriod})` : ''}`
+                                    )
+                                  : g.approval === 'Approved'
+                                    ? t('Approved year target', 'Godkänt årsmål')
+                                    : t('Year target', 'Årsmål')}:{' '}
+                              </span>
+                              <strong data-testid={`xmatrix-goal-annual-target-${g.id}`}>
+                                {g.target ?? '—'} {g.unit || kpi?.unit || ''}
+                              </strong>
+                              {g.revision ? (
+                                <span className="text-[var(--muted)]"> · Rev {g.revision}</span>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                         {kpi && kpiSum ? (() => {
                           const sharingGoals = goals.filter((other) => other.kpi === kpi.id);
                           const align = analyzeGoalKpiTargetAlignment({
                             goal: g,
-                            kpi,
+                            kpi: { ...kpi, year },
                             selectedMonthIndex: reportingMonth,
                             sharingGoals,
+                            allGoals: goals,
                           });
                           return (
                             <>
@@ -1259,9 +1324,31 @@ export const XMatrixPage: React.FC = () => {
                                 </span>{' '}
                                 / {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
                                 <span className="text-[var(--muted)]">
-                                  {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
+                                  {t(
+                                    `KPI plan ${year} (year-end)`,
+                                    `KPI-plan ${year} (årsslut)`
+                                  )}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
                                 </span>
                               </div>
+                              {align.horizonMismatch && align.linkedAnnualGoals.length > 0 && (
+                                <div className="text-[10px] text-[var(--muted)]">
+                                  {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
+                                  {align.linkedAnnualGoals
+                                    .map((ag) => `${ag.title} (${ag.target} ${ag.unit || kpi.unit})`)
+                                    .join(' · ')}
+                                </div>
+                              )}
+                              {!align.horizonMismatch && !align.yearMismatch && align.aligned && align.isSteppedPlan && (
+                                <div
+                                  data-testid={`xmatrix-kpi-plan-aligned-${g.id}`}
+                                  className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium"
+                                >
+                                  {t(
+                                    `Stepped plan reaches ${align.approvedGoalTarget} ${align.approvedGoalUnit} in Dec`,
+                                    `Stegvis plan når ${align.approvedGoalTarget} ${align.approvedGoalUnit} i dec`
+                                  )}
+                                </div>
+                              )}
                               {align.needsReview && (
                                 <div
                                   data-testid={`xmatrix-kpi-plan-mismatch-${g.id}`}

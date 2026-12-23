@@ -42,6 +42,7 @@ import {
 import { BackToBasicWorkLink } from './BasicWorkPage';
 import {
   analyzeGoalKpiTargetAlignment,
+  formatGoalPeriodLabel,
   formatMonthName,
   getKpiPeriodSummary,
   resolveSeriesAnnualTargetContext,
@@ -496,14 +497,15 @@ const HierarchyGoalsKpisView: React.FC<{
                 const isSaving = savingSeriesId === ser.id;
 
                 const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit, ser.year, data.allGoals);
                 const align =
                   targetCtx.mode === 'single'
                     ? analyzeGoalKpiTargetAlignment({
                         goal: targetCtx.goal,
-                        kpi: seriesToMetric(def, ser),
+                        kpi: { ...seriesToMetric(def, ser), year: ser.year },
                         selectedMonthIndex: reportingMonth,
                         sharingGoals: linkedGoals,
+                        allGoals: data.allGoals,
                       })
                     : null;
                 const displayAnnualTarget =
@@ -539,6 +541,12 @@ const HierarchyGoalsKpisView: React.FC<{
                             {' · '}
                             {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
                           </>
+                        ) : targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 ? (
+                          <>
+                            {targetCtx.strategicGoals.map((sg) => `${t('Strategic goal', 'Strategiskt mål')} (${formatGoalPeriodLabel(sg)}): ${sg.target} ${sg.unit || def.unit}`).join(' · ')}
+                            {' · '}
+                            {t(`KPI plan ${ser.year} (year-end)`, `KPI-plan ${ser.year} (årsslut)`)}: {yearEndTarget ?? '-'} {def.unit}
+                          </>
                         ) : (
                           <>
                             {t('Year target', 'Årsmål')}: {displayAnnualTarget ?? '-'} {def.unit}
@@ -554,6 +562,12 @@ const HierarchyGoalsKpisView: React.FC<{
                         )}{' '}
                         · {perf.text}
                       </div>
+                      {targetCtx.mode === 'none' && targetCtx.linkedAnnualGoals.length > 0 && (
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {t(`Linked ${ser.year} annual goal`, `Kopplat årsmål ${ser.year}`)}:{' '}
+                          {targetCtx.linkedAnnualGoals.map((ag) => `${ag.title} (${ag.target} ${ag.unit || def.unit})`).join(' · ')}
+                        </div>
+                      )}
                       {targetCtx.mode === 'conflict' && (
                         <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def.unit}`).join(' · ')}
@@ -746,14 +760,15 @@ const HierarchyGoalsKpisView: React.FC<{
                 const status = computeKpiStatus(seriesToMetric(def, ser));
                 const yearEndTarget = ser.targets[ser.targets.length - 1];
                 const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit, ser.year, data.allGoals);
                 const align =
                   targetCtx.mode === 'single'
                     ? analyzeGoalKpiTargetAlignment({
                         goal: targetCtx.goal,
-                        kpi: seriesToMetric(def, ser),
+                        kpi: { ...seriesToMetric(def, ser), year: ser.year },
                         selectedMonthIndex: reportingMonth,
                         sharingGoals: linkedGoals,
+                        allGoals: data.allGoals,
                       })
                     : null;
                 const displayAnnualTarget =
@@ -777,6 +792,12 @@ const HierarchyGoalsKpisView: React.FC<{
                             </strong>{' '}
                             · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
                           </>
+                        ) : targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 ? (
+                          <>
+                            {targetCtx.strategicGoals.map((sg) => `${t('Strategic goal', 'Strategiskt mål')} (${formatGoalPeriodLabel(sg)}): ${sg.target} ${sg.unit || def.unit}`).join(' · ')}
+                            {' · '}
+                            {t(`KPI plan ${ser.year} (year-end)`, `KPI-plan ${ser.year} (årsslut)`)}: {yearEndTarget ?? '-'} {def.unit}
+                          </>
                         ) : (
                           <>
                             {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
@@ -792,6 +813,12 @@ const HierarchyGoalsKpisView: React.FC<{
                         )}
                       </span>
                     </div>
+                    {targetCtx.mode === 'none' && targetCtx.linkedAnnualGoals.length > 0 && (
+                      <div className="text-[11px] text-[var(--muted)]">
+                        {t(`Linked ${ser.year} annual goal`, `Kopplat årsmål ${ser.year}`)}:{' '}
+                        {targetCtx.linkedAnnualGoals.map((ag) => `${ag.title} (${ag.target} ${ag.unit || def.unit})`).join(' · ')}
+                      </div>
+                    )}
                     {targetCtx.mode === 'conflict' && (
                       <div className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
                         {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def.unit}`).join(' · ')}
@@ -969,14 +996,15 @@ const HierarchyGoalsKpisView: React.FC<{
               const sum = getKpiPeriodSummary(seriesToMetric(def, ser), reportingMonth);
               const crumb = getUnitBreadcrumb(index, ser.unitId);
               const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-              const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+              const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit, ser.year, data.allGoals);
               const align =
                 targetCtx.mode === 'single'
                   ? analyzeGoalKpiTargetAlignment({
                       goal: targetCtx.goal,
-                      kpi: seriesToMetric(def, ser),
+                      kpi: { ...seriesToMetric(def, ser), year: ser.year },
                       selectedMonthIndex: reportingMonth,
                       sharingGoals: linkedGoals,
+                      allGoals: data.allGoals,
                     })
                   : null;
               const displayAnnualTarget =
@@ -1006,6 +1034,12 @@ const HierarchyGoalsKpisView: React.FC<{
                           </strong>{' '}
                           · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {sum.annualTarget ?? '-'} {def.unit}
                         </>
+                      ) : targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 ? (
+                        <>
+                          {targetCtx.strategicGoals.map((sg) => `${t('Strategic goal', 'Strategiskt mål')} (${formatGoalPeriodLabel(sg)}): ${sg.target} ${sg.unit || def.unit}`).join(' · ')}
+                          {' · '}
+                          {t(`KPI plan ${ser.year} (year-end)`, `KPI-plan ${ser.year} (årsslut)`)}: <strong>{sum.annualTarget ?? '-'} {def.unit}</strong>
+                        </>
                       ) : (
                         <>
                           {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
@@ -1021,6 +1055,12 @@ const HierarchyGoalsKpisView: React.FC<{
                       )}
                     </span>
                   </div>
+                  {targetCtx.mode === 'none' && targetCtx.linkedAnnualGoals.length > 0 && (
+                    <div className="text-[11px] text-[var(--muted)]">
+                      {t(`Linked ${ser.year} annual goal`, `Kopplat årsmål ${ser.year}`)}:{' '}
+                      {targetCtx.linkedAnnualGoals.map((ag) => `${ag.title} (${ag.target} ${ag.unit || def.unit})`).join(' · ')}
+                    </div>
+                  )}
                   {targetCtx.mode === 'conflict' && (
                     <div
                       data-testid={`gk-exec-kpi-conflict-${ser.id}`}

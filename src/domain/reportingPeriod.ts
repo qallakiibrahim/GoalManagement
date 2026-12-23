@@ -306,26 +306,39 @@ export function resolveSharedReportingPeriod(
 export interface GoalKpiTargetAlignment {
   aligned: boolean;
   needsReview: boolean;
+  goalHorizon: 'strategic' | 'annual';
+  goalPeriodLabel: string;
+  horizonMismatch: boolean;
+  yearMismatch: boolean;
+  isSteppedPlan: boolean;
+  endYearMismatch: boolean;
   approvedGoalTarget: number | null;
   approvedGoalUnit: string;
   kpiUnit: string;
+  kpiYear: string;
   unitMismatch: boolean;
   kpiSelectedMonthTarget: number | null;
   kpiEndOfYearTarget: number | null;
   kpiDirection: KpiMetric['direction'];
   /** First month index >= effective start that has no measured actual (or 12 if all filled). */
   firstEditableMonthIndex: number;
-  /** Unmeasured months >= effective start (never before selectedMonthIndex) whose target differs from approvedGoalTarget. */
+  /** All unmeasured months >= protectedFloor (never passed, never measured). */
+  editableFutureMonthIndices: number[];
+  /** Future unmeasured months needing review when the annual end-of-year target does not match. Always [] for aligned stepped plans and strategic/multi-year goals. */
   futureMismatchMonthIndices: number[];
+  /** Suggested reviewed targets for future editable months (preserves progression for stepped plans). */
+  suggestedTargets: Record<number, number>;
   /** Months 0..11 that have measured actuals and are protected from overwrite. */
   measuredMonthIndices: number[];
   /** Months 0..11 that are strictly passed (< minEditableMonthIndex), regardless of whether an actual was recorded. */
   passedMonthIndices: number[];
+  /** Linked annual goals for the KPI year when inspecting a strategic/multi-year goal. */
+  linkedAnnualGoals: SharedGoalContextItem[];
   /** Whether multiple goals share this KPI series. */
   isSharedSeries: boolean;
   sharedGoalCount: number;
   sharedGoalTitles: string[];
-  /** Whether another goal sharing this series has a different approved target. */
+  /** Whether another annual goal sharing this series has a different approved target. */
   hasSharedTargetConflict: boolean;
 }
 
@@ -336,26 +349,214 @@ export interface SharedGoalContextItem {
   target?: number | null;
   unit?: string;
   revision?: number;
+  horizon?: string;
+  year?: string;
+  endYear?: string;
+  parentGoalId?: string;
+  parent?: string;
+  alignedStrategyGoalId?: string;
+  kpiSeriesId?: string;
+  kpi?: string;
 }
 
 export type SeriesAnnualTargetContext =
-  | { mode: 'none'; approvedGoals: [] }
-  | { mode: 'single'; goal: SharedGoalContextItem; approvedGoals: SharedGoalContextItem[] }
-  | { mode: 'conflict'; approvedGoals: SharedGoalContextItem[] };
+  | {
+      mode: 'none';
+      approvedGoals: [];
+      strategicGoals: SharedGoalContextItem[];
+      linkedAnnualGoals: SharedGoalContextItem[];
+    }
+  | {
+      mode: 'single';
+      goal: SharedGoalContextItem;
+      approvedGoals: SharedGoalContextItem[];
+      strategicGoals: SharedGoalContextItem[];
+      linkedAnnualGoals: SharedGoalContextItem[];
+    }
+  | {
+      mode: 'conflict';
+      approvedGoals: SharedGoalContextItem[];
+      strategicGoals: SharedGoalContextItem[];
+      linkedAnnualGoals: SharedGoalContextItem[];
+    };
+
+/**
+ * Returns true when a goal represents a strategic or multi-year horizon rather than a single annual target.
+ */
+export function isStrategicOrMultiYearGoal(goal: {
+  horizon?: string;
+  year?: string;
+  endYear?: string;
+}): boolean {
+  if (goal.horizon === 'strategic') return true;
+  const startY = goal.year?.trim();
+  const endY = goal.endYear?.trim();
+  if (startY && endY && endY !== startY) return true;
+  return false;
+}
+
+export function formatGoalPeriodLabel(goal: {
+  horizon?: string;
+  year?: string;
+  endYear?: string;
+}): string {
+  const startY = goal.year?.trim() || '';
+  const endY = goal.endYear?.trim() || '';
+  if (startY && endY && endY !== startY) return `${startY}–${endY}`;
+  return startY || endY || '';
+}
+
+/**
+ * Returns true only for single-year annual goals matching the given KPI year (when both years are known).
+ */
+export function isAnnualGoalForYear(
+  goal: { horizon?: string; year?: string; endYear?: string },
+  kpiYear?: string
+): boolean {
+  if (isStrategicOrMultiYearGoal(goal)) return false;
+  const gYear = goal.year?.trim();
+  const kYear = kpiYear?.trim();
+  if (gYear && kYear && gYear !== kYear) return false;
+  return true;
+}
+
+/**
+ * Returns true when defined target values contain at least two distinct numbers (a stepped/ramped plan).
+ */
+export function isSteppedTargetPlan(
+  targets: ReadonlyArray<number | null | undefined>,
+  startIndex = 0
+): boolean {
+  const start = clampMonthIndex(startIndex);
+  const distinct = new Set<number>();
+  for (let i = start; i < targets.length; i++) {
+    if (isValidMeasurement(targets[i])) {
+      distinct.add(Number(targets[i]));
+      if (distinct.size >= 2) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes future monthly target suggestions ending at `endTarget` while preserving progression
+ * for stepped plans (instead of flattening every future month to the year-end value).
+ */
+export function buildProgressedPeriodTargets(params: {
+  currentTargets: ReadonlyArray<number | null | undefined>;
+  anchorMonthIndex: number;
+  endTarget: number;
+  selectedMonthIndices: ReadonlyArray<number>;
+  preserveProgression: boolean;
+}): Record<number, number> {
+  const { currentTargets, anchorMonthIndex, endTarget, selectedMonthIndices, preserveProgression } = params;
+  const sorted = [...new Set(selectedMonthIndices)]
+    .filter((i) => Number.isInteger(i) && i >= 0 && i < 12)
+    .sort((a, b) => a - b);
+  const result: Record<number, number> = {};
+  if (sorted.length === 0) return result;
+
+  if (!preserveProgression || sorted.length === 1) {
+    for (const idx of sorted) result[idx] = endTarget;
+    return result;
+  }
+
+  // Anchor from the most recent defined target strictly before the first selected month.
+  const firstSel = sorted[0];
+  let startValue: number | null = null;
+  for (let i = Math.min(anchorMonthIndex - 1, firstSel - 1); i >= 0; i--) {
+    if (isValidMeasurement(currentTargets[i])) {
+      startValue = Number(currentTargets[i]);
+      break;
+    }
+  }
+  if (startValue === null) {
+    for (let i = firstSel - 1; i >= 0; i--) {
+      if (isValidMeasurement(currentTargets[i])) {
+        startValue = Number(currentTargets[i]);
+        break;
+      }
+    }
+  }
+  if (startValue === null && isValidMeasurement(currentTargets[firstSel])) {
+    startValue = Number(currentTargets[firstSel]);
+  }
+  if (startValue === null || startValue === endTarget) {
+    for (const idx of sorted) result[idx] = endTarget;
+    return result;
+  }
+
+  const allIntegers =
+    Number.isInteger(endTarget) &&
+    Number.isInteger(startValue) &&
+    sorted.every((idx) => !isValidMeasurement(currentTargets[idx]) || Number.isInteger(Number(currentTargets[idx])));
+
+  const totalSteps = sorted.length;
+  for (let pos = 0; pos < totalSteps; pos++) {
+    const idx = sorted[pos];
+    if (pos === totalSteps - 1) {
+      result[idx] = endTarget;
+      continue;
+    }
+    const raw = startValue + ((endTarget - startValue) * (pos + 1)) / totalSteps;
+    result[idx] = allIntegers ? Math.round(raw) : Math.round(raw * 10) / 10;
+  }
+  return result;
+}
+
+function findLinkedAnnualGoalsForStrategic(
+  strategicGoals: ReadonlyArray<SharedGoalContextItem>,
+  allGoals: ReadonlyArray<SharedGoalContextItem>,
+  fallbackUnit: string,
+  kpiYear: string
+): SharedGoalContextItem[] {
+  if (strategicGoals.length === 0 || allGoals.length === 0) return [];
+  const stratIds = new Set(strategicGoals.map((g) => g.id));
+  const stratUnits = new Set(
+    strategicGoals.map((g) => (g.unit || fallbackUnit).trim()).filter(Boolean)
+  );
+  return allGoals.filter((candidate) => {
+    if (stratIds.has(candidate.id)) return false;
+    if (candidate.approval !== 'Approved' || !isValidMeasurement(candidate.target)) return false;
+    if (!isAnnualGoalForYear(candidate, kpiYear)) return false;
+    const parentRef = candidate.parentGoalId || candidate.parent || '';
+    const alignedRef = candidate.alignedStrategyGoalId || '';
+    const isLinked = stratIds.has(parentRef) || stratIds.has(alignedRef);
+    if (!isLinked) return false;
+    const candUnit = (candidate.unit || '').trim();
+    if (stratUnits.size > 0 && candUnit && !stratUnits.has(candUnit)) return false;
+    return true;
+  });
+}
 
 /**
  * Resolves the authoritative annual target context for a KPI series from its linked approved goals.
- * Never arbitrarily selects the first goal when multiple approved goals have conflicting targets or units.
+ * - Excludes strategic/multi-year goals and goals from a different year so they are never mislabeled as annual targets.
+ * - Never arbitrarily selects the first goal when multiple approved annual goals have conflicting targets or units.
  */
 export function resolveSeriesAnnualTargetContext(
   linkedGoals: ReadonlyArray<SharedGoalContextItem>,
-  fallbackUnit = ''
+  fallbackUnit = '',
+  kpiYear = '',
+  allGoals: ReadonlyArray<SharedGoalContextItem> = []
 ): SeriesAnnualTargetContext {
+  const strategicGoals = linkedGoals.filter(
+    (g) => g.approval === 'Approved' && isValidMeasurement(g.target) && isStrategicOrMultiYearGoal(g)
+  );
+  const linkedAnnualGoals = findLinkedAnnualGoalsForStrategic(
+    strategicGoals,
+    allGoals,
+    fallbackUnit,
+    kpiYear
+  );
   const approvedGoals = linkedGoals.filter(
-    (g) => g.approval === 'Approved' && isValidMeasurement(g.target)
+    (g) =>
+      g.approval === 'Approved' &&
+      isValidMeasurement(g.target) &&
+      isAnnualGoalForYear(g, kpiYear)
   );
   if (approvedGoals.length === 0) {
-    return { mode: 'none', approvedGoals: [] };
+    return { mode: 'none', approvedGoals: [], strategicGoals, linkedAnnualGoals };
   }
   const first = approvedGoals[0];
   const firstTarget = Number(first.target);
@@ -366,9 +567,9 @@ export function resolveSeriesAnnualTargetContext(
       (g.unit || fallbackUnit).trim() !== firstUnit
   );
   if (hasConflict) {
-    return { mode: 'conflict', approvedGoals };
+    return { mode: 'conflict', approvedGoals, strategicGoals, linkedAnnualGoals };
   }
-  return { mode: 'single', goal: first, approvedGoals };
+  return { mode: 'single', goal: first, approvedGoals, strategicGoals, linkedAnnualGoals };
 }
 
 /**
@@ -387,8 +588,11 @@ export function resolveFirstEditableFutureMonth(
 }
 
 /**
- * Compares a formally approved goal's target against its linked KPI series monthly plan.
- * Never mutates either record; protects strictly passed months even when unmeasured.
+ * Compares a formally approved annual goal's year-end target against its linked KPI series monthly plan.
+ * - Hoshin rule: an annual goal is the year-end target, NOT a requirement that every month be equal.
+ *   A stepped monthly plan that reaches the approved target in December is aligned (no warning, no mass update).
+ * - Strategic/multi-year goals are never compared directly against a single year's KPI plan.
+ * - Never mutates either record; protects strictly passed months even when unmeasured.
  */
 export function analyzeGoalKpiTargetAlignment(params: {
   goal: {
@@ -397,25 +601,40 @@ export function analyzeGoalKpiTargetAlignment(params: {
     approval?: string;
     target?: number | null;
     unit?: string;
+    horizon?: string;
+    year?: string;
+    endYear?: string;
   };
-  kpi: Pick<KpiMetric, 'values' | 'targets' | 'direction' | 'tolerance' | 'unit'>;
+  kpi: Pick<KpiMetric, 'values' | 'targets' | 'direction' | 'tolerance' | 'unit'> & { year?: string };
   selectedMonthIndex: number;
   fromMonthIndex?: number;
   minEditableMonthIndex?: number;
-  sharingGoals?: ReadonlyArray<{
-    id: string;
-    title: string;
-    approval?: string;
-    target?: number | null;
-    unit?: string;
-  }>;
+  sharingGoals?: ReadonlyArray<SharedGoalContextItem>;
+  allGoals?: ReadonlyArray<SharedGoalContextItem>;
 }): GoalKpiTargetAlignment {
-  const { goal, kpi, selectedMonthIndex, fromMonthIndex, minEditableMonthIndex, sharingGoals = [] } = params;
+  const {
+    goal,
+    kpi,
+    selectedMonthIndex,
+    fromMonthIndex,
+    minEditableMonthIndex,
+    sharingGoals = [],
+    allGoals = [],
+  } = params;
+  const horizonMismatch = isStrategicOrMultiYearGoal(goal);
+  const kpiYear = (kpi.year || '').trim();
+  const goalYear = (goal.year || '').trim();
+  const yearMismatch = !horizonMismatch && Boolean(kpiYear && goalYear && kpiYear !== goalYear);
+  const goalHorizon: 'strategic' | 'annual' = horizonMismatch ? 'strategic' : 'annual';
+  const goalPeriodLabel = formatGoalPeriodLabel(goal);
+
   const approvedGoalTarget =
     goal.approval === 'Approved' && isValidMeasurement(goal.target) ? Number(goal.target) : null;
   const approvedGoalUnit = (goal.unit || kpi.unit || '').trim();
   const kpiUnit = (kpi.unit || '').trim();
   const unitMismatch =
+    !horizonMismatch &&
+    !yearMismatch &&
     approvedGoalTarget !== null &&
     Boolean(goal.unit?.trim()) &&
     Boolean(kpiUnit) &&
@@ -427,9 +646,12 @@ export function analyzeGoalKpiTargetAlignment(params: {
   );
   const measuredMonthIndices: number[] = [];
   const passedMonthIndices: number[] = [];
+  const editableFutureMonthIndices: number[] = [];
   for (let i = 0; i < 12; i++) {
+    const isMeasured = isValidMeasurement(kpi.values?.[i]);
     if (i < protectedFloor) passedMonthIndices.push(i);
-    if (isValidMeasurement(kpi.values?.[i])) measuredMonthIndices.push(i);
+    if (isMeasured) measuredMonthIndices.push(i);
+    if (i >= protectedFloor && !isMeasured) editableFutureMonthIndices.push(i);
   }
 
   const requestedStart =
@@ -438,60 +660,130 @@ export function analyzeGoalKpiTargetAlignment(params: {
       : resolveFirstEditableFutureMonth(kpi.values || [], protectedFloor);
   const effectiveStart = Math.max(protectedFloor, requestedStart);
   const firstEditableMonthIndex = resolveFirstEditableFutureMonth(kpi.values || [], protectedFloor);
+  const isSteppedPlan = isSteppedTargetPlan(kpi.targets || [], 0);
+  const isFutureStepped = isSteppedTargetPlan(kpi.targets || [], effectiveStart);
+
+  const endYearMismatch =
+    !horizonMismatch &&
+    !yearMismatch &&
+    approvedGoalTarget !== null &&
+    !unitMismatch &&
+    summary.annualTarget !== null &&
+    summary.annualTarget !== approvedGoalTarget;
+
+  const selectedUnmeasuredFromStart = editableFutureMonthIndices.filter((i) => i >= effectiveStart);
+  const suggestedTargets =
+    endYearMismatch && approvedGoalTarget !== null
+      ? buildProgressedPeriodTargets({
+          currentTargets: kpi.targets || [],
+          anchorMonthIndex: effectiveStart,
+          endTarget: approvedGoalTarget,
+          selectedMonthIndices: selectedUnmeasuredFromStart,
+          preserveProgression: isFutureStepped,
+        })
+      : {};
+
+  // Hoshin rule: only flag future months for review when the annual end-of-year target itself
+  // does not match the approved annual goal (or when year-end target is missing).
+  const missingEndTarget =
+    !horizonMismatch &&
+    !yearMismatch &&
+    approvedGoalTarget !== null &&
+    !unitMismatch &&
+    summary.annualTarget === null;
 
   const futureMismatchMonthIndices: number[] = [];
-  if (approvedGoalTarget !== null && !unitMismatch) {
-    for (let i = effectiveStart; i < 12; i++) {
-      if (isValidMeasurement(kpi.values?.[i])) continue; // measured months are historical/protected
+  if (approvedGoalTarget !== null && (endYearMismatch || missingEndTarget)) {
+    for (const i of selectedUnmeasuredFromStart) {
       const rawT = kpi.targets?.[i];
       const tVal = isValidMeasurement(rawT) ? Number(rawT) : null;
-      if (tVal === null || tVal !== approvedGoalTarget) {
+      const desired = isFutureStepped ? (suggestedTargets[i] ?? approvedGoalTarget) : approvedGoalTarget;
+      if (tVal === null || tVal !== desired) {
         futureMismatchMonthIndices.push(i);
       }
+    }
+    // Ensure the last editable month (normally Dec) is always included if end-of-year differs.
+    const lastEditable = selectedUnmeasuredFromStart[selectedUnmeasuredFromStart.length - 1];
+    if (
+      lastEditable !== undefined &&
+      !futureMismatchMonthIndices.includes(lastEditable) &&
+      (kpi.targets?.[lastEditable] === null ||
+        kpi.targets?.[lastEditable] === undefined ||
+        Number(kpi.targets[lastEditable]) !== approvedGoalTarget)
+    ) {
+      futureMismatchMonthIndices.push(lastEditable);
+      futureMismatchMonthIndices.sort((a, b) => a - b);
     }
   }
 
   const otherSharingGoals = sharingGoals.filter((g) => g.id !== goal.id);
   const isSharedSeries = otherSharingGoals.length > 0;
   const hasSharedTargetConflict =
+    !horizonMismatch &&
+    !yearMismatch &&
     approvedGoalTarget !== null &&
     otherSharingGoals.some(
       (other) =>
         other.approval === 'Approved' &&
+        isAnnualGoalForYear(other, kpiYear) &&
         isValidMeasurement(other.target) &&
         (Number(other.target) !== approvedGoalTarget ||
           (other.unit || kpiUnit).trim() !== approvedGoalUnit)
     );
 
-  const endYearMismatch =
-    approvedGoalTarget !== null &&
-    !unitMismatch &&
-    summary.annualTarget !== null &&
-    summary.annualTarget !== approvedGoalTarget;
+  const linkedAnnualGoals = horizonMismatch
+    ? findLinkedAnnualGoalsForStrategic(
+        [
+          {
+            id: goal.id,
+            title: goal.title || '',
+            approval: goal.approval,
+            target: goal.target,
+            unit: goal.unit,
+            horizon: goal.horizon,
+            year: goal.year,
+            endYear: goal.endYear,
+          },
+        ],
+        allGoals.length > 0 ? allGoals : sharingGoals,
+        kpiUnit,
+        kpiYear
+      )
+    : [];
 
   const needsReview =
+    !horizonMismatch &&
+    !yearMismatch &&
     approvedGoalTarget !== null &&
-    (unitMismatch || endYearMismatch || futureMismatchMonthIndices.length > 0);
+    (unitMismatch || endYearMismatch || missingEndTarget);
 
   return {
-    aligned: approvedGoalTarget !== null && !needsReview,
+    aligned: !horizonMismatch && !yearMismatch && approvedGoalTarget !== null && !needsReview,
     needsReview,
+    goalHorizon,
+    goalPeriodLabel,
+    horizonMismatch,
+    yearMismatch,
+    isSteppedPlan,
+    endYearMismatch,
     approvedGoalTarget,
     approvedGoalUnit,
     kpiUnit,
+    kpiYear,
     unitMismatch,
     kpiSelectedMonthTarget: summary.selectedTarget,
     kpiEndOfYearTarget: summary.annualTarget,
     kpiDirection: kpi.direction || 'higher',
     firstEditableMonthIndex,
+    editableFutureMonthIndices,
     futureMismatchMonthIndices,
+    suggestedTargets,
     measuredMonthIndices,
     passedMonthIndices,
+    linkedAnnualGoals,
     isSharedSeries,
     sharedGoalCount: isSharedSeries ? otherSharingGoals.length + 1 : 1,
     sharedGoalTitles: otherSharingGoals.map((g) => g.title),
     hasSharedTargetConflict,
   };
 }
-
-

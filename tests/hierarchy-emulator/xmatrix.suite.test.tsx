@@ -2321,7 +2321,7 @@ test('XM-32: KPI future plan alignment works in both directions for lower-is-bet
   const smedAfter = tightenLower.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!;
   assert.deepEqual(smedAfter.targets.slice(0, 4), [40, 30, 32, 28]);
 
-  // Higher-is-better (Uppsala site OEE): tighten 75 -> 78 %, then relax 78 -> 72 %
+  // Higher-is-better (Uppsala site OEE stepped plan): tighten 75 -> 78 % (preserves progression!), then relax 78 -> 72 %
   let oeeState: LocalHierarchySessionState = {
     ...tightenLower.next,
     goals: tightenLower.next.goals.map((g) => (g.id === 'G_SMED_UPP' ? { ...g, target: 78 } : g)),
@@ -2333,8 +2333,14 @@ test('XM-32: KPI future plan alignment works in both directions for lower-is-bet
   });
   assert.equal(tightenHigher.ok, true);
   if (!tightenHigher.ok) return;
-  assert.equal(tightenHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')?.targets[1], 69);
-  assert.equal(tightenHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')?.targets[2], 78);
+  const oeeMid = tightenHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!;
+  assert.equal(oeeMid.targets[1], 69); // Feb protected
+  assert.ok(
+    typeof oeeMid.targets[2] === 'number' && oeeMid.targets[2] > 69 && oeeMid.targets[2] < 78,
+    'Expected stepped progression in March, not flat 78'
+  );
+  assert.equal(oeeMid.targets[11], 78); // Dec reaches approved target 78
+  const marProgressed = oeeMid.targets[2];
 
   oeeState = {
     ...tightenHigher.next,
@@ -2343,14 +2349,14 @@ test('XM-32: KPI future plan alignment works in both directions for lower-is-bet
   const relaxHigher = applyLocalAlignKpiFutureTargets(oeeState, ceo, {
     goalId: 'G_SMED_UPP',
     seriesId: 'kser_smed_oee_uppsala_2027',
-    fromMonthIndex: 4, // protect Feb (69), Mar (78)
+    fromMonthIndex: 4, // protect Feb (69), Mar (progressed)
   });
   assert.equal(relaxHigher.ok, true);
   if (!relaxHigher.ok) return;
   const oeeAfter = relaxHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!;
   assert.equal(oeeAfter.targets[1], 69);
-  assert.equal(oeeAfter.targets[2], 78);
-  assert.equal(oeeAfter.targets[4], 72);
+  assert.equal(oeeAfter.targets[2], marProgressed);
+  assert.equal(oeeAfter.targets[11], 72);
 });
 
 test('XM-33: shared KPI series requires explicit confirmation and never modifies other goals sharing the series', async () => {
@@ -2642,7 +2648,202 @@ test('XM-37: passed months without recorded actuals are strictly protected from 
   assert.ok(updatedTargets.slice(3).every((t) => t === 32)); // Apr-Dec updated
 });
 
+// -----------------------------------------------------------------------------
+// Hoshin Methodology Regression Tests (XM-38 through XM-39)
+// -----------------------------------------------------------------------------
 
+test('XM-38: stepped monthly plan reaching Uppsala 75% annual target in Dec is aligned without warning or mass-update, and supports selective progression-preserving updates', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const state = createInitialLocalHierarchyState('oee_smed');
+  const uppGoal = state.goals.find((g) => g.id === 'G_SMED_UPP')!;
+  const uppSeries = state.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!;
+  const beforeTargets = [...uppSeries.targets]; // [67, 69, 70, 71, 72, 73, 74, 75, 75, 75, 75, 75]
 
+  // Domain analysis: stepped plan reaching 75% in Dec is ALIGNED — no review, no mismatch list
+  const align = analyzeGoalKpiTargetAlignment({
+    goal: uppGoal,
+    kpi: {
+      values: uppSeries.values,
+      targets: uppSeries.targets,
+      direction: 'higher',
+      tolerance: 2,
+      unit: '%',
+      year: uppSeries.year,
+    },
+    selectedMonthIndex: state.reportingMonth,
+    sharingGoals: state.goals.filter((g) => g.kpiSeriesId === uppSeries.id),
+    allGoals: state.goals,
+  });
+  assert.equal(align.aligned, true);
+  assert.equal(align.needsReview, false);
+  assert.equal(align.isSteppedPlan, true);
+  assert.equal(align.horizonMismatch, false);
+  assert.deepEqual(align.futureMismatchMonthIndices, []);
 
+  // Domain guard: blind mass update on already-aligned stepped plan is blocked
+  const blockedFlat = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(blockedFlat.ok, false);
+  if (!blockedFlat.ok) assert.equal(blockedFlat.code, 'already_aligned');
+  assert.deepEqual(
+    state.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!.targets,
+    beforeTargets
+  );
 
+  // UI check: XMatrixPage shows NO mismatch warning and NO mass-update button in chain or Step 4 editor
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  assert.equal(document.querySelector('[data-testid="xmatrix-kpi-plan-mismatch-G_SMED_UPP"]'), null);
+  assert.equal(document.querySelector('[data-testid="xmatrix-review-kpi-plan-btn-G_SMED_UPP"]'), null);
+  const alignedHint = await waitForSelector('[data-testid="xmatrix-kpi-plan-aligned-G_SMED_UPP"]');
+  assert.match(alignedHint.textContent || '', /75 %/);
+
+  // Open editor on G_SMED_UPP step 4 -> confirm green aligned card & NO apply button
+  const uppRowEl = alignedHint.closest('[data-testid^="xmatrix-chain-goal-"]') || alignedHint.parentElement?.parentElement?.parentElement;
+  const editBtn = Array.from(uppRowEl?.querySelectorAll('button') || []).find((b) =>
+    /Redigera|Edit/i.test(b.textContent || '')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(editBtn, 'Expected Edit button on G_SMED_UPP chain row');
+  await act(async () => editBtn!.click());
+  const step4Btn = await waitForSelector('[data-testid="xmatrix-step-4"]');
+  await act(async () => step4Btn.click());
+  const alignedNote = await waitForSelector('[data-testid="editor-kpi-plan-aligned-note"]');
+  assert.match(alignedNote.textContent || '', /Stegvis månadsplan|Stepped monthly plan/);
+  assert.equal(document.querySelector('[data-testid="editor-kpi-align-apply-btn"]'), null);
+  await act(async () => root.unmount());
+
+  // When approved annual target rises 75 -> 78 %, owner can selectively adjust Aug–Dec while preserving Jan–Jul progression
+  const raisedState: LocalHierarchySessionState = {
+    ...state,
+    goals: state.goals.map((g) => (g.id === 'G_SMED_UPP' ? { ...g, target: 78, revision: 2 } : g)),
+  };
+  const badDec = applyLocalAlignKpiFutureTargets(raisedState, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 7,
+    targetMonthIndices: [7, 8, 9, 10, 11],
+    periodTargets: { 7: 75, 8: 76, 9: 76, 10: 77, 11: 75 }, // wrong Dec != 78
+  });
+  assert.equal(badDec.ok, false);
+  if (!badDec.ok) assert.equal(badDec.code, 'target_mismatch');
+
+  const selective = applyLocalAlignKpiFutureTargets(raisedState, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 7,
+    targetMonthIndices: [7, 8, 9, 10, 11],
+    periodTargets: { 7: 75, 8: 76, 9: 76, 10: 77, 11: 78 },
+  });
+  assert.equal(selective.ok, true);
+  if (!selective.ok) return;
+  const after = selective.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!.targets;
+  assert.deepEqual(after.slice(0, 7), [67, 69, 70, 71, 72, 73, 74]); // Jan–Jul untouched!
+  assert.deepEqual(after.slice(7), [75, 76, 76, 77, 78]); // Aug–Dec progressed to 78!
+});
+
+test('XM-39: 3-year strategic goal (85%, 2027-2029) is never labeled as annual target or compared directly with 2027 KPI plan', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const state = createInitialLocalHierarchyState('oee_smed');
+  const stratGoal = state.goals.find((g) => g.id === 'G_SMED_ORG')!;
+  const stratSeries = state.kpiSeries.find((s) => s.id === 'kser_smed_oee_koncern_2027')!;
+  const beforeTargets = [...stratSeries.targets];
+
+  // Domain analysis: horizon mismatch prevents direct annual comparison and mass update
+  const align = analyzeGoalKpiTargetAlignment({
+    goal: stratGoal,
+    kpi: {
+      values: stratSeries.values,
+      targets: stratSeries.targets,
+      direction: 'higher',
+      tolerance: 2,
+      unit: '%',
+      year: stratSeries.year,
+    },
+    selectedMonthIndex: state.reportingMonth,
+    sharingGoals: state.goals.filter((g) => g.kpiSeriesId === stratSeries.id),
+    allGoals: state.goals,
+  });
+  assert.equal(align.horizonMismatch, true);
+  assert.equal(align.needsReview, false);
+  assert.deepEqual(align.futureMismatchMonthIndices, []);
+  assert.ok(align.linkedAnnualGoals.some((g) => g.id === 'G_SMED_UPP' && g.target === 75));
+
+  // resolveSeriesAnnualTargetContext excludes strategic goal from annual targets
+  const ctx = resolveSeriesAnnualTargetContext([stratGoal], '%', '2027', state.goals);
+  assert.equal(ctx.mode, 'none');
+  assert.equal(ctx.strategicGoals.length, 1);
+  assert.equal(ctx.strategicGoals[0].id, 'G_SMED_ORG');
+  assert.ok(ctx.linkedAnnualGoals.some((g) => g.id === 'G_SMED_UPP'));
+
+  // Domain guard: mass update using 3-year strategic goal is blocked
+  const blockedStrat = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_ORG',
+    seriesId: 'kser_smed_oee_koncern_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(blockedStrat.ok, false);
+  if (!blockedStrat.ok) assert.equal(blockedStrat.code, 'horizon_mismatch');
+
+  // Domain guard: wrong-year annual goal vs 2027 series is blocked
+  const wrongYearState: LocalHierarchySessionState = {
+    ...state,
+    goals: state.goals.map((g) => (g.id === 'G_SMED_UPP' ? { ...g, year: '2028', target: 79 } : g)),
+  };
+  const blockedYear = applyLocalAlignKpiFutureTargets(wrongYearState, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(blockedYear.ok, false);
+  if (!blockedYear.ok) assert.equal(blockedYear.code, 'year_mismatch');
+
+  assert.deepEqual(
+    state.kpiSeries.find((s) => s.id === 'kser_smed_oee_koncern_2027')!.targets,
+    beforeTargets
+  );
+
+  // UI check: XMatrixPage chain row & Step 4 editor label 2027-2029 strategic goal accurately, no mismatch/button
+  const rMat = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  assert.equal(document.querySelector('[data-testid="xmatrix-kpi-plan-mismatch-G_SMED_ORG"]'), null);
+  const stratTargetEl = await waitForSelector('[data-testid="xmatrix-goal-annual-target-G_SMED_ORG"]');
+  const stratRowText = stratTargetEl.parentElement?.parentElement?.textContent || '';
+  assert.match(stratRowText, /Strategiskt mål \(2027–2029\)|Strategic goal \(2027–2029\)/);
+  assert.ok(!/Godkänt årsmål:\s*85 %|Approved year target:\s*85 %/.test(stratRowText));
+  assert.match(stratRowText, /75 %/); // linked annual goal shown
+
+  let stratRowContainer: HTMLElement | null = stratTargetEl.parentElement;
+  let editStratBtn: HTMLButtonElement | undefined;
+  while (stratRowContainer && stratRowContainer.getAttribute('data-testid') !== 'xmatrix-chain-view') {
+    editStratBtn = Array.from(stratRowContainer.querySelectorAll('button')).find((b) =>
+      /Redigera|Edit/i.test(b.textContent || '')
+    ) as HTMLButtonElement | undefined;
+    if (editStratBtn) break;
+    stratRowContainer = stratRowContainer.parentElement;
+  }
+  assert.ok(editStratBtn, 'Expected Edit button on G_SMED_ORG chain row');
+  await act(async () => editStratBtn!.click());
+  const step4Btn = await waitForSelector('[data-testid="xmatrix-step-4"]');
+  await act(async () => step4Btn.click());
+  const horizonNotice = await waitForSelector('[data-testid="editor-kpi-horizon-notice"]');
+  assert.match(horizonNotice.textContent || '', /2027–2029/);
+  assert.match(horizonNotice.textContent || '', /2027/);
+  assert.equal(document.querySelector('[data-testid="editor-kpi-align-apply-btn"]'), null);
+  await act(async () => rMat.unmount());
+
+  // UI check: GoalsKpisHubPage exec view never labels 85% strategic goal as Årsmål: 85 %
+  const rExec = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialRoute="goalskpis" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  const orgExecRow = await waitForSelector('[data-testid="gk-exec-kpi-kser_smed_oee_koncern_2027"]');
+  const orgExecText = orgExecRow.textContent || '';
+  assert.match(orgExecText, /Strategiskt mål \(2027–2029\): 85 %|Strategic goal \(2027–2029\): 85 %/);
+  assert.ok(!/Årsmål:\s*85 %|Year target:\s*85 %/.test(orgExecText));
+  assert.match(orgExecText, /KPI-plan 2027 \(årsslut\): 82 %|KPI plan 2027 \(year-end\): 82 %/);
+  await act(async () => rExec.unmount());
+});

@@ -35,6 +35,7 @@ import {
 } from '../../domain/syncEngine';
 import {
   analyzeGoalKpiTargetAlignment,
+  formatGoalPeriodLabel,
   formatMonthName,
   formatPeriodLabel,
   getKpiPeriodSummary,
@@ -396,7 +397,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                         </div>
                         {(() => {
                           const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                          const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def?.unit || '');
+                          const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def?.unit || '', ser.year, data.allGoals);
                           const align =
                             targetCtx.mode === 'single'
                               ? analyzeGoalKpiTargetAlignment({
@@ -407,16 +408,18 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                                     direction: def?.direction || 'higher',
                                     tolerance: def?.tolerance || 0,
                                     unit: def?.unit || '',
+                                    year: ser.year,
                                   },
                                   selectedMonthIndex: reportingMonth,
                                   sharingGoals: linkedGoals,
+                                  allGoals: data.allGoals,
                                 })
                               : null;
                           const displayYearTarget =
                             targetCtx.mode === 'single' && align && !align.unitMismatch
                               ? targetCtx.goal.target
                               : summary.annualTarget;
-                          if (targetCtx.mode === 'none' && summary.annualTarget === null) return null;
+                          if (targetCtx.mode === 'none' && targetCtx.strategicGoals.length === 0 && summary.annualTarget === null) return null;
                           return (
                             <div className="space-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                               <div>
@@ -428,6 +431,13 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                                     </strong>
                                     {summary.annualTarget !== null
                                       ? ` · ${t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: ${summary.annualTarget} ${def?.unit || ''}`
+                                      : ''}
+                                  </>
+                                ) : targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 ? (
+                                  <>
+                                    {targetCtx.strategicGoals.map((sg) => `${t('Strategic goal', 'Strategiskt mål')} (${formatGoalPeriodLabel(sg)}): ${sg.target} ${sg.unit || def?.unit || ''}`).join(' · ')}
+                                    {summary.annualTarget !== null
+                                      ? ` · ${t(`KPI plan ${ser.year} (year-end)`, `KPI-plan ${ser.year} (årsslut)`)}: ${summary.annualTarget} ${def?.unit || ''}`
                                       : ''}
                                   </>
                                 ) : (
@@ -444,6 +454,12 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                                   ? ` · ${t('Latest', 'Senast')} (${formatPeriodLabel(ser.year, summary.latestMeasuredMonthIndex, lang, true)}): ${summary.latestMeasuredActual} ${def?.unit || ''}`
                                   : ''}
                               </div>
+                              {targetCtx.mode === 'none' && targetCtx.linkedAnnualGoals.length > 0 && (
+                                <div>
+                                  {t(`Linked ${ser.year} annual goal`, `Kopplat årsmål ${ser.year}`)}:{' '}
+                                  {targetCtx.linkedAnnualGoals.map((ag) => `${ag.title} (${ag.target} ${ag.unit || def?.unit || ''})`).join(' · ')}
+                                </div>
+                              )}
                               {targetCtx.mode === 'conflict' && (
                                 <div className="text-amber-800 dark:text-amber-300 font-medium">
                                   {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def?.unit || ''}`).join(' · ')}

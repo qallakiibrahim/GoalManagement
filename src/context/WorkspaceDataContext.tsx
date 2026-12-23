@@ -252,12 +252,15 @@ export interface WorkspaceContextValue {
     initialActual?: number | null;
     year?: string;
   }) => Promise<string | null>;
-  /** Explicitly aligns unmeasured future KPI monthly targets to an approved goal target (never overwrites history or other goals). */
+  /** Explicitly aligns unmeasured future KPI monthly targets to an approved annual goal target (never overwrites history or other goals). */
   alignLocalKpiFutureTargets?: (input: {
     goalId: string;
     seriesId: string;
     fromMonthIndex: number;
     newTarget?: number;
+    targetMonthIndices?: number[];
+    periodTargets?: Record<number, number>;
+    mode?: 'preserve_progression' | 'flat';
     allowSharedSeries?: boolean;
     note?: string;
   }) => Promise<{

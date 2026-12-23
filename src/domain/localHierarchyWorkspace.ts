@@ -53,9 +53,12 @@ import {
 import {
   DEFAULT_EXAMPLE_PERIOD,
   type KpiCorrectionEntry,
+  buildProgressedPeriodTargets,
   clampMonthIndex,
   evaluateKpiAtMonth,
   getKpiPeriodSummary,
+  isSteppedTargetPlan,
+  isStrategicOrMultiYearGoal,
   isValidMeasurement,
 } from './reportingPeriod';
 import {
@@ -2071,10 +2074,13 @@ export function applyLocalUpdateKpiMonth(
 }
 
 /**
- * Explicitly aligns unmeasured future monthly targets in a KPI series to a formally approved goal.
- * - Rejects unapproved/rejected/draft goals, unauthorized roles/units, and unit mismatches.
- * - Never overwrites historical targets (before fromMonthIndex), measured actuals, or targets on months with actuals.
- * - Never mutates any other goal sharing the KPI series; requires explicit allowSharedSeries confirmation when shared.
+ * Explicitly aligns unmeasured future monthly targets in a KPI series to a formally approved annual goal.
+ * - Rejects strategic/multi-year goals, year mismatches, unapproved/rejected/draft goals, unauthorized roles/units, and unit mismatches.
+ * - Hoshin rule: an annual goal is the year-end target, NOT a requirement that every month be equal.
+ *   Blocks erroneous mass updates when the year-end target already reaches the approved annual goal.
+ * - Preserves stepped progression by default when an annual goal changes, or applies explicit selected
+ *   future period targets (`targetMonthIndices` / `periodTargets`) whose final target matches the approved annual goal.
+ * - Never overwrites passed months (< reportingMonth), historical targets, measured actuals, or other goals sharing the KPI series.
  */
 export function applyLocalAlignKpiFutureTargets(
   state: LocalHierarchySessionState,
@@ -2084,6 +2090,9 @@ export function applyLocalAlignKpiFutureTargets(
     seriesId: string;
     fromMonthIndex: number;
     newTarget?: number;
+    targetMonthIndices?: number[];
+    periodTargets?: Record<number, number>;
+    mode?: 'preserve_progression' | 'flat';
     allowSharedSeries?: boolean;
     note?: string;
   }
@@ -2101,6 +2110,9 @@ export function applyLocalAlignKpiFutureTargets(
         | 'forbidden'
         | 'goal_not_found'
         | 'goal_not_approved'
+        | 'horizon_mismatch'
+        | 'year_mismatch'
+        | 'already_aligned'
         | 'series_not_found'
         | 'series_not_linked'
         | 'unit_mismatch'
@@ -2129,6 +2141,24 @@ export function applyLocalAlignKpiFutureTargets(
   const ser = state.kpiSeries.find((s) => s.id === input.seriesId);
   if (!ser) {
     return { ok: false, code: 'series_not_found', error: 'KPI-serien hittades inte.' };
+  }
+  if (isStrategicOrMultiYearGoal(goal)) {
+    const span =
+      goal.year && goal.endYear && goal.endYear !== goal.year
+        ? `${goal.year}–${goal.endYear}`
+        : goal.year || goal.endYear || '';
+    return {
+      ok: false,
+      code: 'horizon_mismatch',
+      error: `Målet "${goal.title}" är ett strategiskt flerårsmål (${span}) och får inte jämföras direkt med eller massuppdatera ${ser.year} års KPI-plan. Använd kopplat årsmål för ${ser.year}.`,
+    };
+  }
+  if (goal.year?.trim() && ser.year?.trim() && goal.year.trim() !== ser.year.trim()) {
+    return {
+      ok: false,
+      code: 'year_mismatch',
+      error: `Målets år (${goal.year}) matchar inte KPI-seriens år (${ser.year}).`,
+    };
   }
   const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
   const access = resolvePrincipalUnitAccess(index, {
@@ -2202,25 +2232,116 @@ export function applyLocalAlignKpiFutureTargets(
   // as well as any month before requested fromMonthIndex or with a measured actual.
   const passedFloor = clampMonthIndex(state.reportingMonth);
   const startIdx = Math.max(passedFloor, clampMonthIndex(input.fromMonthIndex));
+  const currentSummary = getKpiPeriodSummary(
+    {
+      values: ser.values,
+      targets: ser.targets,
+      direction: def?.direction || 'higher',
+      tolerance: def?.tolerance || 0,
+      unit: def?.unit || '',
+    },
+    passedFloor
+  );
+  const hasExplicitPeriodTargets =
+    Boolean(input.periodTargets) && Object.keys(input.periodTargets!).length > 0;
+
+  // Block erroneous mass updates when the year-end plan already reaches the approved annual target.
+  if (
+    !hasExplicitPeriodTargets &&
+    !input.targetMonthIndices &&
+    currentSummary.annualTarget !== null &&
+    currentSummary.annualTarget === approvedGoalTarget
+  ) {
+    return {
+      ok: false,
+      code: 'already_aligned',
+      error: `KPI-planens årsslutsmål (${currentSummary.annualTarget} ${def?.unit || goal.unit || ''}) når redan det godkända årsmålet. En stegvis månadsplan får inte massuppdateras till ett platt värde.`,
+    };
+  }
+
+  // Validate explicit per-period targets when supplied.
+  if (hasExplicitPeriodTargets) {
+    for (const [key, val] of Object.entries(input.periodTargets!)) {
+      const mIdx = Number(key);
+      if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx > 11 || !isValidMeasurement(val)) {
+        return {
+          ok: false,
+          code: 'invalid_target',
+          error: `Ogiltigt periodmål angavs för månadindex ${key}.`,
+        };
+      }
+    }
+  }
+
+  const allowedMonthSet = input.targetMonthIndices
+    ? new Set(
+        input.targetMonthIndices.filter(
+          (idx) => Number.isInteger(idx) && idx >= 0 && idx < 12
+        )
+      )
+    : hasExplicitPeriodTargets
+      ? new Set(Object.keys(input.periodTargets!).map(Number))
+      : null;
+
+  const editableSelectedIndices: number[] = [];
+  const skippedHistoricalMonthIndices: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    const hasActual = isValidMeasurement(ser.values[i]);
+    const isPassed = i < passedFloor;
+    const isBeforeStart = !allowedMonthSet && i < startIdx;
+    if (isPassed || isBeforeStart || hasActual) {
+      skippedHistoricalMonthIndices.push(i);
+      continue;
+    }
+    if (allowedMonthSet && !allowedMonthSet.has(i)) continue;
+    editableSelectedIndices.push(i);
+  }
+
+  // If caller edits explicit periodTargets that include the final editable month (Dec),
+  // seal the domain rule that the year-end target must match the formally approved annual goal.
+  if (hasExplicitPeriodTargets && editableSelectedIndices.length > 0) {
+    const decIdx = 11;
+    if (editableSelectedIndices.includes(decIdx)) {
+      const proposedDec = Number(input.periodTargets![decIdx]);
+      if (proposedDec !== approvedGoalTarget) {
+        return {
+          ok: false,
+          code: 'target_mismatch',
+          error: `Årsslutsmålet i december (${proposedDec} ${def?.unit || goal.unit || ''}) måste motsvara det formellt godkända årsmålet (${approvedGoalTarget} ${def?.unit || goal.unit || ''}).`,
+        };
+      }
+    }
+  }
+
+  const futureIsStepped = isSteppedTargetPlan(ser.targets || [], startIdx);
+  const preserveProgression =
+    input.mode === 'preserve_progression' ||
+    (input.mode !== 'flat' && !hasExplicitPeriodTargets && futureIsStepped);
+
+  const computedPlan = hasExplicitPeriodTargets
+    ? input.periodTargets!
+    : buildProgressedPeriodTargets({
+        currentTargets: ser.targets || [],
+        anchorMonthIndex: startIdx,
+        endTarget: desiredTarget,
+        selectedMonthIndices: editableSelectedIndices,
+        preserveProgression,
+      });
+
   const nextTargets = [...ser.targets];
   const updatedMonthIndices: number[] = [];
-  const skippedHistoricalMonthIndices: number[] = [];
   const newHistoryEntries: KpiCorrectionEntry[] = [];
   const changedAt = new Date().toISOString();
   const baseNote =
     input.note?.trim() ||
-    `Justerad framtida KPI-plan mot godkänt årsmål "${goal.title}" (rev ${goal.revision || 1}: ${desiredTarget} ${def?.unit || goal.unit || ''})`;
+    `Justerad framtida KPI-plan mot godkänt årsmål "${goal.title}" (rev ${goal.revision || 1}: ${desiredTarget} ${def?.unit || goal.unit || ''}${preserveProgression ? ', progression bevarad' : ''})`;
 
-  for (let i = 0; i < 12; i++) {
-    const hasActual = isValidMeasurement(ser.values[i]);
-    const isPassed = i < passedFloor;
-    if (isPassed || i < startIdx || hasActual) {
-      skippedHistoricalMonthIndices.push(i);
-      continue;
-    }
+  for (const i of editableSelectedIndices) {
+    const nextVal = computedPlan[i];
+    if (!isValidMeasurement(nextVal)) continue;
     const prevTarget = isValidMeasurement(ser.targets[i]) ? Number(ser.targets[i]) : null;
-    if (prevTarget === desiredTarget) continue;
-    nextTargets[i] = desiredTarget;
+    if (prevTarget === Number(nextVal)) continue;
+    nextTargets[i] = Number(nextVal);
     updatedMonthIndices.push(i);
     newHistoryEntries.push({
       id: nextLocalId('KCOR'),
@@ -2231,7 +2352,7 @@ export function applyLocalAlignKpiFutureTargets(
       previousActual: null,
       newActual: null,
       previousTarget: prevTarget,
-      newTarget: desiredTarget,
+      newTarget: Number(nextVal),
       changedByUid: persona.uid,
       changedByName: persona.displayName,
       changedAt,
@@ -2249,8 +2370,8 @@ export function applyLocalAlignKpiFutureTargets(
   }
 
   const revisionSummary =
-    `KPI-plan uppdaterad för ${updatedMonthIndices.length} framtida period(er) till ${desiredTarget} ${def?.unit || goal.unit || ''} ` +
-    `(utfall och ${skippedHistoricalMonthIndices.length} historiska/mätta perioder bevarades oförändrade).` +
+    `KPI-plan uppdaterad för ${updatedMonthIndices.length} framtida period(er) mot årsmål ${desiredTarget} ${def?.unit || goal.unit || ''} ` +
+    `${preserveProgression ? '(progression bevarad; ' : '('}utfall och ${skippedHistoricalMonthIndices.length} historiska/mätta perioder bevarades oförändrade).` +
     (sharingGoals.length > 1 ? ` Delad KPI-serie: ${sharingGoals.length - 1} övriga mål förblev oförändrade.` : '');
 
   return {

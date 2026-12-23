@@ -52,12 +52,12 @@ Revision: 1 · Date: 2026-12-23 · Scope: Existing SafeQMS Goal Management proje
 - [x] **Phase 7**: Role & package simplification (hidden for `Basic user` and when `xMatrix: false`), honest read-only messaging for shared workspaces & Auditor (`0` inputs/buttons), mobile header overflow fix (320–390 px), light/dark + SV/EN accessibility.
 - [x] **Phase 8**: Full regression suites, TypeScript check, production build, and handoff documentation.
 
-## Final Verification Results (2026-12-23 · Phase 8 Final Correction & KPI Plan Domain Seal)
+## Final Verification Results (2026-12-23 · Phase 8 Final Correction, KPI Domain Seal & Hoshin Methodology)
 
-### Passed Tests (53 / 53)
+### Passed Tests (55 / 55)
 - `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
 - `node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (`MA-1` through `MA-13`)
-- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **37/37 passed** (`XM-1` through `XM-37`)
+- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed** (`XM-1` through `XM-39`)
 
 ### Failed Tests
 - **0 failed** across all executed automated suites.
@@ -112,12 +112,16 @@ To run the isolated emulator suites against the offline `demo-safeqms-hierarchy`
     3. Passed months (`i < state.reportingMonth`) are strictly protected even when they have **no recorded actual (`null`)**, both inside `applyLocalAlignKpiFutureTargets` / `analyzeGoalKpiTargetAlignment` and as disabled `passerad · skyddad` options in the Step 4 `fromMonthIndex` selector (`XM-37`).
   - Verified both directions (`lower` and `higher`, relaxing and tightening), approval and rejection (`goal_not_approved` guard), historical/measured period protection, `unit_mismatch` block, explicit confirmation for shared KPI series (other goals stay untouched), permission boundaries (`Basic user`, `Auditor`, cross-unit), append-only `kpiCorrectionHistory`/`goalRevisions`, and intact `default_9` (**9 unique goals**).
 
+- **Hoshin methodology correction — stepped plans & strategic horizons (`XM-38..39`)**:
+  - **Stepped annual plans (`XM-38`)**: An annual goal is now evaluated as the **year-end target**, not a flat requirement for every month. Uppsala's stepped OEE plan (`67..75 %` reaching `75 %` in Dec) displays as **I synk / Aligned** with no mismatch warning and no mass-update button in X-Matrix chain view or Step 4 editor. Direct blind mass updates against an already-aligned stepped plan are blocked with `code: 'already_aligned'`. When an annual goal changes (e.g., `75 → 78 %`), owners can select specific future unmeasured periods and adjust them while preserving progression (`buildProgressedPeriodTargets`) and protecting passed/measured periods; setting December away from the approved annual goal is still rejected (`target_mismatch`).
+  - **Strategic / multi-year horizon separation (`XM-39`)**: Multi-year strategic goals such as `G_SMED_ORG` (`85 %`, `2027–2029`) are excluded from `resolveSeriesAnnualTargetContext` annual targets and never labeled `Godkänt årsmål` / `Årsmål` or compared directly against a single year's (`2027`) KPI plan across `XMatrixPage`, `XMatrixEditorPanel`, `GoalsKpisHubPage`, and `MyFocusPage`. Instead they display their true horizon (`Strategiskt mål (2027–2029): 85 %`) and linked annual goal (`Uppsala · Årsmål OEE 75 %`). Domain updates using strategic/multi-year goals (`horizon_mismatch`) or wrong-year annual goals (`year_mismatch`) are blocked.
+
 ## Remaining Deviations vs Masterplan Phases 0–8
 
 | Phase | Deviation / Remaining Item | Reason & Recommended Next Step |
 | --- | --- | --- |
 | Phases 0–8 (Backend / Rules) | New X-Matrix, Catchball, `horizon`, `alignedStrategyGoalId`, `revision`, `proposedSnapshot`, `approvedSnapshot`, and future KPI target alignment writes are **active only in the local synthetic example workspace**. Shared Firestore workspaces remain read-only for the new hierarchy fields. | Intentional safety boundary (`firestore.rules` and `firebase-blueprint.json` untouched). Review and deploy rules updates separately before enabling shared writes. |
-| Phase 5 (KPI target sync) | **Resolved and domain-sealed locally (`XM-30..37`).** Approved goal targets govern annual targets across views, conflicting shared KPIs render each goal in its own context, and passed unmeasured months + mismatched `newTarget` calls are blocked. | Shared Firestore rules/mutation path remains to be enabled together with Phase 5 backend rollout. |
+| Phase 5 (KPI target sync) | **Resolved, domain-sealed, and Hoshin-corrected locally (`XM-30..39`).** Stepped plans reaching the year-end target show aligned, progression is preserved on selective future adjustments, strategic multi-year goals keep their true horizon, and erroneous mass updates are blocked. | Shared Firestore rules/mutation path remains to be enabled together with Phase 5 backend rollout. |
 | Phase 7 (Visual Browser QA) | Latest `ApprovalSnapshotDiff`, `HistoricalApprovalMeta`, KPI plan review card, and conflicting shared-KPI displays have automated jsdom + SV/EN coverage, but no new real Chromium screenshot pass after Phase 8 / domain-seal edits. | Run a quick visual check on desktop + 320/360/390 px mobile in Preview/Chromium (light/dark, SV/EN). |
 | Phase 8 (Emulator) | `test:emulator`, `test:integration`, and `test:realviews` were not executed here, and `tsc --noEmit` still reports 4 missing `@firebase/rules-unit-testing` imports in those emulator test files. | Run in an environment with Java 11+ and `tests/hierarchy-emulator` dependencies installed (commands above). |
 | Phase 8 (Delivery / Handoff) | No Git repository initialized inside this container; no screenshots exported; no GitHub push, deploy, or publish performed. | Review changed files and commit/test in external repo & CI before any release. |
