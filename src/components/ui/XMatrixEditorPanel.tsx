@@ -744,8 +744,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setFeedback({
         kind: 'err',
         text: t(
-          'Planning edits are enabled only in the local example workspace.',
-          'Planeringsändringar är bara aktiverade i den lokala exempelarbetsytan.'
+          'New X-Matrix planning edits are not yet enabled in shared workspaces.',
+          'Nya planeringsändringar i X-matrisen är ännu inte aktiverade i delade arbetsytor.'
         ),
       });
       return;
@@ -844,7 +844,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                 `Change saved as pending draft (Rev ${res.pendingRevision}). The previously approved goal stays active until formally approved.`,
                 `Ändringen sparades som utkast (rev ${res.pendingRevision}) för godkännande. Tidigare godkänt mål fortsätter gälla tills den nya revisionen godkänns.`
               )
-            : t('Goal saved in local example workspace.', 'Målet har sparats i den lokala exempelarbetsytan.'),
+            : t('Goal saved.', 'Målet har sparats.'),
         });
       } else {
         setFeedback({ kind: 'err', text: res.error || t('Could not save goal.', 'Kunde inte spara målet.') });
@@ -968,8 +968,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setFeedback({
         kind: 'err',
         text: t(
-          'KPI plan alignment is enabled only in the local example workspace.',
-          'Justering av KPI-plan är bara aktiverad i den lokala exempelarbetsytan.'
+          'KPI plan alignment is not yet enabled in shared workspaces.',
+          'Justering av KPI-plan är ännu inte aktiverad i delade arbetsytor.'
         ),
       });
       return;
@@ -1199,8 +1199,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
               {activeRole === 'Auditor' || activeRole === 'Basic user'
                 ? t('Read-only access for your role.', 'Endast läsläge för din roll.')
                 : t(
-                    'New X-Matrix planning edits are currently enabled only in the local example workspace. This shared workspace remains read-only here until database rules are reviewed.',
-                    'Nya planeringsändringar i X-Matrix är för närvarande bara aktiverade i den lokala exempelarbetsytan. Denna delade arbetsyta är skrivskyddad här tills regler är granskade.'
+                    'New X-Matrix planning edits are not yet enabled in shared workspaces. This workspace remains read-only here until database rules are reviewed.',
+                    'Nya planeringsändringar i X-matrisen är ännu inte aktiverade i delade arbetsytor. Arbetsytan är skrivskyddad här tills säkerhetsreglerna är granskade.'
                   )}
             </span>
           </div>

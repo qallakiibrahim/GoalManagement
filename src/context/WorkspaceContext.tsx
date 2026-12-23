@@ -131,6 +131,8 @@ import {
   getLocalPersonaByUid,
   isLocalHierarchyWorkspaceId,
   loadLocalHierarchyBundle,
+  purgeLegacyLocalDemoSession,
+  resolveAuthorizedRealWorkspaceId,
   saveLocalHierarchyBundle,
 } from '../domain/localHierarchyWorkspace';
 import { resolveSharedReportingPeriod } from '../domain/reportingPeriod';
@@ -292,23 +294,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const toastCounter = useRef(1);
   const [modal, setModal] = useState<ModalConfig>({ isOpen: false, type: 'alert', title: '', message: '' });
 
-  // Built-in local synthetic ID-hierarchy example workspace state (isolated from Firestore)
+  // Local example workspace is disabled in the production app; purge any previously saved demo session keys.
   const [localExampleActive, setLocalExampleActive] = useState<boolean>(() => {
-    try {
-      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LOCAL_ACTIVE_SESSION_KEY) === '1';
-    } catch {
-      return false;
-    }
+    purgeLegacyLocalDemoSession();
+    return false;
   });
-  const [localPersonaUid, setLocalPersonaUid] = useState<string>(() => {
-    try {
-      const saved =
-        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(LOCAL_PERSONA_SESSION_KEY) : null;
-      return saved ? getLocalPersonaByUid(saved).uid : DEFAULT_LOCAL_PERSONA_UID;
-    } catch {
-      return DEFAULT_LOCAL_PERSONA_UID;
-    }
-  });
+  const [localPersonaUid, setLocalPersonaUid] = useState<string>(DEFAULT_LOCAL_PERSONA_UID);
   const [localBundle, setLocalBundle] = useState<LocalHierarchyScenarioBundle>(
     loadLocalHierarchyBundle
   );
@@ -334,29 +325,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   useEffect(() => {
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        if (localExampleActive) sessionStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, '1');
-        else sessionStorage.removeItem(LOCAL_ACTIVE_SESSION_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [localExampleActive]);
-
-  useEffect(() => {
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(LOCAL_PERSONA_SESSION_KEY, localPersonaUid);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [localPersonaUid]);
-
-  useEffect(() => {
-    saveLocalHierarchyBundle(localBundle);
-  }, [localBundle]);
+    purgeLegacyLocalDemoSession();
+  }, []);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -600,10 +570,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
-        const preferred =
-          (profile.defaultWorkspaceId && list.find((w) => w.id === profile.defaultWorkspaceId)?.id) ||
-          list[0]?.id ||
-          '';
+        const preferred = resolveAuthorizedRealWorkspaceId(list, profile.defaultWorkspaceId);
 
         // Self-heal owner/bootstrapped admin membership doc if missing
         const preferredWs = list.find((w) => w.id === preferred);
@@ -829,6 +796,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [toast]);
 
   const signOutUser = useCallback(async () => {
+    purgeLegacyLocalDemoSession();
+    setLocalExampleActive(false);
     await signOut(auth);
     setPreviewRoleState(null);
     navigate('myfocus');
@@ -902,14 +871,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const openLocalExampleWorkspace = useCallback(
-    (personaUid?: string) => {
-      const targetPersona = getLocalPersonaByUid(personaUid || localPersonaUid);
-      setLocalPersonaUid(targetPersona.uid);
-      setLocalExampleActive(true);
-      setFirestoreError(null);
-      navigate(targetPersona.defaultRoute);
+    (_personaUid?: string) => {
+      purgeLegacyLocalDemoSession();
+      setLocalExampleActive(false);
+      const fallbackReal = resolveAuthorizedRealWorkspaceId(workspaces, userProfile?.defaultWorkspaceId);
+      if (fallbackReal) {
+        setActiveWorkspaceId(fallbackReal);
+      }
+      navigate('myfocus');
     },
-    [localPersonaUid, navigate]
+    [workspaces, userProfile?.defaultWorkspaceId, navigate]
   );
 
   const exitLocalExampleWorkspace = useCallback(() => {
@@ -984,19 +955,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const switchWorkspace = useCallback(
     async (wsId: string) => {
-      if (isLocalHierarchyWorkspaceId(wsId)) {
-        openLocalExampleWorkspace();
+      purgeLegacyLocalDemoSession();
+      setLocalExampleActive(false);
+      const targetWsId = isLocalHierarchyWorkspaceId(wsId)
+        ? resolveAuthorizedRealWorkspaceId(workspaces, userProfile?.defaultWorkspaceId)
+        : wsId;
+      if (!targetWsId) {
+        navigate('myfocus');
         return;
       }
-      setLocalExampleActive(false);
-      setActiveWorkspaceId(wsId);
+      setActiveWorkspaceId(targetWsId);
       setLocalScope('');
       setLocalYear('');
       setPreviewRoleState(null);
       if (user) {
         try {
           await updateDoc(doc(db, 'users', user.uid), {
-            defaultWorkspaceId: wsId,
+            defaultWorkspaceId: targetWsId,
             updatedAt: serverTimestamp(),
           });
         } catch {
@@ -1005,7 +980,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       navigate('myfocus');
     },
-    [user, navigate, openLocalExampleWorkspace]
+    [user, userProfile?.defaultWorkspaceId, workspaces, navigate]
   );
 
   const updateWorkspaceModules = useCallback(
@@ -3929,10 +3904,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [activeWorkspace, isActualAdmin, propagateMemberUids, toast, failMutation]
   );
 
-  const combinedWorkspaces = useMemo<WorkspaceDoc[]>(() => {
-    const hasLocal = workspaces.some((w) => w.id === LOCAL_HIERARCHY_WORKSPACE_ID);
-    return hasLocal ? workspaces : [...workspaces, LOCAL_HIERARCHY_WORKSPACE_DOC];
-  }, [workspaces]);
+  const combinedWorkspaces = useMemo<WorkspaceDoc[]>(
+    () => workspaces.filter((w) => !isLocalHierarchyWorkspaceId(w.id)),
+    [workspaces]
+  );
 
   const activeLocalPersona = useMemo(
     () => getLocalPersonaByUid(localPersonaUid),
@@ -5070,17 +5045,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     today,
   ]);
 
-  const value: WorkspaceContextValue = localWorkspaceValue || {
+  const value: WorkspaceContextValue = {
     isLocalExampleWorkspace: false,
-    localExampleScenario: localSessionState.scenario,
-    switchLocalExampleScenario,
-    localExampleChangeCount: localSessionState.changeCount,
-    localExamplePersonas: LOCAL_HIERARCHY_PERSONAS,
-    activeLocalPersonaUid: activeLocalPersona.uid,
-    openLocalExampleWorkspace,
-    exitLocalExampleWorkspace,
-    resetLocalExampleWorkspace,
-    selectLocalExamplePersona,
     authReady,
     user,
     userProfile,

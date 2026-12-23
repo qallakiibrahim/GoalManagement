@@ -99,15 +99,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     markActivityRead,
     hierarchyData,
     isLocalExampleWorkspace,
-    localExampleScenario,
-    switchLocalExampleScenario,
-    localExampleChangeCount,
-    localExamplePersonas,
-    activeLocalPersonaUid,
-    openLocalExampleWorkspace,
-    exitLocalExampleWorkspace,
-    resetLocalExampleWorkspace,
-    selectLocalExamplePersona,
   } = useWorkspace();
   const { onboardingBanner, setOnboardingBanner } = useWalkthrough();
 
@@ -133,7 +124,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const [quickSearchIdx, setQuickSearchIdx] = useState(0);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [localResetNotice, setLocalResetNotice] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -565,28 +555,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             >
               <span>{t('Sign in with Google', 'Logga in med Google')}</span>
             </button>
-
-            {openLocalExampleWorkspace && (
-              <div className="pt-1 space-y-1.5">
-                <button
-                  type="button"
-                  data-testid="open-local-hierarchy-btn"
-                  onClick={() => openLocalExampleWorkspace()}
-                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-teal-700/35 bg-teal-600/8 px-4 py-3 text-xs font-semibold text-teal-900 dark:border-teal-400/35 dark:bg-teal-400/10 dark:text-teal-200 hover:bg-teal-600/14 transition-colors cursor-pointer"
-                >
-                  <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                  <span>
-                    {t('Open local example workspace', 'Öppna lokal exempelarbetsyta')}
-                  </span>
-                </button>
-                <p className="text-[11px] text-center text-[var(--muted)]">
-                  {t(
-                    'Try all roles directly with sample data — no sign-in needed and no changes to real workspaces.',
-                    'Prova alla roller direkt med exempeldata — ingen inloggning krävs och inga riktiga arbetsytor ändras.'
-                  )}
-                </p>
-              </div>
-            )}
           </div>
 
           <p className="text-[11px] text-center text-[var(--muted)]">
@@ -1159,29 +1127,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   </div>
                 )}
 
-                {!isLocalExampleWorkspace && openLocalExampleWorkspace && (
-                  <div className="py-1.5 border-b border-[var(--border)]">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="usermenu-open-local-example-btn"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        openLocalExampleWorkspace();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                    >
-                      <GitBranch className="w-4 h-4 shrink-0" />
-                      <div className="min-w-0">
-                        <div>{t('Open local example workspace', 'Öppna lokal exempelarbetsyta')}</div>
-                        <div className="text-[10px] font-normal text-[var(--muted)]">
-                          {t('Try roles with sample data', 'Prova alla roller med exempeldata')}
-                        </div>
-                      </div>
-                    </button>
-                  </div>
-                )}
-
                 <div className="sm:hidden py-1.5 border-b border-[var(--border)]">
                   <button
                     type="button"
@@ -1226,24 +1171,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         >
           {renderNavList(sidebarCollapsed)}
           {renderModeSwitcher(sidebarCollapsed)}
-          {!isLocalExampleWorkspace && openLocalExampleWorkspace && !sidebarCollapsed && (
-            <div className="border-t border-[var(--border)] p-3">
-              <button
-                type="button"
-                data-testid="sidebar-open-local-example-btn"
-                onClick={() => openLocalExampleWorkspace()}
-                className="w-full flex items-center gap-2 rounded-lg border border-teal-700/25 bg-teal-600/8 px-2.5 py-2 text-left text-xs font-semibold text-teal-900 dark:border-teal-400/25 dark:bg-teal-400/10 dark:text-teal-200 hover:bg-teal-600/14 transition-colors cursor-pointer"
-              >
-                <GitBranch className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
-                <div className="min-w-0 leading-tight">
-                  <div className="truncate">{t('Local example workspace', 'Öppna exempelarbetsyta')}</div>
-                  <div className="text-[10px] font-normal text-[var(--muted)] truncate">
-                    {t('Try roles with sample data', 'Prova alla roller lokalt')}
-                  </div>
-                </div>
-              </button>
-            </div>
-          )}
           {isActualAdmin && !sidebarCollapsed && (
             <div className="border-t border-[var(--border)] p-3.5 space-y-1.5">
               <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
@@ -1304,154 +1231,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Main Workspace Canvas */}
         <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 max-w-full overflow-x-clip flex flex-col focus:outline-none">
           <FirestoreErrorBanner />
-
-          {/* Built-in Local ID-Hierarchy Example Workspace Bar (visible for all roles so Basic/Auditor never get trapped) */}
-          {isLocalExampleWorkspace && (
-            <div
-              data-testid="local-example-bar"
-              className="mx-3 sm:mx-6 mt-3 sm:mt-4 max-w-full overflow-hidden rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-3 sm:px-4 py-3 text-xs space-y-2.5 no-print"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
-                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {t(
-                        'Local example workspace · sample data only',
-                        'Lokal exempelarbetsyta · endast testdata'
-                      )}
-                    </span>
-                  </span>
-                  <span className="text-[11px] text-[var(--muted)]">
-                    {t(
-                      '(does not affect real workspaces)',
-                      '(ändrar inte riktiga arbetsytor)'
-                    )}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
-                  {switchLocalExampleScenario && (
-                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto min-w-0 max-w-full">
-                      <span className="text-[var(--muted)] shrink-0">{t('Scenario', 'Scenario')}:</span>
-                      <select
-                        id="local-scenario-select"
-                        data-testid="local-scenario-select"
-                        aria-label={t('Example scenario', 'Exempelscenario')}
-                        value={localExampleScenario || 'default_9'}
-                        onChange={(e) => {
-                          setLocalResetNotice(false);
-                          switchLocalExampleScenario(e.target.value as 'default_9' | 'oee_smed');
-                        }}
-                        className="flex-1 sm:flex-initial min-w-0 w-full sm:w-auto max-w-full truncate min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                      >
-                        <option value="default_9">{t('9-goal example', '9-målsexempel')}</option>
-                        <option value="oee_smed">{t('OEE & SMED (85% → 30 min)', 'OEE & SMED (85% → 30 min)')}</option>
-                      </select>
-                    </label>
-                  )}
-
-                  {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
-                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto min-w-0 max-w-full">
-                      <span className="text-[var(--muted)] shrink-0">{t('View as', 'Visa som')}:</span>
-                      <select
-                        id="local-persona-select"
-                        data-testid="local-persona-select"
-                        aria-label={t('View as', 'Visa som')}
-                        value={activeLocalPersonaUid || localExamplePersonas[0].uid}
-                        onChange={(e) => {
-                          setLocalResetNotice(false);
-                          selectLocalExamplePersona(e.target.value);
-                        }}
-                        className="flex-1 sm:flex-initial min-w-0 w-full sm:w-auto max-w-full truncate min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                      >
-                        {localExamplePersonas.map((p) => (
-                          <option key={p.uid} value={p.uid}>
-                            {lang === 'en' && p.labelEn ? p.labelEn : p.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
-                  {resetLocalExampleWorkspace && (
-                    <button
-                      type="button"
-                      data-testid="local-reset-btn"
-                      onClick={() => {
-                        resetLocalExampleWorkspace();
-                        setLocalResetNotice(true);
-                      }}
-                      className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3 shrink-0" />
-                      <span className="tabular-nums">
-                        {t('Reset example data', 'Återställ exempeldata')}
-                        {localExampleChangeCount && localExampleChangeCount > 0
-                          ? ` (${localExampleChangeCount})`
-                          : ''}
-                      </span>
-                    </button>
-                  )}
-
-                  {(() => {
-                    const realWorkspaces = workspaces.filter((w) => w.id !== activeWorkspace?.id);
-                    if (realWorkspaces.length > 0) {
-                      return (
-                        <button
-                          type="button"
-                          data-testid="local-exit-btn"
-                          onClick={() => switchWorkspace(realWorkspaces[0].id)}
-                          className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
-                        >
-                          {t('Switch to', 'Byt till')} {realWorkspaces[0].name}
-                        </button>
-                      );
-                    }
-                    if (exitLocalExampleWorkspace) {
-                      return (
-                        <button
-                          type="button"
-                          data-testid="local-exit-btn"
-                          onClick={exitLocalExampleWorkspace}
-                          className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
-                        >
-                          {t('Back to sign-in', 'Till inloggning')}
-                        </button>
-                      );
-                    }
-                    return null;
-                  })()}
-                </div>
-              </div>
-
-              {localResetNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="local-reset-confirmation"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-600/30 bg-emerald-600/10 px-3 py-2 text-[11px] font-medium text-emerald-950 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span>
-                      {t(
-                        'Example data has been restored to its starting state.',
-                        'Exempeldata har återställts till utgångsläget.'
-                      )}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setLocalResetNotice(false)}
-                    className="min-h-[32px] px-2 rounded-md font-semibold text-emerald-900/80 hover:text-emerald-950 dark:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
-                  >
-                    {t('Dismiss', 'Stäng')}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
 
           {/* Cross-Module Onboarding Follow-Along Banner */}
           {onboardingBanner && route !== 'onboarding' && (

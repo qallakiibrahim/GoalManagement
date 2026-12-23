@@ -425,8 +425,8 @@ export const XMatrixPage: React.FC = () => {
             {isAuditor
               ? t('Auditor read-only mode. No edits can be made here.', 'Revisor · strikt läsläge. Inga ändringar kan göras.')
               : t(
-                  'Viewing shared workspace in read-only mode for new X-Matrix planning writes. Open the local example workspace to test full planning, linking, and Catchball.',
-                  'Delad arbetsyta är skrivskyddad för nya planeringsändringar i X-matrisen. Öppna den lokala exempelarbetsytan för att testa full planering, koppling och Catchball.'
+                  'Viewing shared workspace in read-only mode for new X-Matrix planning writes.',
+                  'Delad arbetsyta är skrivskyddad för nya planeringsändringar i X-matrisen.'
                 )}
           </span>
         </div>

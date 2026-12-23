@@ -1388,6 +1388,70 @@ export function clearLocalHierarchySessionState(): void {
   }
 }
 
+const LEGACY_LOCAL_DEMO_KEYS = [
+  LOCAL_HIERARCHY_BUNDLE_KEY,
+  LOCAL_HIERARCHY_SESSION_KEY,
+  'safeqms_local_hierarchy_active_v1',
+  'safeqms_local_hierarchy_persona_v1',
+];
+
+function purgeStorageKeys(store: Storage | undefined): void {
+  if (!store) return;
+  for (const key of LEGACY_LOCAL_DEMO_KEYS) {
+    store.removeItem(key);
+  }
+  const prefixedToRemove: string[] = [];
+  for (let i = 0; i < store.length; i++) {
+    const k = store.key(i);
+    if (
+      k &&
+      (k.startsWith(`safeqms_xmatrix_ui_${LOCAL_HIERARCHY_WORKSPACE_ID}`) ||
+        k.startsWith(`safeqms_kpi_draft_${LOCAL_HIERARCHY_WORKSPACE_ID}`))
+    ) {
+      prefixedToRemove.push(k);
+    }
+  }
+  for (const k of prefixedToRemove) {
+    store.removeItem(k);
+  }
+}
+
+/**
+ * Purges any previously saved local example/demo session keys from sessionStorage and localStorage
+ * so returning users cleanly land on sign-in or their authorized real workspace.
+ */
+export function purgeLegacyLocalDemoSession(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      purgeStorageKeys(sessionStorage);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      purgeStorageKeys(localStorage);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+/**
+ * Resolves a safe authorized real workspace ID, strictly excluding the removed local example workspace ID.
+ */
+export function resolveAuthorizedRealWorkspaceId(
+  workspaces: Array<{ id: string }>,
+  preferredId?: string | null
+): string {
+  const realWorkspaces = workspaces.filter((w) => !isLocalHierarchyWorkspaceId(w.id));
+  if (preferredId && !isLocalHierarchyWorkspaceId(preferredId)) {
+    const match = realWorkspaces.find((w) => w.id === preferredId);
+    if (match) return match.id;
+  }
+  return realWorkspaces[0]?.id || '';
+}
+
 /**
  * Safely loads persisted session state, migrating older sessions that lack newer fields
  * without throwing or losing user progress.
