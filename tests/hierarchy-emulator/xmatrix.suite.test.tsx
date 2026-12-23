@@ -25,17 +25,23 @@ import {
   LOCAL_ORG_UNITS,
   LocalHierarchySessionState,
   applyLocalCatchballUpdate,
+  applyLocalConvertToPdcaDecision,
+  applyLocalCreateReview,
   applyLocalCreateUnitKpi,
   applyLocalDecideApproval,
+  applyLocalPrepareManagementReview,
   applyLocalSaveGoal,
   applyLocalSaveInitiative,
   applyLocalSubmitApproval,
   applyLocalUpdateKpiMonth,
   buildScopedLocalWorkspaceProjection,
   clearLocalHierarchySessionState,
+  createInitialLocalHierarchyBundle,
   createInitialLocalHierarchyState,
   getLocalPersonaByUid,
+  loadLocalHierarchyBundle,
   loadLocalHierarchySessionState,
+  saveLocalHierarchyBundle,
   saveLocalHierarchySessionState,
 } from '../../src/domain/localHierarchyWorkspace';
 import {
@@ -489,7 +495,12 @@ const XMatrixHarness: React.FC<{
       const res = applyLocalSaveGoal(state, persona, input);
       if (res.ok) {
         setState(res.next);
-        return { ok: true, id: res.id };
+        return {
+          ok: true,
+          id: res.id,
+          pendingApproval: res.pendingApproval,
+          pendingRevision: res.pendingRevision,
+        };
       }
       return { ok: false, error: res.error };
     },
@@ -723,7 +734,8 @@ test('XM-10: XMatrixEditorPanel opens, guards unsaved changes on Escape, and sav
   const saveBtn = await waitForSelector('[data-testid="editor-save-goal-btn"]');
   await act(async () => saveBtn.click());
   const feedback = await waitForSelector('[data-testid="xmatrix-editor-feedback"]');
-  assert.match(feedback.textContent || '', /G_LOC_/);
+  assert.match(feedback.textContent || '', /sparats|saved/i);
+  assert.ok(!(feedback.textContent || '').includes('G_LOC_'), 'Raw technical ID should stay hidden from end users');
 
   await act(async () => root.unmount());
 });
@@ -740,4 +752,307 @@ test('XM-11: shared workspace read-only notice displays when matrixPlanningWrite
   assert.equal(audView.querySelectorAll('input').length, 0);
   assert.equal(audView.querySelectorAll('button').length, 0);
   await act(async () => r2.unmount());
+});
+
+test('XM-12: editing an approved goal preserves active target (Rev 1) and creates a pending draft (Rev 2) until approved or rejected', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const original = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(original.approval, 'Approved');
+  assert.equal(original.target, 30);
+  assert.equal(original.revision, 1);
+
+  // CEO edits approved target 30 -> 44
+  const edited = applyLocalSaveGoal(initial, ceo, {
+    id: original.id,
+    unitId: original.unitId,
+    title: original.title,
+    horizon: 'annual',
+    year: original.year,
+    parentGoalId: original.parentGoalId,
+    alignedStrategyGoalId: original.alignedStrategyGoalId,
+    baseline: original.baseline,
+    target: 44,
+    unit: 'min',
+    ownerName: original.ownerName,
+    kpiSeriesId: original.kpiSeriesId,
+  });
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.pendingApproval, true);
+  assert.equal(edited.pendingRevision, 2);
+
+  // Active approved target MUST stay 30 min · Rev 1!
+  const afterEdit = edited.next.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(afterEdit.approval, 'Approved');
+  assert.equal(afterEdit.target, 30);
+  assert.equal(afterEdit.revision, 1);
+  assert.equal(afterEdit.pendingRevision?.status, 'Pending');
+  assert.equal(afterEdit.pendingRevision?.revision, 2);
+  assert.equal(afterEdit.pendingRevision?.changes.target, 44);
+
+  const pendingApr = edited.next.approvals.find((a) => a.approval.goal === 'G_SMED_PROD' && a.approval.status === 'Pending')!;
+  assert.ok(pendingApr);
+  assert.equal(pendingApr.approval.revision, 2);
+
+  // Rejecting Rev 2 leaves 30 min · Rev 1 completely untouched
+  const rejected = applyLocalDecideApproval(edited.next, ceo, pendingApr.approval.id, 'Changes requested', 2, 'Håll kvar 30 min');
+  assert.equal(rejected.ok, true);
+  if (!rejected.ok) return;
+  const afterReject = rejected.next.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(afterReject.target, 30);
+  assert.equal(afterReject.revision, 1);
+  assert.equal(afterReject.pendingRevision, undefined);
+
+  // Re-propose 44 min and formally approve Rev 2 -> active becomes 44 min · Rev 2
+  const edited2 = applyLocalSaveGoal(rejected.next, ceo, {
+    id: original.id,
+    unitId: original.unitId,
+    title: original.title,
+    horizon: 'annual',
+    year: original.year,
+    parentGoalId: original.parentGoalId,
+    alignedStrategyGoalId: original.alignedStrategyGoalId,
+    baseline: original.baseline,
+    target: 44,
+    unit: 'min',
+    ownerName: original.ownerName,
+    kpiSeriesId: original.kpiSeriesId,
+  });
+  assert.equal(edited2.ok, true);
+  if (!edited2.ok) return;
+  const pendingApr2 = edited2.next.approvals.find((a) => a.approval.goal === 'G_SMED_PROD' && a.approval.status === 'Pending')!;
+  const approved = applyLocalDecideApproval(edited2.next, ceo, pendingApr2.approval.id, 'Approved', pendingApr2.approval.revision);
+  assert.equal(approved.ok, true);
+  if (!approved.ok) return;
+  const afterApprove = approved.next.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(afterApprove.approval, 'Approved');
+  assert.equal(afterApprove.target, 44);
+  assert.equal(afterApprove.revision, 2);
+  assert.equal(afterApprove.pendingRevision, undefined);
+});
+
+test('XM-13: stale or superseded approval can never overwrite a newer goal revision', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+
+  // First edit creates Rev 2 approval
+  const e1 = applyLocalSaveGoal(initial, ceo, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 40,
+    unit: 'min',
+    kpiSeriesId: goal.kpiSeriesId,
+  });
+  assert.equal(e1.ok, true);
+  if (!e1.ok) return;
+  const rev2Apr = e1.next.approvals.find((a) => a.approval.goal === goal.id && a.approval.status === 'Pending')!;
+
+  // Second edit supersedes Rev 2 approval and creates Rev 3
+  const e2 = applyLocalSaveGoal(e1.next, ceo, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 36,
+    unit: 'min',
+    kpiSeriesId: goal.kpiSeriesId,
+  });
+  assert.equal(e2.ok, true);
+  if (!e2.ok) return;
+
+  const staleAttempt = applyLocalDecideApproval(e2.next, ceo, rev2Apr.approval.id, 'Approved', 2);
+  assert.equal(staleAttempt.ok, false);
+  const afterStale = e2.next.goals.find((g) => g.id === goal.id)!;
+  assert.equal(afterStale.target, 30);
+  assert.equal(afterStale.pendingRevision?.changes.target, 36);
+});
+
+test('XM-14: department director can edit own SMED goal keeping ancestor parent link, cannot edit parent or self-approve', async () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const ownGoal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  const parentGoal = initial.goals.find((g) => g.id === 'G_SMED_UPP')!;
+
+  // Saving own department goal with ancestor parent link succeeds as pending revision draft
+  const resOwn = applyLocalSaveGoal(initial, dir, {
+    id: ownGoal.id,
+    unitId: ownGoal.unitId,
+    title: ownGoal.title,
+    horizon: 'annual',
+    year: ownGoal.year,
+    parentGoalId: ownGoal.parentGoalId,
+    alignedStrategyGoalId: ownGoal.alignedStrategyGoalId,
+    baseline: ownGoal.baseline,
+    target: 32,
+    unit: 'min',
+    kpiSeriesId: ownGoal.kpiSeriesId,
+  });
+  assert.equal(resOwn.ok, true);
+  if (!resOwn.ok) return;
+  assert.equal(resOwn.pendingApproval, true);
+
+  // Director CANNOT edit upstream plant goal
+  const resParent = applyLocalSaveGoal(resOwn.next, dir, {
+    id: parentGoal.id,
+    unitId: parentGoal.unitId,
+    title: 'Försök ändra anläggningsmål',
+    horizon: 'annual',
+    target: 60,
+  });
+  assert.equal(resParent.ok, false);
+
+  // Director CANNOT self-approve their own revision
+  const apr = resOwn.next.approvals.find((a) => a.approval.goal === ownGoal.id && a.approval.status === 'Pending')!;
+  const selfApprove = applyLocalDecideApproval(resOwn.next, dir, apr.approval.id, 'Approved', apr.approval.revision);
+  assert.equal(selfApprove.ok, false);
+
+  // UI check: XMatrixEditorPanel lets Department director save their own SMED goal with parent G_SMED_UPP intact
+  const root = await mount(<XMatrixHarness initialPersonaUid="uid_upp_dir" initialScenario="oee_smed" />);
+  const chainRows = Array.from(document.querySelectorAll('[data-testid="xmatrix-chain-view"] .divide-y > div'));
+  const parentRow = chainRows.find((d) => d.textContent?.includes('Årsmål OEE 75 %'));
+  assert.ok(parentRow, 'Expected upstream parent goal row');
+  assert.equal(
+    Array.from(parentRow.querySelectorAll('button')).some((b) => /^(Redigera|Edit)$/.test(b.textContent?.trim() || '')),
+    false,
+    'Upstream parent goal must not expose an Edit button for department director'
+  );
+  const prodRow = chainRows.find((d) => d.textContent?.includes('Ställtid 45 → 30 min med SMED'));
+  const prodEditBtn = prodRow
+    ? Array.from(prodRow.querySelectorAll('button')).find((b) => /^(Redigera|Edit)$/.test(b.textContent?.trim() || ''))
+    : undefined;
+  assert.ok(prodEditBtn, 'Expected Edit button for SMED Production goal');
+  await act(async () => prodEditBtn.click());
+  const targetInput = (await waitForSelector('[data-testid="editor-goal-target"]')) as HTMLInputElement;
+  await act(async () => setReactInputValue(targetInput, '33'));
+  const saveBtn = await waitForSelector('[data-testid="editor-save-goal-btn"]');
+  await act(async () => saveBtn.click());
+  const fb = await waitForSelector('[data-testid="xmatrix-editor-feedback"]');
+  assert.ok(!(fb.textContent || '').includes('utanför din behöriga struktur'), `Unexpected hierarchy error: ${fb.textContent}`);
+  assert.match(fb.textContent || '', /utkast|draft/i);
+  await act(async () => root.unmount());
+});
+
+test('XM-15: independent scenario storage preserves saved changes across default_9 <-> oee_smed switches', () => {
+  clearLocalHierarchySessionState();
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const bundle = createInitialLocalHierarchyBundle('default_9');
+
+  // Record 74% OEE for Uppsala in default_9
+  const updatedDefault = applyLocalUpdateKpiMonth(
+    bundle.scenarios.default_9,
+    ceo,
+    'kser_oee_uppsala_prod_2027',
+    1,
+    74,
+    71
+  );
+  assert.equal(updatedDefault.ok, true);
+  if (!updatedDefault.ok) return;
+
+  saveLocalHierarchyBundle({
+    activeScenario: 'default_9',
+    scenarios: {
+      default_9: updatedDefault.next,
+      oee_smed: bundle.scenarios.oee_smed,
+    },
+  });
+
+  // Switch to oee_smed and save
+  const loaded1 = loadLocalHierarchyBundle();
+  saveLocalHierarchyBundle({ ...loaded1, activeScenario: 'oee_smed' });
+
+  // Switch back to default_9 — 74% MUST still be there!
+  const loaded2 = loadLocalHierarchyBundle();
+  saveLocalHierarchyBundle({ ...loaded2, activeScenario: 'default_9' });
+  const final = loadLocalHierarchyBundle();
+  const ser = final.scenarios.default_9.kpiSeries.find((s) => s.id === 'kser_oee_uppsala_prod_2027')!;
+  assert.equal(ser.values[1], 74);
+});
+
+test('XM-16: local PDCA review, blocker decision conversion, and management review draft work with role guards', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const basic = getLocalPersonaByUid('uid_upp_basic');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+
+  // Create review
+  const rev = applyLocalCreateReview(initial, dir, {
+    title: 'Veckogenomgång SMED',
+    date: '2027-02-22',
+    scope: 'Department: Production',
+    notes: 'Följer upp ställtid.',
+  });
+  assert.equal(rev.ok, true);
+  if (!rev.ok) return;
+
+  // Convert blocker to PDCA decision
+  const conv = applyLocalConvertToPdcaDecision(rev.next, dir, {
+    blockerId: 'BLK_SMED_01',
+    targetType: 'kpi',
+    targetId: 'kser_smed_changeover_upp_prod_2027',
+    reviewId: rev.id,
+    text: 'Montera snabbfästen vecka 9',
+    owner: dir.displayName,
+    due: '2027-03-05',
+  });
+  assert.equal(conv.ok, true);
+  if (!conv.ok) return;
+  assert.equal(conv.next.blockers.find((b) => b.blocker.id === 'BLK_SMED_01')?.blocker.status, 'In review');
+
+  // Basic user cannot create review
+  assert.equal(applyLocalCreateReview(conv.next, basic, { title: 'Test', date: '2027-02-22', scope: 'Organization', notes: '' }).ok, false);
+  // Department director cannot prepare management review draft
+  assert.equal(
+    applyLocalPrepareManagementReview(conv.next, dir, {
+      scope: 'Organization',
+      onTrackCount: 1,
+      atRiskCount: 1,
+      offTrackCount: 1,
+      notMeasuredCount: 0,
+      openBlockers: [],
+      incompleteGoalTitles: [],
+      openDecisionCount: 1,
+    }).ok,
+    false
+  );
+  // CEO can prepare management review draft
+  const mgmt = applyLocalPrepareManagementReview(conv.next, ceo, {
+    scope: 'Organization',
+    onTrackCount: 1,
+    atRiskCount: 1,
+    offTrackCount: 1,
+    notMeasuredCount: 0,
+    openBlockers: conv.next.blockers.map((b) => b.blocker),
+    incompleteGoalTitles: [],
+    openDecisionCount: 1,
+  });
+  assert.equal(mgmt.ok, true);
+});
+
+test('XM-17: readable chain view shows child initiatives on upstream plant goal and hides raw technical IDs', async () => {
+  const root = await mount(<XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" />);
+  const chainView = await waitForSelector('[data-testid="xmatrix-chain-view"]');
+  const text = chainView.textContent || '';
+
+  // Raw technical IDs must NOT appear in readable chain cards
+  assert.ok(!text.includes('G_SMED_UPP'), 'Expected G_SMED_UPP to be hidden');
+  assert.ok(!text.includes('G_SMED_PROD'), 'Expected G_SMED_PROD to be hidden');
+  assert.ok(!text.includes('kser_smed_oee_upp_prod_2027'), 'Expected raw KPI series ID to be hidden');
+
+  // Contributing child initiative & next action must be visible
+  assert.match(text, /Bidrag från underordnade mål|Contributing via child goals/);
+  assert.match(text, /Nästa steg|Next action/);
+  await act(async () => root.unmount());
 });

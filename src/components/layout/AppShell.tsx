@@ -929,7 +929,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[var(--bg)] text-[var(--ink)] flex flex-col">
       <a
         href="#main-content"
         data-testid="skip-to-content"
@@ -1302,16 +1302,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         )}
 
         {/* Main Workspace Canvas */}
-        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 flex flex-col focus:outline-none">
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 max-w-full overflow-x-clip flex flex-col focus:outline-none">
           <FirestoreErrorBanner />
 
           {/* Built-in Local ID-Hierarchy Example Workspace Bar (visible for all roles so Basic/Auditor never get trapped) */}
           {isLocalExampleWorkspace && (
             <div
               data-testid="local-example-bar"
-              className="mx-4 sm:mx-6 mt-4 rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-4 py-3 text-xs space-y-2.5 no-print"
+              className="mx-3 sm:mx-6 mt-3 sm:mt-4 max-w-full overflow-hidden rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-3 sm:px-4 py-3 text-xs space-y-2.5 no-print"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="inline-flex items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
                     <GitBranch className="w-3.5 h-3.5 shrink-0" />
@@ -1330,9 +1330,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
                   {switchLocalExampleScenario && (
-                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto">
+                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto min-w-0 max-w-full">
                       <span className="text-[var(--muted)] shrink-0">{t('Scenario', 'Scenario')}:</span>
                       <select
                         id="local-scenario-select"
@@ -1343,16 +1343,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           setLocalResetNotice(false);
                           switchLocalExampleScenario(e.target.value as 'default_9' | 'oee_smed');
                         }}
-                        className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                        className="flex-1 sm:flex-initial min-w-0 w-full sm:w-auto max-w-full truncate min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                       >
                         <option value="default_9">{t('9-goal example', '9-målsexempel')}</option>
-                        <option value="oee_smed">{t('OEE & SMED (85% → 75% → 30 min)', 'OEE & SMED (85% → 75% → 30 min)')}</option>
+                        <option value="oee_smed">{t('OEE & SMED (85% → 30 min)', 'OEE & SMED (85% → 30 min)')}</option>
                       </select>
                     </label>
                   )}
 
                   {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
-                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto">
+                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto min-w-0 max-w-full">
                       <span className="text-[var(--muted)] shrink-0">{t('View as', 'Visa som')}:</span>
                       <select
                         id="local-persona-select"
@@ -1363,7 +1363,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           setLocalResetNotice(false);
                           selectLocalExamplePersona(e.target.value);
                         }}
-                        className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                        className="flex-1 sm:flex-initial min-w-0 w-full sm:w-auto max-w-full truncate min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                       >
                         {localExamplePersonas.map((p) => (
                           <option key={p.uid} value={p.uid}>

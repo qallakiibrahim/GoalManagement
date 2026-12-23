@@ -66,6 +66,7 @@ import { ISO_EXAMPLE_CATALOG } from './seedData';
 
 export const LOCAL_HIERARCHY_WORKSPACE_ID = 'ws_local_id_hierarchy';
 export const LOCAL_HIERARCHY_SESSION_KEY = 'safeqms_local_hierarchy_ws_v1';
+export const LOCAL_HIERARCHY_BUNDLE_KEY = 'safeqms_local_hierarchy_ws_v2';
 
 export function isLocalHierarchyWorkspaceId(workspaceId?: string | null): boolean {
   return workspaceId === LOCAL_HIERARCHY_WORKSPACE_ID;
@@ -1238,74 +1239,131 @@ export function createInitialLocalHierarchyState(
   };
 }
 
+function normalizeLoadedSessionState(
+  parsed: Partial<LocalHierarchySessionState>,
+  scenarioOverride?: LocalExampleScenario
+): LocalHierarchySessionState {
+  const scenario: LocalExampleScenario =
+    scenarioOverride ?? (parsed?.scenario === 'oee_smed' ? 'oee_smed' : 'default_9');
+  const fallback = createInitialLocalHierarchyState(scenario);
+  if (
+    Array.isArray(parsed?.tasks) &&
+    Array.isArray(parsed?.kpiSeries) &&
+    Array.isArray(parsed?.catchballs) &&
+    Array.isArray(parsed?.blockers)
+  ) {
+    return {
+      scenario,
+      goals: Array.isArray(parsed.goals) && parsed.goals.length > 0 ? parsed.goals : fallback.goals,
+      kpiDefinitions:
+        Array.isArray(parsed.kpiDefinitions) && parsed.kpiDefinitions.length > 0
+          ? parsed.kpiDefinitions
+          : fallback.kpiDefinitions,
+      tasks: parsed.tasks,
+      kpiSeries: parsed.kpiSeries,
+      initiatives: Array.isArray(parsed.initiatives) ? parsed.initiatives : fallback.initiatives,
+      projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
+      relations: Array.isArray(parsed.relations) ? parsed.relations : fallback.relations,
+      kpiOwners: Array.isArray(parsed.kpiOwners) ? parsed.kpiOwners : fallback.kpiOwners,
+      catchballs: parsed.catchballs,
+      approvals: Array.isArray(parsed.approvals) ? parsed.approvals : fallback.approvals,
+      blockers: parsed.blockers,
+      reviews: Array.isArray(parsed.reviews) ? parsed.reviews : fallback.reviews,
+      kpiCorrectionHistory: Array.isArray(parsed.kpiCorrectionHistory)
+        ? parsed.kpiCorrectionHistory
+        : [],
+      notificationIntents: Array.isArray(parsed.notificationIntents)
+        ? parsed.notificationIntents
+        : [],
+      goalRevisions: Array.isArray(parsed.goalRevisions) ? parsed.goalRevisions : [],
+      reportingYear:
+        typeof parsed.reportingYear === 'string' && /^\d{4}$/.test(parsed.reportingYear)
+          ? parsed.reportingYear
+          : fallback.reportingYear,
+      reportingMonth:
+        typeof parsed.reportingMonth === 'number' &&
+        parsed.reportingMonth >= 0 &&
+        parsed.reportingMonth <= 11
+          ? parsed.reportingMonth
+          : fallback.reportingMonth,
+      changeCount: Number(parsed.changeCount || 0),
+    };
+  }
+  return fallback;
+}
+
+export interface LocalHierarchyScenarioBundle {
+  activeScenario: LocalExampleScenario;
+  scenarios: Record<LocalExampleScenario, LocalHierarchySessionState>;
+}
+
+export function createInitialLocalHierarchyBundle(
+  activeScenario: LocalExampleScenario = 'default_9'
+): LocalHierarchyScenarioBundle {
+  return {
+    activeScenario,
+    scenarios: {
+      default_9: createInitialLocalHierarchyState('default_9'),
+      oee_smed: createInitialLocalHierarchyState('oee_smed'),
+    },
+  };
+}
+
 /**
- * Safely loads persisted session state, migrating older sessions that lack newer fields
- * without throwing or losing user progress.
+ * Loads independent persisted state for BOTH local scenarios ('default_9' and 'oee_smed')
+ * so switching between scenarios never overwrites saved edits.
+ * Migrates gracefully from legacy v1 single-scenario storage.
  */
-export function loadLocalHierarchySessionState(): LocalHierarchySessionState {
+export function loadLocalHierarchyBundle(): LocalHierarchyScenarioBundle {
+  const defaults = createInitialLocalHierarchyBundle('default_9');
   try {
     if (typeof sessionStorage !== 'undefined') {
-      const raw = sessionStorage.getItem(LOCAL_HIERARCHY_SESSION_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<LocalHierarchySessionState>;
-        const scenario: LocalExampleScenario =
-          parsed?.scenario === 'oee_smed' ? 'oee_smed' : 'default_9';
-        const fallback = createInitialLocalHierarchyState(scenario);
-        if (
-          Array.isArray(parsed?.tasks) &&
-          Array.isArray(parsed?.kpiSeries) &&
-          Array.isArray(parsed?.catchballs) &&
-          Array.isArray(parsed?.blockers)
-        ) {
-          return {
-            scenario,
-            goals: Array.isArray(parsed.goals) && parsed.goals.length > 0 ? parsed.goals : fallback.goals,
-            kpiDefinitions:
-              Array.isArray(parsed.kpiDefinitions) && parsed.kpiDefinitions.length > 0
-                ? parsed.kpiDefinitions
-                : fallback.kpiDefinitions,
-            tasks: parsed.tasks,
-            kpiSeries: parsed.kpiSeries,
-            initiatives: Array.isArray(parsed.initiatives) ? parsed.initiatives : fallback.initiatives,
-            projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
-            relations: Array.isArray(parsed.relations) ? parsed.relations : fallback.relations,
-            kpiOwners: Array.isArray(parsed.kpiOwners) ? parsed.kpiOwners : fallback.kpiOwners,
-            catchballs: parsed.catchballs,
-            approvals: Array.isArray(parsed.approvals) ? parsed.approvals : fallback.approvals,
-            blockers: parsed.blockers,
-            reviews: Array.isArray(parsed.reviews) ? parsed.reviews : fallback.reviews,
-            kpiCorrectionHistory: Array.isArray(parsed.kpiCorrectionHistory)
-              ? parsed.kpiCorrectionHistory
-              : [],
-            notificationIntents: Array.isArray(parsed.notificationIntents)
-              ? parsed.notificationIntents
-              : [],
-            goalRevisions: Array.isArray(parsed.goalRevisions) ? parsed.goalRevisions : [],
-            reportingYear:
-              typeof parsed.reportingYear === 'string' && /^\d{4}$/.test(parsed.reportingYear)
-                ? parsed.reportingYear
-                : fallback.reportingYear,
-            reportingMonth:
-              typeof parsed.reportingMonth === 'number' &&
-              parsed.reportingMonth >= 0 &&
-              parsed.reportingMonth <= 11
-                ? parsed.reportingMonth
-                : fallback.reportingMonth,
-            changeCount: Number(parsed.changeCount || 0),
-          };
-        }
+      const rawV2 = sessionStorage.getItem(LOCAL_HIERARCHY_BUNDLE_KEY);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2) as Partial<LocalHierarchyScenarioBundle>;
+        const activeScenario: LocalExampleScenario =
+          parsed?.activeScenario === 'oee_smed' ? 'oee_smed' : 'default_9';
+        return {
+          activeScenario,
+          scenarios: {
+            default_9: parsed?.scenarios?.default_9
+              ? normalizeLoadedSessionState(parsed.scenarios.default_9, 'default_9')
+              : defaults.scenarios.default_9,
+            oee_smed: parsed?.scenarios?.oee_smed
+              ? normalizeLoadedSessionState(parsed.scenarios.oee_smed, 'oee_smed')
+              : defaults.scenarios.oee_smed,
+          },
+        };
+      }
+      // Backwards-compatible migration from legacy single-scenario key
+      const rawV1 = sessionStorage.getItem(LOCAL_HIERARCHY_SESSION_KEY);
+      if (rawV1) {
+        const parsed = JSON.parse(rawV1) as Partial<LocalHierarchySessionState>;
+        const migrated = normalizeLoadedSessionState(parsed);
+        return {
+          activeScenario: migrated.scenario,
+          scenarios: {
+            ...defaults.scenarios,
+            [migrated.scenario]: migrated,
+          },
+        };
       }
     }
   } catch {
-    // Fallback to clean initial state
+    // Fallback to clean initial bundle
   }
-  return createInitialLocalHierarchyState('default_9');
+  return defaults;
 }
 
-export function saveLocalHierarchySessionState(state: LocalHierarchySessionState): void {
+export function saveLocalHierarchyBundle(bundle: LocalHierarchyScenarioBundle): void {
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(LOCAL_HIERARCHY_SESSION_KEY, JSON.stringify(state));
+      sessionStorage.setItem(LOCAL_HIERARCHY_BUNDLE_KEY, JSON.stringify(bundle));
+      // Keep v1 updated with active scenario for any legacy readers
+      const active = bundle.scenarios[bundle.activeScenario];
+      if (active) {
+        sessionStorage.setItem(LOCAL_HIERARCHY_SESSION_KEY, JSON.stringify(active));
+      }
     }
   } catch {
     // Ignore storage unavailability
@@ -1315,11 +1373,32 @@ export function saveLocalHierarchySessionState(state: LocalHierarchySessionState
 export function clearLocalHierarchySessionState(): void {
   try {
     if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(LOCAL_HIERARCHY_BUNDLE_KEY);
       sessionStorage.removeItem(LOCAL_HIERARCHY_SESSION_KEY);
     }
   } catch {
     // Ignore storage unavailability
   }
+}
+
+/**
+ * Safely loads persisted session state, migrating older sessions that lack newer fields
+ * without throwing or losing user progress.
+ */
+export function loadLocalHierarchySessionState(): LocalHierarchySessionState {
+  const bundle = loadLocalHierarchyBundle();
+  return bundle.scenarios[bundle.activeScenario];
+}
+
+export function saveLocalHierarchySessionState(state: LocalHierarchySessionState): void {
+  const bundle = loadLocalHierarchyBundle();
+  saveLocalHierarchyBundle({
+    activeScenario: state.scenario,
+    scenarios: {
+      ...bundle.scenarios,
+      [state.scenario]: state,
+    },
+  });
 }
 
 export function getLocalPersonaByUid(uid: string): LocalHierarchyPersonaOption {
@@ -1336,6 +1415,12 @@ function unitToLegacyLevel(unit: OrgUnit | undefined): StrategicGoal['level'] {
 
 function nowIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+let localIdSeq = 1;
+function nextLocalId(prefix: string): string {
+  localIdSeq += 1;
+  return `${prefix}_${Date.now().toString(36).toUpperCase()}_${localIdSeq.toString(36).toUpperCase()}`;
 }
 
 // -----------------------------------------------------------------------------
@@ -1365,7 +1450,7 @@ export function applyLocalSaveGoal(
     evaluation?: string;
     isPrivate?: boolean;
   }
-): { ok: true; next: LocalHierarchySessionState; id: string } | { ok: false; error: string } {
+): { ok: true; next: LocalHierarchySessionState; id: string; pendingApproval?: boolean; pendingRevision?: number } | { ok: false; error: string } {
   const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
   if (!canRolePlanInUnit({ role: persona.safeqmsRole, unitId: input.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
     return { ok: false, error: 'Saknar behörighet att planera i vald enhet.' };
@@ -1375,7 +1460,10 @@ export function applyLocalSaveGoal(
     return { ok: false, error: 'Ange en tydlig måltitel.' };
   }
   const existing = input.id ? state.goals.find((g) => g.id === input.id) : undefined;
-  const goalId = existing ? existing.id : `G_LOC_${Date.now().toString(36).toUpperCase()}`;
+  if (existing && !canRolePlanInUnit({ role: persona.safeqmsRole, unitId: existing.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
+    return { ok: false, error: 'Saknar behörighet att ändra detta mål.' };
+  }
+  const goalId = existing ? existing.id : nextLocalId('G_LOC');
 
   const access = resolvePrincipalUnitAccess(index, {
     uid: persona.uid,
@@ -1415,28 +1503,159 @@ export function applyLocalSaveGoal(
     if (!kpiCheck.ok) return { ok: false, error: kpiCheck.messageSv || kpiCheck.messageEn || 'Ogiltig KPI-koppling.' };
   }
 
-  const nextRevision = (existing?.revision || 0) + 1;
   const linkedSer = input.kpiSeriesId ? state.kpiSeries.find((s) => s.id === input.kpiSeriesId) : undefined;
+  const resolvedEndYear = input.endYear || (input.horizon === 'strategic' ? String(Number(year) + 2) : year);
+  const resolvedOwner = input.ownerName?.trim() || existing?.ownerName || persona.displayName;
+  const resolvedPlanWhat = input.planWhat ?? existing?.planWhat;
+  const resolvedResources = input.resources ?? existing?.resources;
+  const resolvedPlanDue = input.planDue ?? existing?.planDue;
+  const resolvedEvaluation = input.evaluation ?? existing?.evaluation;
+  const resolvedPrivate = input.isPrivate ?? existing?.isPrivate ?? false;
+
+  // Protect already-approved goals: keep approved revision active and save requested change as a pending revision draft
+  if (existing && existing.approval === 'Approved') {
+    const hasSubstantiveChange =
+      cleanTitle !== existing.title ||
+      input.horizon !== (existing.horizon || 'annual') ||
+      year !== (existing.year || state.reportingYear) ||
+      (input.parentGoalId || undefined) !== (existing.parentGoalId || undefined) ||
+      (input.alignedStrategyGoalId || undefined) !== (existing.alignedStrategyGoalId || undefined) ||
+      input.baseline !== existing.baseline ||
+      input.target !== existing.target ||
+      (input.unit || existing.unit) !== existing.unit ||
+      resolvedOwner !== (existing.ownerName || '') ||
+      (input.kpiSeriesId || undefined) !== (existing.kpiSeriesId || undefined) ||
+      resolvedPlanWhat !== existing.planWhat ||
+      resolvedResources !== existing.resources ||
+      resolvedPlanDue !== existing.planDue ||
+      resolvedEvaluation !== existing.evaluation ||
+      resolvedPrivate !== Boolean(existing.isPrivate);
+
+    if (!hasSubstantiveChange) {
+      return { ok: true, id: goalId, next: state };
+    }
+
+    const activeRev = existing.revision || 1;
+    const baseNextRev = Math.max(activeRev, existing.pendingRevision?.revision || 0) + 1;
+    const today = nowIsoDate();
+    const preservedSnapshot = existing.approvedSnapshot || {
+      revision: activeRev,
+      title: existing.title,
+      baseline: existing.baseline,
+      target: existing.target,
+      unit: existing.unit,
+      resources: existing.resources,
+      approvedBy: existing.ownerName,
+      approvedAt: today,
+    };
+    const pendingGoal: InjectedHierarchyGoal = {
+      ...existing,
+      approvedSnapshot: preservedSnapshot,
+      pendingRevision: {
+        revision: baseNextRev,
+        status: 'Pending',
+        requestedBy: persona.displayName,
+        requestedAt: today,
+        changes: {
+          title: cleanTitle,
+          horizon: input.horizon,
+          year,
+          endYear: resolvedEndYear,
+          parentGoalId: input.parentGoalId || undefined,
+          alignedStrategyGoalId: input.alignedStrategyGoalId || undefined,
+          baseline: input.baseline,
+          target: input.target,
+          unit: input.unit ?? existing.unit,
+          ownerName: resolvedOwner,
+          kpiSeriesId: input.kpiSeriesId || undefined,
+          kpiDefinitionId: linkedSer?.definitionId || existing.kpiDefinitionId,
+          planWhat: resolvedPlanWhat,
+          resources: resolvedResources,
+          planDue: resolvedPlanDue,
+          evaluation: resolvedEvaluation,
+          isPrivate: resolvedPrivate,
+        },
+      },
+    };
+
+    const approvalId = `${nextLocalId('APR_REV')}_${baseNextRev}`;
+    const supersededApprovals = state.approvals.map((a) =>
+      a.approval.goal === goalId && a.approval.status === 'Pending'
+        ? { ...a, approval: { ...a.approval, status: 'Superseded' as const, resolvedAt: today } }
+        : a
+    );
+    const newApproval: GoalApproval = {
+      id: approvalId,
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: persona.uid,
+      memberUids: ['uid_ceo', persona.uid],
+      goal: goalId,
+      requester: persona.displayName,
+      approver: 'General director',
+      status: 'Pending',
+      date: today,
+      proposedTarget: input.target,
+      proposedResources: resolvedResources,
+      revision: baseNextRev,
+      comment: `Begärd ändring från ${existing.target ?? '—'} till ${input.target ?? '—'} ${input.unit ?? existing.unit ?? ''} (rev ${activeRev} gäller tills godkänt).`,
+    };
+
+    return {
+      ok: true,
+      id: goalId,
+      pendingApproval: true,
+      pendingRevision: baseNextRev,
+      next: {
+        ...state,
+        goals: state.goals.map((g) => (g.id === goalId ? pendingGoal : g)),
+        approvals: [...supersededApprovals, { unitId: existing.unitId, approval: newApproval }],
+        goalRevisions: [
+          ...state.goalRevisions,
+          {
+            id: nextLocalId('GREV'),
+            goalId,
+            revision: baseNextRev,
+            at: today,
+            by: persona.displayName,
+            summary: `Begärde ändring (utkast rev ${baseNextRev}): "${cleanTitle}" (${input.target ?? '—'} ${input.unit ?? existing.unit ?? ''}). Tidigare godkänt mål rev ${activeRev} (${existing.target ?? '—'} ${existing.unit ?? ''}) fortsätter gälla.`,
+          },
+        ],
+        notificationIntents: [
+          {
+            id: nextLocalId('NTF'),
+            at: new Date().toISOString(),
+            channel: 'local-only',
+            recipient: 'General director',
+            summary: `Nytt ändringsutkast rev ${baseNextRev} för godkänt mål "${cleanTitle}" inväntar godkännande.`,
+          },
+          ...state.notificationIntents,
+        ],
+        changeCount: state.changeCount + 1,
+      },
+    };
+  }
+
+  const nextRevision = (existing?.revision || 0) + 1;
   const nextGoal: InjectedHierarchyGoal = {
     id: goalId,
     unitId: input.unitId,
     title: cleanTitle,
     horizon: input.horizon,
     year,
-    endYear: input.endYear || (input.horizon === 'strategic' ? String(Number(year) + 2) : year),
+    endYear: resolvedEndYear,
     parentGoalId: input.parentGoalId || undefined,
     alignedStrategyGoalId: input.alignedStrategyGoalId || undefined,
     baseline: input.baseline,
     target: input.target,
     unit: input.unit,
-    ownerName: input.ownerName?.trim() || existing?.ownerName || persona.displayName,
+    ownerName: resolvedOwner,
     kpiSeriesId: input.kpiSeriesId || undefined,
     kpiDefinitionId: linkedSer?.definitionId || existing?.kpiDefinitionId,
-    planWhat: input.planWhat ?? existing?.planWhat,
-    resources: input.resources ?? existing?.resources,
-    planDue: input.planDue ?? existing?.planDue,
-    evaluation: input.evaluation ?? existing?.evaluation,
-    isPrivate: input.isPrivate ?? existing?.isPrivate ?? false,
+    planWhat: resolvedPlanWhat,
+    resources: resolvedResources,
+    planDue: resolvedPlanDue,
+    evaluation: resolvedEvaluation,
+    isPrivate: resolvedPrivate,
     approval: existing?.approval || 'Draft',
     revision: nextRevision,
   };
@@ -1445,21 +1664,31 @@ export function applyLocalSaveGoal(
     ? state.goals.map((g) => (g.id === goalId ? nextGoal : g))
     : [...state.goals, nextGoal];
 
+  // Supersede any stale pending approvals for this draft goal so an older approval cannot apply
+  const updatedApprovals = existing
+    ? state.approvals.map((a) =>
+        a.approval.goal === goalId && a.approval.status === 'Pending'
+          ? { ...a, approval: { ...a.approval, status: 'Superseded' as const, resolvedAt: nowIsoDate() } }
+          : a
+      )
+    : state.approvals;
+
   return {
     ok: true,
     id: goalId,
     next: {
       ...state,
       goals,
+      approvals: updatedApprovals,
       goalRevisions: [
         ...state.goalRevisions,
         {
-          id: `GREV_${Date.now().toString(36)}`,
+          id: nextLocalId('GREV'),
           goalId,
           revision: nextRevision,
           at: nowIsoDate(),
           by: persona.displayName,
-          summary: existing ? `Uppdaterade mål "${cleanTitle}"` : `Skapade mål "${cleanTitle}"`,
+          summary: existing ? `Uppdaterade utkast "${cleanTitle}" (rev ${nextRevision})` : `Skapade mål "${cleanTitle}" (rev ${nextRevision})`,
         },
       ],
       changeCount: state.changeCount + 1,
@@ -1492,7 +1721,7 @@ export function applyLocalSaveInitiative(
   if (!goal) return { ok: false, error: 'Kopplat mål finns inte.' };
 
   const existing = input.id ? state.initiatives.find((x) => x.initiative.id === input.id) : undefined;
-  const initId = existing ? existing.initiative.id : `INIT_LOC_${Date.now().toString(36).toUpperCase()}`;
+  const initId = existing ? existing.initiative.id : nextLocalId('INIT_LOC');
   const rec: LocalInitiativeRecord = {
     unitId: input.unitId,
     initiative: {
@@ -1555,8 +1784,8 @@ export function applyLocalCreateUnitKpi(
   const name = input.name.trim();
   if (!name) return { ok: false, error: 'Ange namn på KPI:n.' };
   const year = input.year || state.reportingYear;
-  const defId = `kdef_${Date.now().toString(36)}`;
-  const seriesId = `kser_${input.unitId}_${year}_${Date.now().toString(36)}`;
+  const defId = nextLocalId('kdef').toLowerCase();
+  const seriesId = nextLocalId(`kser_${input.unitId}_${year}`).toLowerCase();
   const newDef: InjectedHierarchyKpiDefinition = {
     id: defId,
     code: input.code?.trim() || `KPI-${state.kpiDefinitions.length + 1}`,
@@ -1641,7 +1870,7 @@ export function applyLocalUpdateKpiMonth(
   if (target !== null && target !== undefined) nextTargets[idx] = target;
 
   const entry: KpiCorrectionEntry = {
-    id: `KCOR_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    id: nextLocalId('KCOR'),
     seriesId,
     unitId: ser.unitId,
     year: ser.year,
@@ -1726,7 +1955,7 @@ export function applyLocalCatchballUpdate(
     messages: [
       ...current.thread.messages,
       {
-        id: `MSG_${Date.now().toString(36)}`,
+        id: nextLocalId('MSG'),
         by: persona.safeqmsRole,
         at: nowIsoDate(),
         kind: input.kind,
@@ -1738,7 +1967,7 @@ export function applyLocalCatchballUpdate(
   };
 
   const intent: LocalNotificationIntent = {
-    id: `NTF_${Date.now().toString(36)}`,
+    id: nextLocalId('NTF'),
     at: new Date().toISOString(),
     channel: 'local-only',
     recipient: nextTurn || 'All participants',
@@ -1770,7 +1999,17 @@ export function applyLocalSubmitApproval(
   const goal = state.goals.find((g) => g.id === goalId);
   if (!goal) return { ok: false, error: 'Målet hittades inte.' };
   const cb = catchballId ? state.catchballs.find((c) => c.thread.id === catchballId) : undefined;
-  const approvalId = `APR_LOC_${Date.now().toString(36).toUpperCase()}`;
+  const today = nowIsoDate();
+  const targetRevision = goal.pendingRevision?.revision ?? (goal.revision || 1);
+  const approvalId = nextLocalId('APR_LOC');
+
+  // Supersede older pending approvals for the same goal so they can never overwrite newer revisions
+  const existingApprovals = state.approvals.map((a) =>
+    a.approval.goal === goalId && a.approval.status === 'Pending'
+      ? { ...a, approval: { ...a.approval, status: 'Superseded' as const, resolvedAt: today } }
+      : a
+  );
+
   const approval: GoalApproval = {
     id: approvalId,
     workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
@@ -1781,10 +2020,10 @@ export function applyLocalSubmitApproval(
     requester: persona.displayName,
     approver: 'General director',
     status: 'Pending',
-    date: nowIsoDate(),
-    proposedTarget: cb?.thread.proposal.target ?? goal.target,
-    proposedResources: cb?.thread.proposal.resources ?? goal.resources,
-    revision: (goal.revision || 1),
+    date: today,
+    proposedTarget: cb?.thread.proposal.target ?? goal.pendingRevision?.changes.target ?? goal.target,
+    proposedResources: cb?.thread.proposal.resources ?? goal.pendingRevision?.changes.resources ?? goal.resources,
+    revision: targetRevision,
   };
   return {
     ok: true,
@@ -1792,23 +2031,27 @@ export function applyLocalSubmitApproval(
     next: {
       ...state,
       approvals: [
-        ...state.approvals,
+        ...existingApprovals,
         { unitId: goal.unitId, approval },
       ],
+      goals:
+        goal.approval === 'Approved'
+          ? state.goals
+          : state.goals.map((g) => (g.id === goal.id ? { ...g, approval: 'Pending' as const } : g)),
       catchballs: cb
         ? state.catchballs.map((c) =>
             c.thread.id === cb.thread.id
-              ? { ...c, thread: { ...c.thread, status: 'Pending approval', updatedDate: nowIsoDate() } }
+              ? { ...c, thread: { ...c.thread, status: 'Pending approval', updatedDate: today } }
               : c
           )
         : state.catchballs,
       notificationIntents: [
         {
-          id: `NTF_${Date.now().toString(36)}`,
+          id: nextLocalId('NTF'),
           at: new Date().toISOString(),
           channel: 'local-only',
           recipient: 'General director',
-          summary: `Godkännandebegäran för ${goal.id} (${approvalId})`,
+          summary: `Godkännandebegäran för "${goal.title}" (rev ${targetRevision})`,
         },
         ...state.notificationIntents,
       ],
@@ -1830,12 +2073,38 @@ export function applyLocalDecideApproval(
   }
   const rec = state.approvals.find((a) => a.approval.id === approvalId);
   if (!rec) return { ok: false, error: 'Godkännandeposten hittades inte.' };
-  const currRev = rec.approval.revision || 1;
-  if (expectedRevision !== undefined && expectedRevision !== currRev) {
+  if (rec.approval.status !== 'Pending') {
+    return { ok: false, error: 'Godkännandet är inte längre aktivt och kan inte användas för att ändra målet.' };
+  }
+  const approvalRev = rec.approval.revision || 1;
+  if (expectedRevision !== undefined && expectedRevision !== approvalRev) {
     return { ok: false, error: 'Godkännandet är baserat på en äldre revision. Ladda om.' };
   }
   const goal = state.goals.find((g) => g.id === rec.approval.goal);
+  if (!goal) return { ok: false, error: 'Kopplat mål hittades inte.' };
+
+  // CRITICAL QMS guard: an older approval must NEVER overwrite a newer goal revision or pending draft
+  const expectedGoalRev = goal.pendingRevision?.status === 'Pending'
+    ? goal.pendingRevision.revision
+    : (goal.revision || 1);
+  if (approvalRev !== expectedGoalRev) {
+    return {
+      ok: false,
+      error: `Godkännandet avser revision ${approvalRev}, men målet har nyare revision ${expectedGoalRev}. Beslut nekat för att skydda revisionshistoriken.`,
+    };
+  }
+
   const resolvedAt = nowIsoDate();
+  const pendingChanges = goal.pendingRevision?.status === 'Pending' ? goal.pendingRevision.changes : undefined;
+  const promotedTitle = pendingChanges?.title ?? goal.title;
+  const promotedTarget = pendingChanges?.target ?? rec.approval.proposedTarget ?? goal.target;
+  const promotedBaseline = pendingChanges?.baseline ?? goal.baseline;
+  const promotedResources = pendingChanges?.resources ?? rec.approval.proposedResources ?? goal.resources;
+  const newApprovedRev =
+    decision === 'Approved'
+      ? Math.max(approvalRev, (goal.revision || 1) + (goal.approval === 'Approved' && !pendingChanges ? 0 : 1))
+      : (goal.revision || 1);
+
   const nextApproval: GoalApproval = {
     ...rec.approval,
     status: decision,
@@ -1843,16 +2112,55 @@ export function applyLocalDecideApproval(
     resolvedAt,
     comment: comment || rec.approval.comment,
     approvedSnapshot:
-      decision === 'Approved' && goal
+      decision === 'Approved'
         ? {
-            title: goal.title,
-            target: rec.approval.proposedTarget ?? goal.target,
-            baseline: goal.baseline,
-            resources: rec.approval.proposedResources ?? goal.resources,
+            title: promotedTitle,
+            target: promotedTarget,
+            baseline: promotedBaseline,
+            resources: promotedResources,
             approvedAt: resolvedAt,
           }
         : undefined,
   };
+
+  const nextGoals = state.goals.map((g) => {
+    if (g.id !== goal.id) return g;
+    if (decision === 'Approved') {
+      return {
+        ...g,
+        ...(pendingChanges || {}),
+        title: promotedTitle,
+        target: promotedTarget,
+        baseline: promotedBaseline,
+        resources: promotedResources,
+        approval: 'Approved' as const,
+        revision: newApprovedRev,
+        pendingRevision: undefined,
+        approvedSnapshot: {
+          revision: newApprovedRev,
+          title: promotedTitle,
+          baseline: promotedBaseline,
+          target: promotedTarget,
+          unit: pendingChanges?.unit ?? g.unit,
+          resources: promotedResources,
+          approvedBy: persona.displayName,
+          approvedAt: resolvedAt,
+        },
+      };
+    }
+    // Rejected / Changes requested: keep previous approved goal values 100% untouched
+    return {
+      ...g,
+      approval: g.approval === 'Approved' ? ('Approved' as const) : ('Draft' as const),
+      pendingRevision: undefined,
+    };
+  });
+
+  const revisionSummary =
+    decision === 'Approved'
+      ? `Formellt godkänd rev ${newApprovedRev}: "${promotedTitle}" (mål ${promotedTarget ?? '—'} ${pendingChanges?.unit ?? goal.unit ?? ''})` +
+        (goal.target !== undefined && promotedTarget !== goal.target ? ` [tidigare rev ${goal.revision || 1}: ${goal.target} ${goal.unit ?? ''}]` : '')
+      : `Avslog/begärde ändring för rev ${approvalRev}. Tidigare mål "${goal.title}" (${goal.target ?? '—'} ${goal.unit ?? ''}, rev ${goal.revision || 1}) kvarstår.`;
 
   return {
     ok: true,
@@ -1861,20 +2169,7 @@ export function applyLocalDecideApproval(
       approvals: state.approvals.map((a) =>
         a.approval.id === approvalId ? { ...a, approval: nextApproval } : a
       ),
-      goals:
-        decision === 'Approved' && goal
-          ? state.goals.map((g) =>
-              g.id === goal.id
-                ? {
-                    ...g,
-                    approval: 'Approved',
-                    target: rec.approval.proposedTarget ?? g.target,
-                    resources: rec.approval.proposedResources ?? g.resources,
-                    revision: (g.revision || 1) + 1,
-                  }
-                : g
-            )
-          : state.goals,
+      goals: nextGoals,
       catchballs: rec.approval.catchballId
         ? state.catchballs.map((c) =>
             c.thread.id === rec.approval.catchballId
@@ -1890,25 +2185,197 @@ export function applyLocalDecideApproval(
               : c
           )
         : state.catchballs,
-      goalRevisions: goal
-        ? [
-            ...state.goalRevisions,
-            {
-              id: `GREV_${Date.now().toString(36)}`,
-              goalId: goal.id,
-              revision: (goal.revision || 1) + 1,
-              at: resolvedAt,
-              by: persona.displayName,
-              summary:
-                decision === 'Approved'
-                  ? `Formellt godkänd (${approvalId})`
-                  : `Ändring begärd (${approvalId})`,
-            },
-          ]
-        : state.goalRevisions,
+      goalRevisions: [
+        ...state.goalRevisions,
+        {
+          id: nextLocalId('GREV'),
+          goalId: goal.id,
+          revision: decision === 'Approved' ? newApprovedRev : approvalRev,
+          at: resolvedAt,
+          by: persona.displayName,
+          summary: revisionSummary,
+        },
+      ],
       changeCount: state.changeCount + 1,
     },
   };
+}
+
+// -----------------------------------------------------------------------------
+// Pure local PDCA & Management Review mutation helpers (P2)
+// -----------------------------------------------------------------------------
+
+export function applyLocalCreateReview(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: { title: string; date: string; scope: string; notes: string; source?: string }
+): { ok: true; next: LocalHierarchySessionState; id: string } | { ok: false; error: string } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return { ok: false, error: 'Saknar behörighet att skapa PDCA-genomgång.' };
+  }
+  const cleanTitle = input.title.trim();
+  if (!cleanTitle) {
+    return { ok: false, error: 'Ange titel för genomgången.' };
+  }
+  const id = nextLocalId('REV_LOC');
+  const review: PdcaReview = {
+    id,
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: persona.uid,
+    memberUids: [persona.uid, 'uid_ceo', 'uid_upp_dir'],
+    title: cleanTitle.slice(0, 200),
+    date: (input.date || nowIsoDate()).slice(0, 40),
+    scope: (input.scope || 'Organization').slice(0, 120),
+    notes: (input.notes || '').slice(0, 4000),
+    decisions: [],
+    ...(input.source ? { source: input.source } : {}),
+  };
+  return {
+    ok: true,
+    id,
+    next: {
+      ...state,
+      reviews: [...state.reviews, review],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalConvertToPdcaDecision(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: {
+    blockerId?: string;
+    targetType: string;
+    targetId: string;
+    reviewId?: string;
+    text: string;
+    owner: string;
+    due: string;
+  }
+): { ok: true; next: LocalHierarchySessionState; reviewId: string } | { ok: false; error: string } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return { ok: false, error: 'Endast ledning eller avdelningschef kan skapa PDCA-beslut.' };
+  }
+  const bRec = input.blockerId ? state.blockers.find((x) => x.blocker.id === input.blockerId) : undefined;
+  const text = input.text.trim();
+  if (!text) return { ok: false, error: 'Ange en tydlig beslutstext.' };
+  const today = nowIsoDate();
+  const newDecision = {
+    text: text.slice(0, 500),
+    owner: (input.owner || persona.displayName).trim().slice(0, 120),
+    due: (input.due || today).slice(0, 40),
+    status: 'Open' as const,
+    ...(input.blockerId ? { blockerId: input.blockerId } : {}),
+    linkedType: input.targetType,
+    linkedId: input.targetId,
+  };
+
+  let targetReviewId = input.reviewId && input.reviewId !== '__new__' ? input.reviewId : '';
+  const existingRev = targetReviewId ? state.reviews.find((r) => r.id === targetReviewId) : undefined;
+  let nextReviews: PdcaReview[];
+  let decisionIndex = 0;
+
+  if (existingRev) {
+    decisionIndex = existingRev.decisions.length;
+    nextReviews = state.reviews.map((r) =>
+      r.id === existingRev.id ? { ...r, decisions: [...r.decisions, newDecision] } : r
+    );
+    targetReviewId = existingRev.id;
+  } else {
+    targetReviewId = nextLocalId('REV_LOC');
+    decisionIndex = 0;
+    nextReviews = [
+      ...state.reviews,
+      {
+        id: targetReviewId,
+        workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+        ownerUid: persona.uid,
+        memberUids: [persona.uid, 'uid_ceo', 'uid_upp_dir'],
+        title: `PDCA-genomgång · ${today}`,
+        date: today,
+        scope: bRec?.blocker.scope || 'Department: Production',
+        notes: 'Skapad från eskalerat hinder eller avvikelse.',
+        decisions: [newDecision],
+      },
+    ];
+  }
+
+  const nextBlockers = bRec
+    ? state.blockers.map((item) =>
+        item.blocker.id === bRec.blocker.id
+          ? {
+              ...item,
+              blocker: {
+                ...item.blocker,
+                status: 'In review' as const,
+                reviewId: targetReviewId,
+                decisionIndex,
+              },
+            }
+          : item
+      )
+    : state.blockers;
+
+  return {
+    ok: true,
+    reviewId: targetReviewId,
+    next: {
+      ...state,
+      reviews: nextReviews,
+      blockers: nextBlockers,
+      notificationIntents: [
+        {
+          id: nextLocalId('NTF'),
+          at: new Date().toISOString(),
+          channel: 'local-only',
+          recipient: newDecision.owner,
+          summary: `Nytt PDCA-beslut registrerat: "${text.slice(0, 80)}"`,
+        },
+        ...state.notificationIntents,
+      ],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalPrepareManagementReview(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  summaryInput: {
+    scope: string;
+    onTrackCount: number;
+    atRiskCount: number;
+    offTrackCount: number;
+    notMeasuredCount: number;
+    openBlockers: EscalatedBlocker[];
+    incompleteGoalTitles: string[];
+    openDecisionCount: number;
+  }
+): { ok: true; next: LocalHierarchySessionState; id: string } | { ok: false; error: string } {
+  if (persona.safeqmsRole !== 'General director' && persona.safeqmsRole !== 'QMS auditor' && persona.safeqmsRole !== 'Administratör') {
+    return { ok: false, error: 'Endast ledning/kvalitetschef kan förbereda ledningens genomgång.' };
+  }
+  const today = nowIsoDate();
+  const blockerLines = summaryInput.openBlockers
+    .map((b) => `- [${b.severity}/${b.category}]: ${b.summary} (Åtgärd: ${b.neededAction})`)
+    .join('\n');
+  const notes = [
+    `Underlag för ledningens genomgång (${today})`,
+    `Mål i fas: ${summaryInput.onTrackCount} · I riskzon: ${summaryInput.atRiskCount} · Avvikelse: ${summaryInput.offTrackCount} · Ej mätta: ${summaryInput.notMeasuredCount}`,
+    `Aktiva hinder (${summaryInput.openBlockers.length}):`,
+    blockerLines || 'Inga öppna hinder',
+    `Mål med ofullständig planering: ${summaryInput.incompleteGoalTitles.join(', ') || 'Inga'}`,
+    `Öppna PDCA-beslut: ${summaryInput.openDecisionCount}`,
+  ].join('\n');
+
+  return applyLocalCreateReview(state, persona, {
+    title: `Ledningens genomgång — Utkast ${today}`,
+    date: today,
+    scope: summaryInput.scope || 'Organization',
+    notes,
+    source: 'Management Review Inputs',
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -2106,6 +2573,8 @@ export function buildScopedLocalWorkspaceProjection(
       planDue: g.planDue,
       evaluation: g.evaluation,
       revision: g.revision || 1,
+      approvedSnapshot: g.approvedSnapshot,
+      pendingRevision: g.pendingRevision,
     };
   });
 
@@ -2169,7 +2638,9 @@ export function buildScopedLocalWorkspaceProjection(
     };
   });
 
-  const legacyReviews: PdcaReview[] = readableBlockers.length > 0 ? state.reviews : [];
+  const legacyReviews: PdcaReview[] = access.hasOrgWideAccess || persona.safeqmsRole !== 'Basic user'
+    ? state.reviews
+    : [];
 
   const legacyMembers: WorkspaceMember[] = LOCAL_HIERARCHY_PERSONAS.map((p) => {
     const primaryUnit = p.assignedUnitIds[0] ? index.byId.get(p.assignedUnitIds[0]) : undefined;

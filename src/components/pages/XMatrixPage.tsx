@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { buildOrgHierarchyIndex, getUnitBreadcrumb } from '../../domain/orgHierarchy';
+import { buildOrgHierarchyIndex, getUnitBreadcrumb, isOrgWideRole } from '../../domain/orgHierarchy';
 import {
   type MatrixCompletenessCheck,
   type MatrixEditorStep,
@@ -104,6 +104,11 @@ export const XMatrixPage: React.FC = () => {
   const isAuditor = activeRole === 'Auditor';
   const isBasic = activeRole === 'Basic user';
   const canPlan = Boolean(matrixPlanningWriteEnabled) && !isAuditor && !isBasic;
+  const directGoalIdSet = useMemo(() => {
+    if (!hierarchyData || isOrgWideRole(activeRole)) return null;
+    return new Set(hierarchyData.directGoals.map((g) => g.id));
+  }, [hierarchyData, activeRole]);
+  const canEditGoal = (id: string) => canPlan && (directGoalIdSet === null || directGoalIdSet.has(id));
 
   // Restore session UI state per workspace+persona+scenario
   useEffect(() => {
@@ -261,11 +266,11 @@ export const XMatrixPage: React.FC = () => {
 
   const resolveEntityTitle = (id: string) => {
     const g = goalById(goals, id);
-    if (g) return `${g.id} · ${g.title}`;
+    if (g) return g.title;
     const i = initById(initiatives, id);
-    if (i) return `${i.id} · ${i.title}`;
+    if (i) return i.title;
     const k = kpiById(domainSnapshot.kpis, id);
-    if (k) return `${k.id} · ${k.name}`;
+    if (k) return k.name;
     return id;
   };
 
@@ -288,7 +293,7 @@ export const XMatrixPage: React.FC = () => {
   }, [xData.annual, xData.org, activeRole]);
 
   return (
-    <div className="space-y-5" data-testid="xmatrix-page">
+    <div className="space-y-5 min-w-0 max-w-full overflow-x-clip" data-testid="xmatrix-page">
       <SectionHeader
         title={t('X-Matrix · Goal planning', 'X-matris · Målsättning')}
         subtitle={t(
@@ -296,7 +301,7 @@ export const XMatrixPage: React.FC = () => {
           'Planera och spåra Strategi → Årsmål → Initiativ → Enhets-KPI → Ansvariga ägare.'
         )}
         actions={
-          <div className="flex flex-wrap items-center gap-2 no-print">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full no-print">
             {canPlan && (
               <button
                 ref={addButtonRef}
@@ -338,9 +343,9 @@ export const XMatrixPage: React.FC = () => {
       />
 
       {/* Context strip: Unit path, Year, Shared Reporting Period, Role, Scenario */}
-      <Card className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print" data-testid="xmatrix-context-bar">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
-          <div className="min-w-0">
+      <Card className="px-3 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs min-w-0 max-w-full no-print" data-testid="xmatrix-context-bar">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0 max-w-full">
+          <div className="min-w-0 break-words">
             <span className="text-[var(--muted)]">{t('Scope', 'Omfattning')}: </span>
             <strong className="text-[var(--ink)]">{unitBreadcrumbText}</strong>
           </div>
@@ -361,15 +366,15 @@ export const XMatrixPage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-            <span className="text-[var(--muted)]">{t('Reporting period', 'Rapportperiod')}:</span>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
+          <label className="flex sm:inline-flex items-center gap-1.5 font-semibold text-[var(--ink)] w-full sm:w-auto min-w-0 max-w-full">
+            <span className="text-[var(--muted)] shrink-0">{t('Reporting period', 'Rapportperiod')}:</span>
             <select
               data-testid="xmatrix-period-select"
               aria-label={t('Reporting period', 'Rapportperiod')}
               value={reportingMonth}
               onChange={(e) => setReportingMonth?.(Number(e.target.value))}
-              className="min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs font-semibold text-[var(--ink)]"
+              className="flex-1 sm:flex-initial min-w-0 max-w-full min-h-[40px] sm:min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs font-semibold text-[var(--ink)]"
             >
               {Array.from({ length: 12 }, (_, idx) => (
                 <option key={idx} value={idx}>
@@ -381,7 +386,7 @@ export const XMatrixPage: React.FC = () => {
           <div
             role="group"
             aria-label={t('Display mode', 'Visningsläge')}
-            className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 font-semibold"
+            className="inline-flex max-w-full overflow-x-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 font-semibold"
           >
             {(
               [
@@ -505,7 +510,7 @@ export const XMatrixPage: React.FC = () => {
 
       {/* Interactive 360° Board */}
       {viewMode !== 'chain' && (
-        <div data-tour="xmatrix-board" className={`xm3-scroller ${viewMode === 'both' ? 'hidden md:block' : 'block'}`}>
+        <div data-tour="xmatrix-board" className={`xm3-scroller w-full max-w-full overflow-x-auto ${viewMode === 'both' ? 'hidden md:block' : 'block'}`}>
           <div className="xm3-board" style={boardStyle}>
             {/* NW: Annual Goals x Initiatives */}
             <div className="xm3-grid xm3-tl">
@@ -545,7 +550,6 @@ export const XMatrixPage: React.FC = () => {
                   onClick={() => setSelection({ kind: 'node', type: 'initiative', id: init.id })}
                   className={labelClass('initiative', init.id, 'xm3-label')}
                 >
-                  <span className="xm3-id">{init.id}</span>
                   <span className="xm3-name">{init.title}</span>
                   <span className="xm3-person">{init.owner}</span>
                 </button>
@@ -616,7 +620,6 @@ export const XMatrixPage: React.FC = () => {
                   onClick={() => setSelection({ kind: 'node', type: 'annual', id: g.id })}
                   className={labelClass('annual', g.id, 'xm3-axis')}
                 >
-                  <span className="xm3-verticalid">{g.id}</span>
                   <span className="xm3-vertical">{g.title}</span>
                 </button>
               ))}
@@ -647,7 +650,6 @@ export const XMatrixPage: React.FC = () => {
                     onClick={() => setSelection({ kind: 'node', type: 'kpi', id: k.id })}
                     className={labelClass('kpi', k.id, 'xm3-axis')}
                   >
-                    <span className="xm3-verticalid">{k.id}</span>
                     <span className="xm3-vertical">{k.name}</span>
                     <span
                       className={`text-[10px] font-bold font-mono tabular-nums ${
@@ -710,7 +712,6 @@ export const XMatrixPage: React.FC = () => {
                   onClick={() => setSelection({ kind: 'node', type: 'corp', id: pillar.id })}
                   className={labelClass('corp', pillar.id, 'xm3-label')}
                 >
-                  <span className="xm3-id">{pillar.id}</span>
                   <span className="xm3-name">{pillar.title}</span>
                 </button>
               ))}
@@ -780,8 +781,16 @@ export const XMatrixPage: React.FC = () => {
           return (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">
-                <div className="text-xs font-mono font-bold uppercase text-teal-700 dark:text-teal-400">
-                  {selection.type} · {selection.id}
+                <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                  {selection.type === 'corp'
+                    ? t('Strategic Goal', 'Strategiskt mål')
+                    : selection.type === 'annual'
+                      ? t('Annual Goal', 'Årsmål')
+                      : selection.type === 'initiative'
+                        ? t('Initiative', 'Initiativ')
+                        : selection.type === 'kpi'
+                          ? t('Unit KPI', 'Enhets-KPI')
+                          : t('Accountable Owner', 'Ansvarig ägare')}
                 </div>
                 <div className="text-sm font-bold text-[var(--ink)]">
                   {isGoalNode
@@ -810,25 +819,32 @@ export const XMatrixPage: React.FC = () => {
               </div>
               <div className="flex flex-wrap gap-2">
                 {canPlan && isGoalNode && (
-                  <>
-                    <button
-                      type="button"
-                      data-testid="inspector-edit-goal-btn"
-                      onClick={() => openEditor({ step: 2, tab: 'editor', goalId: selection.id })}
-                      className="min-h-[40px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
-                    >
-                      {t('Edit in Panel', 'Redigera i panel')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="inspector-catchball-btn"
-                      onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: selection.id })}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
-                    >
-                      <MessageSquareMore className="w-3.5 h-3.5" />
-                      <span>Catchball</span>
-                    </button>
-                  </>
+                  canEditGoal(selection.id) ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="inspector-edit-goal-btn"
+                        onClick={() => openEditor({ step: 2, tab: 'editor', goalId: selection.id })}
+                        className="min-h-[40px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                      >
+                        {t('Edit in Panel', 'Redigera i panel')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="inspector-catchball-btn"
+                        onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: selection.id })}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <MessageSquareMore className="w-3.5 h-3.5" />
+                        <span>Catchball</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 min-h-[36px] text-xs font-medium text-[var(--muted)]">
+                      <Lock className="w-3.5 h-3.5" />
+                      {t('Parent goal (read-only)', 'Överordnat mål (skrivskyddat)')}
+                    </span>
+                  )
                 )}
                 {selection.type === 'kpi' && (
                   <button
@@ -869,10 +885,10 @@ export const XMatrixPage: React.FC = () => {
           return (
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="min-w-0 space-y-1">
-                <div className="text-xs font-semibold text-teal-700 dark:text-teal-400">
-                  <span className="font-mono">{resolveEntityTitle(selection.from)}</span>
+                <div className="text-xs font-semibold text-teal-700 dark:text-teal-400 break-words">
+                  <span>{resolveEntityTitle(selection.from)}</span>
                   <span className="mx-1.5 text-[var(--muted)]">→</span>
-                  <span className="font-mono">{resolveEntityTitle(selection.to)}</span>
+                  <span>{resolveEntityTitle(selection.to)}</span>
                 </div>
                 {isHierarchySector ? (
                   <div className="text-xs text-[var(--ink)]">
@@ -1020,29 +1036,101 @@ export const XMatrixPage: React.FC = () => {
           ) : (
             <div className="divide-y divide-[var(--border)]">
               {chainGoals.map((g) => {
-                const linkedInits = initiatives.filter(
+                const directInits = initiatives.filter(
                   (i) => i.goal === g.id || relations.some((r) => r.from === g.id && r.to === i.id && r.strength > 0)
                 );
+                // Collect descendant goal IDs so upstream goals clearly show contributing initiatives underneath
+                const descendantGoalIds = new Set<string>();
+                const queue = [g.id];
+                while (queue.length > 0) {
+                  const curr = queue.shift()!;
+                  for (const child of chainGoals) {
+                    if ((child.parent === curr || child.alignedStrategyGoalId === curr) && !descendantGoalIds.has(child.id) && child.id !== g.id) {
+                      descendantGoalIds.add(child.id);
+                      queue.push(child.id);
+                    }
+                  }
+                }
+                const childInits = initiatives.filter(
+                  (i) =>
+                    !directInits.some((di) => di.id === i.id) &&
+                    (descendantGoalIds.has(i.goal) ||
+                      relations.some((r) => descendantGoalIds.has(r.from) && r.to === i.id && r.strength > 0))
+                );
+                const parentGoal = g.parent ? goalById(chainGoals, g.parent) : undefined;
                 const kpi = g.kpi ? kpiById(domainSnapshot.kpis, g.kpi) : undefined;
                 const kpiSum = kpi ? getKpiPeriodSummary(kpi, reportingMonth) : null;
+                const kpiStatus = kpiSum?.selectedStatus.label;
+
+                const isParentContext = directGoalIdSet !== null && !directGoalIdSet.has(g.id);
+                const isEditableGoal = canEditGoal(g.id);
+
+                const nextAction = isParentContext
+                  ? t('Supports your unit goal (read-only)', 'Stödjer din enhets mål (skrivskyddat)')
+                  : g.pendingRevision?.status === 'Pending'
+                    ? t(`Review pending change (Rev ${g.pendingRevision.revision})`, `Granska begärd ändring (rev ${g.pendingRevision.revision})`)
+                    : kpiStatus === 'Off track'
+                      ? t('Analyze deviation in A3 / PDCA', 'Analysera avvikelsen i A3 / PDCA')
+                      : kpiStatus === 'At risk'
+                        ? t('Follow up risk & actions', 'Följ upp risk och åtgärder')
+                        : directInits.length === 0 && childInits.length === 0
+                          ? t('Link an initiative', 'Koppla ett förbättringsinitiativ')
+                          : !kpi
+                            ? t('Link a unit KPI', 'Koppla enhetsbunden KPI')
+                            : t('Monitor monthly outcome', 'Följ upp månadsutfall');
+
                 return (
-                  <div key={g.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11px] font-bold text-teal-700 dark:text-teal-400">{g.id}</span>
-                        <span className="text-xs font-bold text-[var(--ink)]">{g.title}</span>
+                  <div key={g.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+                    <div className="space-y-1.5 min-w-0">
+                      {parentGoal && (
+                        <div className="text-[11px] text-[var(--muted)] truncate">
+                          ↳ {t('Supports', 'Stödjer')}: <span className="font-medium text-[var(--ink)]">{parentGoal.title}</span>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="text-xs font-bold text-[var(--ink)] break-words">{g.title}</span>
                         <StatusBadge label={tStatus(g.approval)} />
+                        {g.pendingRevision?.status === 'Pending' && (
+                          <span className="rounded-md border border-amber-600/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200">
+                            {t(`Pending rev ${g.pendingRevision.revision}: ${g.pendingRevision.changes.target ?? '—'} ${g.pendingRevision.changes.unit || g.unit || ''}`, `Utkast rev ${g.pendingRevision.revision}: ${g.pendingRevision.changes.target ?? '—'} ${g.pendingRevision.changes.unit || g.unit || ''}`)}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {g.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual', 'Årsmål')} ·{' '}
-                        {t('Initiatives', 'Initiativ')}: {linkedInits.length > 0 ? linkedInits.map((i) => i.title).join(', ') : t('None yet', 'Inga ännu')}
+                      <div className="text-[11px] text-[var(--muted)] break-words">
+                        <strong className="text-[var(--ink)]">{g.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual goal', 'Årsmål')}</strong>
+                        {' · '}
+                        {t('Responsible', 'Ansvarig')}: <span className="text-[var(--ink)]">{g.owner || '—'}</span>
                       </div>
-                      <div className="text-[11px] tabular-nums text-[var(--ink)]">
+                      <div className="text-[11px] text-[var(--muted)] break-words">
+                        {t('Initiatives', 'Initiativ')}:{' '}
+                        {directInits.length > 0 ? (
+                          <span className="text-[var(--ink)]">{directInits.map((i) => i.title).join(', ')}</span>
+                        ) : childInits.length > 0 ? (
+                          <span className="text-teal-800 dark:text-teal-300">
+                            {t('Contributing via child goals', 'Bidrag från underordnade mål')}: {childInits.map((i) => i.title).join(', ')}
+                          </span>
+                        ) : (
+                          <span>{t('None linked yet', 'Inga kopplade ännu')}</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[var(--ink)] break-words">
                         {kpi && kpiSum ? (
                           <>
-                            <strong>{kpi.name}</strong> ({activePeriodText}):{' '}
-                            <span className="font-mono font-bold">{kpiSum.selectedActual ?? '—'} {kpi.unit}</span> /{' '}
-                            {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
+                            <strong>{kpi.name.split(' · ')[0]}</strong> ({activePeriodText}):{' '}
+                            <span
+                              className={`font-mono font-bold ${
+                                kpiStatus === 'On track'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : kpiStatus === 'At risk'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : kpiStatus === 'Off track'
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : ''
+                              }`}
+                            >
+                              {kpiSum.selectedActual ?? '—'} {kpi.unit}
+                            </span>{' '}
+                            / {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
                             <span className="text-[var(--muted)]">
                               {t('Year target', 'Årsmål')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
                             </span>
@@ -1053,26 +1141,36 @@ export const XMatrixPage: React.FC = () => {
                           </span>
                         )}
                       </div>
+                      <div className="text-[11px] text-teal-800 dark:text-teal-300 font-medium">
+                        {t('Next action', 'Nästa steg')}: {nextAction}
+                      </div>
                     </div>
 
                     {canPlan && (
-                      <div className="flex flex-wrap gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditor({ step: 2, tab: 'editor', goalId: g.id })}
-                          className="min-h-[40px] sm:min-h-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
-                        >
-                          {t('Edit', 'Redigera')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: g.id })}
-                          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
-                        >
-                          <MessageSquareMore className="w-3.5 h-3.5" />
-                          <span>Catchball</span>
-                        </button>
-                      </div>
+                      isEditableGoal ? (
+                        <div className="flex flex-wrap gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditor({ step: 2, tab: 'editor', goalId: g.id })}
+                            className="min-h-[40px] sm:min-h-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          >
+                            {t('Edit', 'Redigera')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: g.id })}
+                            className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          >
+                            <MessageSquareMore className="w-3.5 h-3.5" />
+                            <span>Catchball</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--muted)] shrink-0">
+                          <Lock className="w-3 h-3" />
+                          {t('Parent goal (read-only)', 'Överordnat mål (skrivskyddat)')}
+                        </span>
+                      )
                     )}
                   </div>
                 );
@@ -1103,8 +1201,8 @@ export const XMatrixPage: React.FC = () => {
               <tbody className="divide-y divide-[var(--border)]">
                 {relations.map((r) => (
                   <tr key={r.id}>
-                    <td className="px-4 py-2 font-mono font-bold">{r.from}</td>
-                    <td className="px-4 py-2 font-mono font-bold">{r.to}</td>
+                    <td className="px-4 py-2 font-medium">{resolveEntityTitle(r.from)}</td>
+                    <td className="px-4 py-2 font-medium">{resolveEntityTitle(r.to)}</td>
                     <td className="px-4 py-2">
                       <StatusBadge label={r.strength === 2 ? 'Strong' : r.strength === 1 ? 'Medium' : 'Weak'} />
                     </td>
@@ -1129,7 +1227,7 @@ export const XMatrixPage: React.FC = () => {
               <ul className="space-y-1.5 text-[11px]">
                 {kpiCorrectionHistory.slice(0, 5).map((entry) => (
                   <li key={entry.id} className="tabular-nums text-[var(--ink)]">
-                    <span className="font-mono font-bold">{entry.seriesId}</span> ·{' '}
+                    <span className="font-semibold">{resolveEntityTitle(entry.seriesId)}</span> ·{' '}
                     {formatPeriodLabel(entry.year, entry.monthIndex, lang, true)}:{' '}
                     {entry.previousActual ?? '—'} → <strong>{entry.newActual ?? '—'}</strong>{' '}
                     <span className="text-[var(--muted)]">({entry.changedByName})</span>

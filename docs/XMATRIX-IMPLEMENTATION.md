@@ -52,20 +52,31 @@ Revision: 1 · Date: 2026-12-23 · Scope: Existing SafeQMS Goal Management proje
 - [x] **Phase 7**: Role & package simplification (hidden for `Basic user` and when `xMatrix: false`), honest read-only messaging for shared workspaces & Auditor (`0` inputs/buttons), mobile header overflow fix (320–390 px), light/dark + SV/EN accessibility.
 - [x] **Phase 8**: Full regression suites, TypeScript check, production build, and handoff documentation.
 
-## Final Verification Results (2026-12-23)
+## Final Verification Results (2026-12-23 · Post-Review P1/P2/P3 Fixes)
 
 - `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
-- `npx tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (MA-1 through MA-13)
-- `npx tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **11/11 passed** (XM-1 through XM-11; fixed provider nesting order in `XMatrixHarness` so `WorkspaceDataProvider` wraps `WalkthroughProvider`)
+- `node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (MA-1 through MA-13)
+- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **17/17 passed** (XM-1 through XM-17)
 - `compile_applet` (production build): **Passed**
 - `lint_applet` (`tsc --noEmit`): **0 errors in `src/` and `tests/hierarchy-emulator/xmatrix.suite.test.tsx`**; only the 4 pre-existing `@firebase/rules-unit-testing` missing-module errors in `hierarchy.{integration,realviews}.test.tsx` remain.
 - Firestore emulator (`test:emulator`, `test:integration`, `test:realviews`): **Unverified — Java runtime is not installed in this container.**
-- Real browser screenshot pass (desktop & 320–390 px mobile): **Not run in this container** (mobile header overflow and accessible dialogs/chain views were updated in code and covered via jsdom tests).
+- Real Chromium visual & pixel-width pass (320 / 360 / 390 px mobile & desktop): **Not run in this container** (responsive overflow guards were applied in code; please verify visually in Chromium after pulling).
+
+## Review Follow-up Fixes (GitHub Commit `11ec493` Findings)
+
+- **P1 — Approved goal protection & revision history**: Editing an already-approved goal keeps the active approved target/revision (`Rev 1`) untouched, stores `approvedSnapshot`, creates a `pendingRevision` draft (`Rev 2`), supersedes older pending approvals, promotes changes only on formal approval, and leaves Rev 1 untouched on rejection (`src/domain/localHierarchyWorkspace.ts`, `src/types/safeqms.ts`, `src/components/ui/XMatrixEditorPanel.tsx`).
+- **P1 — Stale/superseded approval guard & collision-free IDs**: `applyLocalDecideApproval` rejects non-`Pending` (including `Superseded`) approvals and checks revision mismatch against `pendingRevision?.revision ?? revision`. All local IDs (`APR_LOC`, `APR_REV`, `G_LOC`, `GREV`, `INIT_LOC`, `kdef`, `kser`, `KCOR`, `MSG`, `NTF`) now use monotonic `nextLocalId(...)`.
+- **P1 — Department director editing own SMED goal**: Included ancestor units (`contextAncestorUnitIds` / `getUnitAncestors`) in `authorizedReadableUnitIds` so department directors can keep parent links when proposing changes to their own goals, while upstream parent goals are clearly marked read-only (`Överordnat mål (skrivskyddat)`) without Edit/Catchball buttons in `XMatrixPage.tsx`.
+- **P1 — Independent scenario persistence**: Switched local storage to `safeqms_local_hierarchy_ws_v2` bundle (`default_9` and `oee_smed` stored independently with v1 migration) so saved edits persist across scenario switches.
+- **P2 — Mobile overflow guards**: Applied `overflow-x-clip`, `min-w-0`, responsive select truncation, and horizontally scrollable matrix containers across `AppShell.tsx` and `XMatrixPage.tsx`.
+- **P2 — Local PDCA & Management Review actions**: Wired `createReview`, `convertToPdcaDecision`, and `prepareManagementReview` to real role-guarded local handlers in `localHierarchyWorkspace.ts` and `WorkspaceContext.tsx`.
+- **P2 — Connected Hoshin chain view**: Upgraded `xmatrix-chain-view` to show parent support links, contributing initiatives from child goals, pending draft badges, owner, KPI status, and clear `Nästa steg` / `Next action` guidance.
+- **P3 — Technical ID cleanup & masterplan relocation**: Removed raw technical IDs from end-user UI copy and moved `SafeQMS_Gemini_Masterplan_6e0b43a4.txt` from `public/assets/aistudio/` to `docs/SafeQMS_Gemini_Masterplan.txt` so it is excluded from `dist/` builds.
 
 ## Files Added & Modified
 
-- **New**: `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`.
-- **Modified**: `src/types/safeqms.ts`, `src/context/WorkspaceDataContext.tsx`, `src/context/WorkspaceContext.tsx`, `src/domain/localHierarchyWorkspace.ts`, `src/domain/syncEngine.ts`, `src/components/pages/XMatrixPage.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/GoalsKpisHubPage.tsx`, `src/components/pages/PerformancePages.tsx`.
+- **New**: `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
+- **Modified**: `src/types/safeqms.ts`, `src/context/WorkspaceDataContext.tsx`, `src/context/WorkspaceContext.tsx`, `src/domain/localHierarchyWorkspace.ts`, `src/domain/syncEngine.ts`, `src/components/ui/Badge.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/GoalsKpisHubPage.tsx`, `src/components/pages/PerformancePages.tsx`.
 
 ## Proposed Future Decisions (Shared Firestore Workspaces)
 
@@ -74,4 +85,5 @@ Before enabling new X-Matrix / Catchball / approval writes in shared Firestore w
 2. Decide whether legacy flat goals without `unitId` should be mapped manually via the read-only legacy mapping auditor or left read-only.
 3. Decide whether stale-revision conflicts on Catchball/approvals and missing primary owners should become server-enforced blocking rules in Firestore.
 4. Run the Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) in an environment with Java installed, and verify desktop + mobile (320–390 px) visually in a real browser.
+
 

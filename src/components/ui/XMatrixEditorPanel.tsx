@@ -18,7 +18,12 @@ import {
   useWorkspace,
 } from '../../context/WorkspaceDataContext';
 import type { CatchballThread, GoalHorizon, Initiative } from '../../types/safeqms';
-import { buildOrgHierarchyIndex, getUnitBreadcrumb, isOrgWideRole } from '../../domain/orgHierarchy';
+import {
+  buildOrgHierarchyIndex,
+  getUnitAncestors,
+  getUnitBreadcrumb,
+  isOrgWideRole,
+} from '../../domain/orgHierarchy';
 import {
   type MatrixCompletenessCheck,
   type MatrixEditorStep,
@@ -301,6 +306,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   );
   const parentCandidates = allHierarchyGoals.filter((g) => g.id !== goalId);
 
+  const activeGoal = goalId ? allHierarchyGoals.find((g) => g.id === goalId) : undefined;
   const activeGoalCatchballs: CatchballThread[] = goalId
     ? catchballs.filter((c) => c.goal === goalId && cbCanRead(c, goals, activeRole))
     : [];
@@ -324,11 +330,21 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       return;
     }
 
+    const allowedReadableUnitIds = hierarchyData
+      ? new Set<string>([
+          ...hierarchyData.assignedUnitIds,
+          ...(hierarchyData.contextAncestorUnitIds || []),
+          ...hierarchyData.assignedUnitIds.flatMap((uid) =>
+            getUnitAncestors(index, uid).map((a) => a.id)
+          ),
+        ])
+      : undefined;
+
     const parentCheck = validateGoalParentLink({
       goalId: goalId || '__new__',
       parentGoalId: goalParentId || undefined,
       allGoals: allHierarchyGoals,
-      authorizedReadableUnitIds: hierarchyData ? new Set(hierarchyData.assignedUnitIds) : undefined,
+      authorizedReadableUnitIds: allowedReadableUnitIds,
       hasOrgWideAccess: isOrgWideRole(activeRole),
     });
     if (!parentCheck.ok) {
@@ -397,7 +413,12 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
         setDirty(false);
         setFeedback({
           kind: 'ok',
-          text: `${t('Goal saved in local example workspace', 'Mål sparat i lokal exempelarbetsyta')}: ${res.id}`,
+          text: res.pendingApproval
+            ? t(
+                `Change saved as pending draft (Rev ${res.pendingRevision}). The previously approved goal stays active until formally approved.`,
+                `Ändringen sparades som utkast (rev ${res.pendingRevision}) för godkännande. Tidigare godkänt mål fortsätter gälla tills den nya revisionen godkänns.`
+              )
+            : t('Goal saved in local example workspace.', 'Målet har sparats i den lokala exempelarbetsytan.'),
         });
       } else {
         setFeedback({ kind: 'err', text: res.error || t('Could not save goal.', 'Kunde inte spara målet.') });
@@ -432,7 +453,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       if (res.ok && res.id) {
         setInitId(res.id);
         setDirty(false);
-        setFeedback({ kind: 'ok', text: `${t('Initiative linked', 'Initiativ kopplat')}: ${res.id}` });
+        setFeedback({ kind: 'ok', text: t('Initiative saved and linked to the goal.', 'Initiativet har sparats och kopplats till målet.') });
       } else {
         setFeedback({ kind: 'err', text: res.error || t('Could not save initiative.', 'Kunde inte spara initiativ.') });
       }
@@ -507,7 +528,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
           setSelectedSeriesId(created);
           setKpiMode('existing');
           setDirty(false);
-          setFeedback({ kind: 'ok', text: `${t('KPI created and bound', 'KPI skapad och kopplad')}: ${created}` });
+          setFeedback({ kind: 'ok', text: t('KPI created and bound to this unit goal.', 'KPI har skapats och kopplats till enhetens mål.') });
         }
       }
     } finally {
@@ -564,7 +585,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       });
       if (id) {
         setCbReason('');
-        setFeedback({ kind: 'ok', text: `${t('Catchball proposal created', 'Catchball-förslag skapat')}: ${id}` });
+        setFeedback({ kind: 'ok', text: t('Catchball proposal sent.', 'Catchball-förslag skickat.') });
       }
     } finally {
       setSaving(false);
@@ -621,9 +642,11 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
         <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-[var(--ink)] truncate">
-              {goalId
-                ? `${t('Plan & Edit', 'Planera & redigera')} · ${goalId}`
-                : t('Add to X-Matrix Plan', 'Lägg till i X-Matrix')}
+              {activeGoal
+                ? activeGoal.title
+                : goalId
+                  ? t('Plan & Edit Goal', 'Planera & redigera mål')
+                  : t('Add to X-Matrix Plan', 'Lägg till i X-Matrix')}
             </h2>
             <p className="text-[11px] text-[var(--muted)] truncate">
               {units.length > 0 && goalUnitId ? getUnitBreadcrumb(index, goalUnitId) : t('Local planning editor', 'Lokal planeringsredigerare')}
@@ -775,6 +798,46 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
           </div>
         )}
 
+        {/* Active Approved Revision Protection Notice */}
+        {activeGoal && activeGoal.approval === 'Approved' && (
+          <div
+            data-testid="xmatrix-revision-banner"
+            className={`mx-4 mt-3 rounded-lg border p-3 text-xs space-y-1 ${
+              activeGoal.pendingRevision?.status === 'Pending'
+                ? 'border-amber-600/35 bg-amber-500/10 text-amber-950 dark:text-amber-100'
+                : 'border-emerald-600/25 bg-emerald-600/8 text-emerald-950 dark:text-emerald-100'
+            }`}
+          >
+            <div className="font-semibold flex flex-wrap items-center justify-between gap-1">
+              <span>
+                {t('Active approved goal', 'Aktivt godkänt mål')} · Rev {activeGoal.revision || 1}
+              </span>
+              {activeGoal.target !== undefined && (
+                <span className="font-mono tabular-nums">
+                  {activeGoal.target} {activeGoal.unit || ''}
+                </span>
+              )}
+            </div>
+            {activeGoal.pendingRevision?.status === 'Pending' ? (
+              <div className="text-[11px] opacity-90">
+                {t('Pending change draft', 'Begärd ändring (utkast)')} · Rev {activeGoal.pendingRevision.revision}:{' '}
+                <strong>
+                  {activeGoal.pendingRevision.changes.target ?? '—'}{' '}
+                  {activeGoal.pendingRevision.changes.unit || activeGoal.unit || ''}
+                </strong>{' '}
+                — {t('awaiting formal approval. Previous approved target stays active.', 'inväntar formellt godkännande. Tidigare godkänt mål fortsätter gälla.')}
+              </div>
+            ) : (
+              <div className="text-[11px] opacity-85">
+                {t(
+                  'Saving edits to an approved goal creates a new draft revision for formal approval.',
+                  'Om du ändrar ett godkänt mål skapas ett nytt utkast (nästa revision) som kräver godkännande.'
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-5 text-xs">
           {tab === 'editor' ? (
@@ -842,7 +905,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <option value="">{t('— None selected —', '— Ingen vald —')}</option>
                       {strategyCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.id} · {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                          {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
                         </option>
                       ))}
                     </select>
@@ -865,7 +928,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <option value="">{t('— Top level (no parent) —', '— Toppnivå (inget överordnat mål) —')}</option>
                       {parentCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.id} · {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                          {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
                         </option>
                       ))}
                     </select>
@@ -1145,7 +1208,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                           const def = kpiDefs.find((d) => d.id === s.definitionId);
                           return (
                             <option key={s.id} value={s.id}>
-                              {def?.code || s.definitionId} · {def?.name || s.id} ({def?.unit || ''}, {s.year})
+                              {def?.name || def?.code || t('Unit KPI', 'Enhets-KPI')} ({def?.unit || ''}, {s.year})
                             </option>
                           );
                         })}
@@ -1384,8 +1447,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <div key={cb.id} className="rounded-lg border border-[var(--border-strong)] p-3.5 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="font-mono text-[11px] font-bold text-teal-700 dark:text-teal-400">
-                              {cb.id} · Rev {cb.revision ?? 1}
+                            <div className="text-[11px] font-bold text-teal-700 dark:text-teal-400">
+                              {t('Negotiation', 'Förhandling')} · Rev {cb.revision ?? 1}
                             </div>
                             <div className="font-semibold text-[var(--ink)]">
                               {turnRole
@@ -1480,7 +1543,10 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       {activeGoalApprovals.map((app) => (
                         <div key={app.id} className="rounded-lg border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2">
                           <div className="space-y-0.5">
-                            <div className="font-mono text-[11px] font-bold">{app.id} · Rev {app.revision ?? 1}</div>
+                            <div className="text-[11px] font-bold">
+                              {t('Revision', 'Revision')} {app.revision ?? 1}
+                              {app.proposedTarget !== undefined ? ` · ${t('Target', 'Mål')}: ${app.proposedTarget}` : ''}
+                            </div>
                             <StatusBadge label={tStatus(app.status)} />
                           </div>
                           {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (

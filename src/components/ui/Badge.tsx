@@ -139,11 +139,16 @@ export const SqdcStrip: React.FC<{
   );
 };
 
-export const Card: React.FC<{
-  children: React.ReactNode;
-  className?: string;
-}> = ({ children, className = '' }) => (
-  <div className={`rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--card-shadow)] ${className}`}>
+export const Card: React.FC<
+  React.HTMLAttributes<HTMLDivElement> & {
+    children: React.ReactNode;
+    className?: string;
+  }
+> = ({ children, className = '', ...rest }) => (
+  <div
+    {...rest}
+    className={`rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--card-shadow)] ${className}`}
+  >
     {children}
   </div>
 );

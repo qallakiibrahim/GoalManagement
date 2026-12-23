@@ -168,6 +168,44 @@ export type GoalHorizon = 'strategic' | 'annual';
 
 export type LocalExampleScenario = 'default_9' | 'oee_smed';
 
+export interface PendingGoalRevision {
+  revision: number;
+  status: 'Pending' | 'Rejected';
+  requestedBy: string;
+  requestedAt: string;
+  reason?: string;
+  changes: {
+    title?: string;
+    horizon?: GoalHorizon;
+    year?: string;
+    endYear?: string;
+    parentGoalId?: string;
+    alignedStrategyGoalId?: string;
+    baseline?: number;
+    target?: number;
+    unit?: string;
+    ownerName?: string;
+    kpiSeriesId?: string;
+    kpiDefinitionId?: string;
+    planWhat?: string;
+    resources?: string;
+    planDue?: string;
+    evaluation?: string;
+    isPrivate?: boolean;
+  };
+}
+
+export interface ApprovedGoalSnapshot {
+  revision: number;
+  title: string;
+  baseline?: number;
+  target?: number;
+  unit?: string;
+  resources?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
 export interface StrategicGoal extends BaseWorkspaceDoc {
   id: string;
   title: string;
@@ -196,6 +234,8 @@ export interface StrategicGoal extends BaseWorkspaceDoc {
   processRefs?: string;
   evidenceRefs?: string;
   revision: number;
+  approvedSnapshot?: ApprovedGoalSnapshot;
+  pendingRevision?: PendingGoalRevision;
 }
 
 export interface KpiMetric extends BaseWorkspaceDoc {

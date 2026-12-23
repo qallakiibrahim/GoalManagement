@@ -113,21 +113,24 @@ import {
   LOCAL_HIERARCHY_WORKSPACE_DOC,
   LOCAL_HIERARCHY_WORKSPACE_ID,
   LOCAL_ORG_UNITS,
+  LocalHierarchyScenarioBundle,
   LocalHierarchySessionState,
   applyLocalCatchballUpdate,
+  applyLocalConvertToPdcaDecision,
+  applyLocalCreateReview,
   applyLocalCreateUnitKpi,
   applyLocalDecideApproval,
+  applyLocalPrepareManagementReview,
   applyLocalSaveGoal,
   applyLocalSaveInitiative,
   applyLocalSubmitApproval,
   applyLocalUpdateKpiMonth,
   buildScopedLocalWorkspaceProjection,
-  clearLocalHierarchySessionState,
   createInitialLocalHierarchyState,
   getLocalPersonaByUid,
   isLocalHierarchyWorkspaceId,
-  loadLocalHierarchySessionState,
-  saveLocalHierarchySessionState,
+  loadLocalHierarchyBundle,
+  saveLocalHierarchyBundle,
 } from '../domain/localHierarchyWorkspace';
 import { resolveSharedReportingPeriod } from '../domain/reportingPeriod';
 import { upsertKpiOwnerLink, upsertMatrixRelation } from '../domain/planningModel';
@@ -305,8 +308,25 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return DEFAULT_LOCAL_PERSONA_UID;
     }
   });
-  const [localSessionState, setLocalSessionState] = useState<LocalHierarchySessionState>(
-    loadLocalHierarchySessionState
+  const [localBundle, setLocalBundle] = useState<LocalHierarchyScenarioBundle>(
+    loadLocalHierarchyBundle
+  );
+  const localSessionState = localBundle.scenarios[localBundle.activeScenario];
+  const setLocalSessionState = useCallback(
+    (updater: LocalHierarchySessionState | ((prev: LocalHierarchySessionState) => LocalHierarchySessionState)) => {
+      setLocalBundle((prev) => {
+        const curr = prev.scenarios[prev.activeScenario];
+        const next = typeof updater === 'function' ? updater(curr) : updater;
+        return {
+          activeScenario: next.scenario,
+          scenarios: {
+            ...prev.scenarios,
+            [next.scenario]: next,
+          },
+        };
+      });
+    },
+    []
   );
   const [sharedReportingMonth, setSharedReportingMonth] = useState<number>(
     () => resolveSharedReportingPeriod().monthIndex
@@ -334,8 +354,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [localPersonaUid]);
 
   useEffect(() => {
-    saveLocalHierarchySessionState(localSessionState);
-  }, [localSessionState]);
+    saveLocalHierarchyBundle(localBundle);
+  }, [localBundle]);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -923,22 +943,38 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const resetLocalExampleWorkspace = useCallback(() => {
-    clearLocalHierarchySessionState();
     clearLocalMatrixTransientState();
-    setLocalSessionState((prev) => createInitialLocalHierarchyState(prev.scenario));
-    toast('Exempeldata återställda till ursprungligt läge.', 'info');
+    setLocalBundle((prev) => {
+      const scenario = prev.activeScenario;
+      const fresh = createInitialLocalHierarchyState(scenario);
+      const next: LocalHierarchyScenarioBundle = {
+        activeScenario: scenario,
+        scenarios: {
+          ...prev.scenarios,
+          [scenario]: fresh,
+        },
+      };
+      saveLocalHierarchyBundle(next);
+      return next;
+    });
+    toast('Exempeldata för aktivt scenario återställda till ursprungligt läge.', 'info');
   }, [clearLocalMatrixTransientState, toast]);
 
   const switchLocalExampleScenario = useCallback(
     (scenario: LocalExampleScenario) => {
       clearLocalMatrixTransientState();
-      const next = createInitialLocalHierarchyState(scenario);
-      setLocalSessionState(next);
-      saveLocalHierarchySessionState(next);
+      setLocalBundle((prev) => {
+        const next: LocalHierarchyScenarioBundle = {
+          activeScenario: scenario,
+          scenarios: prev.scenarios,
+        };
+        saveLocalHierarchyBundle(next);
+        return next;
+      });
       toast(
         scenario === 'oee_smed'
-          ? 'Bytte till scenariot OEE 85 % & SMED (lokal exempeldata).'
-          : 'Bytte till standardexemplet med 9 unika mål (lokal exempeldata).',
+          ? 'Bytte till scenariot OEE 85 % & SMED (sparade ändringar bevaras per scenario).'
+          : 'Bytte till standardexemplet med 9 unika mål (sparade ändringar bevaras per scenario).',
         'info'
       );
     },
@@ -4051,10 +4087,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, error: res.error };
       }
       setLocalSessionState(res.next);
-      toast('Mål sparat i lokal exempelarbetsyta.', 'success');
-      return { ok: true, id: res.id };
+      toast(
+        res.pendingApproval
+          ? `Ändringsutkast (rev ${res.pendingRevision}) sparat för godkännande. Tidigare godkänt mål fortsätter gälla.`
+          : 'Mål sparat i lokal exempelarbetsyta.',
+        res.pendingApproval ? 'info' : 'success'
+      );
+      return {
+        ok: true,
+        id: res.id,
+        pendingApproval: res.pendingApproval,
+        pendingRevision: res.pendingRevision,
+      };
     },
-    [localSessionState, activeLocalPersona, toast]
+    [localSessionState, activeLocalPersona, setLocalSessionState, toast]
   );
 
   const localSaveInitiative = useCallback(
@@ -4659,8 +4705,71 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       resolveBlocker: localResolveBlocker,
       reopenBlocker: localReopenBlocker,
-      convertToPdcaDecision: localNoopNullAsync,
-      createReview: localNoopNullAsync,
+      convertToPdcaDecision: async (blockerId, targetType, targetId, fixedReviewId) => {
+        if (role === 'Basic user' || role === 'Auditor') {
+          toast('Endast ledning eller avdelningschef kan skapa PDCA-beslut.', 'error');
+          return null;
+        }
+        const b = blockerId ? localSessionState.blockers.find((x) => x.blocker.id === blockerId)?.blocker : undefined;
+        const info = blockerTargetInfo(targetType, targetId, {
+          goals: localProjection.legacyGoals,
+          kpis: localProjection.legacyKpis,
+          initiatives: localProjection.legacyInitiatives,
+          projects: localProjection.legacyProjects,
+        });
+        const defaultDue = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+        const defaultText = b
+          ? b.neededAction
+          : `Hantera avvikelse för ${info.title} och verifiera effekt`;
+        const scopedMatch = fixedReviewId
+          ? localSessionState.reviews.find((r) => r.id === fixedReviewId)
+          : localSessionState.reviews.find((r) => r.scope === info.scope) || localSessionState.reviews[0];
+        const reviewsList = (fixedReviewId
+          ? localSessionState.reviews.filter((r) => r.id === fixedReviewId)
+          : [...localSessionState.reviews].reverse()
+        ).map((r) => ({
+          id: r.id,
+          label: `${r.title} (${r.scope})`,
+        }));
+        const modalRes = await showModal({
+          type: 'pdcaDecision',
+          title: 'Omvandla till PDCA-beslut',
+          message: 'Skapa ett spårbart åtgärdsbeslut kopplat till detta hinder eller denna KPI-avvikelse.',
+          itemLabel: b ? `${info.title} — ${b.summary}` : info.title,
+          reviewsList,
+          defaultReviewId: scopedMatch?.id || '__new__',
+          defaultValue: defaultText,
+          defaultOwner: b?.owner || info.owner,
+          defaultDue,
+        });
+        if (!modalRes) return null;
+        const res = applyLocalConvertToPdcaDecision(localSessionState, activeLocalPersona, {
+          blockerId: blockerId || undefined,
+          targetType,
+          targetId,
+          reviewId: modalRes.reviewId,
+          text: String(modalRes.text || ''),
+          owner: String(modalRes.owner || activeLocalPersona.displayName),
+          due: String(modalRes.due || defaultDue),
+        });
+        if (!res.ok) {
+          toast(res.error, 'error');
+          return null;
+        }
+        setLocalSessionState(res.next);
+        toast('PDCA-beslut skapat i lokal exempelarbetsyta.', 'success');
+        return res.reviewId;
+      },
+      createReview: async (input) => {
+        const res = applyLocalCreateReview(localSessionState, activeLocalPersona, input);
+        if (!res.ok) {
+          toast(res.error, 'error');
+          return null;
+        }
+        setLocalSessionState(res.next);
+        toast('PDCA-genomgång skapad i lokal exempelarbetsyta.', 'success');
+        return res.id;
+      },
       toggleDecision: async (reviewId, idx) => {
         setLocalSessionState((prev) => ({
           ...prev,
@@ -4689,7 +4798,45 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }));
         toast('Beslut tillagt i PDCA-genomgång.', 'success');
       },
-      prepareManagementReview: localNoopNullAsync,
+      prepareManagementReview: async () => {
+        const tempSnap: DomainSnapshot = {
+          scope: 'Organization',
+          year: localSessionState.reportingYear,
+          activeRole: role,
+          goals: localProjection.legacyGoals,
+          kpis: localProjection.legacyKpis,
+          initiatives: localProjection.legacyInitiatives,
+          projects: localProjection.legacyProjects,
+          tasks: localProjection.legacyTasks,
+          relations: localProjection.legacyRelations,
+          kpiOwners: localProjection.legacyKpiOwners,
+          blockers: localProjection.legacyBlockers,
+          reviews: localProjection.legacyReviews,
+          catchballs: localProjection.legacyCatchballs,
+          approvals: localProjection.legacyApprovals,
+          isoStandards: ISO_EXAMPLE_CATALOG,
+          isoCatalogSource: 'SafeQMS Synthetic ISO Catalog (local)',
+          activities: localProjection.legacyActivities,
+        };
+        const m = managementSummary(tempSnap);
+        const res = applyLocalPrepareManagementReview(localSessionState, activeLocalPersona, {
+          scope: 'Organization',
+          onTrackCount: m.on.length,
+          atRiskCount: m.risk.length,
+          offTrackCount: m.off.length,
+          notMeasuredCount: m.notMeasured.length,
+          openBlockers: m.blockers,
+          incompleteGoalTitles: m.gaps.map((g) => g.title),
+          openDecisionCount: m.open.length,
+        });
+        if (!res.ok) {
+          toast(res.error, 'error');
+          return null;
+        }
+        setLocalSessionState(res.next);
+        toast('Utkast till ledningens genomgång skapat i lokal exempelarbetsyta.', 'success');
+        return res.id;
+      },
       createCatchball: async (input) => {
         if (role === 'Basic user' || role === 'Auditor') return null;
         const goal = localSessionState.goals.find((g) => g.id === input.goalId);

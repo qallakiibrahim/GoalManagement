@@ -7,6 +7,7 @@ import React, { createContext, useContext } from 'react';
 import type { User } from 'firebase/auth';
 import type {
   AppRoute,
+  ApprovedGoalSnapshot,
   CatchballThread,
   EnabledModules,
   EscalatedBlocker,
@@ -23,6 +24,7 @@ import type {
   MatrixRelation,
   PackageTier,
   PdcaReview,
+  PendingGoalRevision,
   ProjectA3,
   ProjectTask,
   PulseCard,
@@ -102,6 +104,8 @@ export interface InjectedHierarchyGoal {
   planDue?: string;
   evaluation?: string;
   revision?: number;
+  approvedSnapshot?: ApprovedGoalSnapshot;
+  pendingRevision?: PendingGoalRevision;
 }
 
 export interface InjectedHierarchyTask {
@@ -267,7 +271,7 @@ export interface WorkspaceContextValue {
     planDue?: string;
     evaluation?: string;
     isPrivate?: boolean;
-  }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+  }) => Promise<{ ok: boolean; id?: string; error?: string; pendingApproval?: boolean; pendingRevision?: number }>;
   /** Save/update local initiative linked to a goal ID with optional strength. */
   saveLocalInitiative?: (input: {
     id?: string;
