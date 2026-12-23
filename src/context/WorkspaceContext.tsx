@@ -115,6 +115,7 @@ import {
   LOCAL_ORG_UNITS,
   LocalHierarchyScenarioBundle,
   LocalHierarchySessionState,
+  applyLocalAlignKpiFutureTargets,
   applyLocalCatchballUpdate,
   applyLocalConvertToPdcaDecision,
   applyLocalCreateReview,
@@ -4303,6 +4304,31 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [localSessionState, activeLocalPersona, toast]
   );
 
+  const localAlignKpiFutureTargets = useCallback(
+    async (
+      input: Parameters<NonNullable<WorkspaceContextValue['alignLocalKpiFutureTargets']>>[0]
+    ) => {
+      const res = applyLocalAlignKpiFutureTargets(localSessionState, activeLocalPersona, input);
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return { ok: false, error: res.error };
+      }
+      setLocalSessionState(res.next);
+      toast(
+        res.updatedMonthIndices.length > 0
+          ? `Uppdaterade ${res.updatedMonthIndices.length} framtida periodmål i KPI-planen. Historiska värden och utfall bevarades.`
+          : 'Inga framtida periodmål behövde ändras.',
+        'success'
+      );
+      return {
+        ok: true,
+        updatedMonthIndices: res.updatedMonthIndices,
+        skippedHistoricalMonthIndices: res.skippedHistoricalMonthIndices,
+      };
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
   const localNoopAsync = useCallback(async () => {}, []);
   const localNoopNullAsync = useCallback(async () => null, []);
   const localNoopFalseAsync = useCallback(async () => false, []);
@@ -4361,6 +4387,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       localNotificationIntents: localSessionState.notificationIntents,
       bindLocalGoalKpi: localBindGoalKpi,
       createLocalUnitKpi: localCreateUnitKpi,
+      alignLocalKpiFutureTargets: localAlignKpiFutureTargets,
       saveLocalHierarchyGoal: localSaveHierarchyGoal,
       saveLocalInitiative: localSaveInitiative,
       counterCatchballWithValues: localCounterCatchballWithValues,

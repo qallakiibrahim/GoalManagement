@@ -252,6 +252,20 @@ export interface WorkspaceContextValue {
     initialActual?: number | null;
     year?: string;
   }) => Promise<string | null>;
+  /** Explicitly aligns unmeasured future KPI monthly targets to an approved goal target (never overwrites history or other goals). */
+  alignLocalKpiFutureTargets?: (input: {
+    goalId: string;
+    seriesId: string;
+    fromMonthIndex: number;
+    newTarget?: number;
+    allowSharedSeries?: boolean;
+    note?: string;
+  }) => Promise<{
+    ok: boolean;
+    updatedMonthIndices?: number[];
+    skippedHistoricalMonthIndices?: number[];
+    error?: string;
+  }>;
   /** Save local hierarchy goal with full Hoshin fields & validation (returns saved goal ID or null). */
   saveLocalHierarchyGoal?: (input: {
     id?: string;

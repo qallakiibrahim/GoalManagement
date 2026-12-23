@@ -38,7 +38,13 @@ import {
   validateGoalParentLink,
   validateStrategicAlignmentLink,
 } from '../../domain/planningModel';
-import { formatPeriodLabel, parseDecimalInput } from '../../domain/reportingPeriod';
+import {
+  analyzeGoalKpiTargetAlignment,
+  formatMonthName,
+  formatPeriodLabel,
+  parseDecimalInput,
+  resolveFirstEditableFutureMonth,
+} from '../../domain/reportingPeriod';
 import { cbCanAct, cbCanRead, cbTurn } from '../../domain/syncEngine';
 import { StatusBadge } from './Badge';
 
@@ -407,6 +413,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
     saveLocalInitiative,
     createLocalUnitKpi,
     bindLocalGoalKpi,
+    alignLocalKpiFutureTargets,
     setKpiOwnerStrength,
     createCatchball,
     counterCatchballWithValues,
@@ -459,6 +466,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   const [newKpiTarget, setNewKpiTarget] = useState('');
   const [newKpiTolerance, setNewKpiTolerance] = useState('2');
   const [newKpiInitialActual, setNewKpiInitialActual] = useState('');
+  const [alignFromMonth, setAlignFromMonth] = useState<number>(Math.min(11, Math.max(0, reportingMonth)));
+  const [allowSharedConfirm, setAllowSharedConfirm] = useState(false);
 
   // Owner fields
   const [primaryOwnerName, setPrimaryOwnerName] = useState('');
@@ -621,6 +630,18 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
     return () => document.removeEventListener('keydown', handleKey);
   });
 
+  const activeGoal = goalId ? allHierarchyGoals.find((g) => g.id === goalId) : undefined;
+  const activeGoalSeries = activeGoal?.kpiSeriesId
+    ? kpiSeries.find((s) => s.id === activeGoal.kpiSeriesId)
+    : undefined;
+
+  useEffect(() => {
+    if (!activeGoalSeries) return;
+    const firstOpen = resolveFirstEditableFutureMonth(activeGoalSeries.values, reportingMonth);
+    setAlignFromMonth(firstOpen < 12 ? firstOpen : Math.min(11, Math.max(0, reportingMonth)));
+    setAllowSharedConfirm(false);
+  }, [activeGoal?.id, activeGoalSeries?.id, reportingMonth]);
+
   if (!open) return null;
 
   const sameUnitSeries = kpiSeries.filter((s) => s.unitId === goalUnitId);
@@ -629,7 +650,41 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   );
   const parentCandidates = allHierarchyGoals.filter((g) => g.id !== goalId);
 
-  const activeGoal = goalId ? allHierarchyGoals.find((g) => g.id === goalId) : undefined;
+  const activeGoalKpiDef = activeGoalSeries
+    ? kpiDefs.find((d) => d.id === activeGoalSeries.definitionId)
+    : undefined;
+  const activeGoalSharing = activeGoalSeries
+    ? allHierarchyGoals.filter((g) => g.kpiSeriesId === activeGoalSeries.id)
+    : [];
+  const kpiPlanAlignment =
+    activeGoal && activeGoalSeries && activeGoalKpiDef
+      ? analyzeGoalKpiTargetAlignment({
+          goal: {
+            id: activeGoal.id,
+            title: activeGoal.title,
+            approval: activeGoal.approval,
+            target: activeGoal.target,
+            unit: activeGoal.unit,
+          },
+          kpi: {
+            values: activeGoalSeries.values,
+            targets: activeGoalSeries.targets,
+            direction: activeGoalKpiDef.direction,
+            tolerance: activeGoalKpiDef.tolerance,
+            unit: activeGoalKpiDef.unit,
+          },
+          selectedMonthIndex: reportingMonth,
+          fromMonthIndex: alignFromMonth,
+          sharingGoals: activeGoalSharing.map((g) => ({
+            id: g.id,
+            title: g.title,
+            approval: g.approval,
+            target: g.target,
+            unit: g.unit,
+          })),
+        })
+      : null;
+
   const activeGoalCatchballs: CatchballThread[] = goalId
     ? catchballs.filter((c) => c.goal === goalId && cbCanRead(c, goals, activeRole))
     : [];
@@ -853,6 +908,50 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
           setDirty(false);
           setFeedback({ kind: 'ok', text: t('KPI created and bound to this unit goal.', 'KPI har skapats och kopplats till enhetens mål.') });
         }
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAlignKpiPlan = async () => {
+    if (!canWrite || saving || !activeGoal || !activeGoalSeries || !kpiPlanAlignment) return;
+    if (!alignLocalKpiFutureTargets) {
+      setFeedback({
+        kind: 'err',
+        text: t(
+          'KPI plan alignment is enabled only in the local example workspace.',
+          'Justering av KPI-plan är bara aktiverad i den lokala exempelarbetsytan.'
+        ),
+      });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await alignLocalKpiFutureTargets({
+        goalId: activeGoal.id,
+        seriesId: activeGoalSeries.id,
+        fromMonthIndex: alignFromMonth,
+        allowSharedSeries: kpiPlanAlignment.isSharedSeries ? allowSharedConfirm : undefined,
+      });
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: res.error || t('Could not update KPI plan.', 'Kunde inte uppdatera KPI-planen.') });
+      } else {
+        const count = res.updatedMonthIndices?.length || 0;
+        setFeedback({
+          kind: 'ok',
+          text:
+            count > 0
+              ? t(
+                  `Updated ${count} future KPI period target(s). Historical targets, actuals, and other goals were preserved.`,
+                  `Uppdaterade ${count} framtida periodmål i KPI-planen. Historiska mål, utfall och andra mål bevarades.`
+                )
+              : t(
+                  'No future unmeasured periods needed updating.',
+                  'Inga framtida omätta perioder behövde uppdateras.'
+                ),
+        });
       }
     } finally {
       setSaving(false);
@@ -1644,6 +1743,157 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <Check className="w-3.5 h-3.5" />
                       <span>{kpiMode === 'new' ? t('Create & bind KPI', 'Skapa & koppla KPI') : t('Bind selected KPI', 'Koppla vald KPI')}</span>
                     </button>
+                  )}
+
+                  {/* Explicit review & alignment of future KPI monthly targets vs approved annual goal */}
+                  {activeGoal && activeGoalSeries && activeGoalKpiDef && kpiPlanAlignment && activeGoal.approval === 'Approved' && (
+                    <div
+                      data-testid="editor-kpi-plan-review"
+                      className={`rounded-lg border p-3 space-y-2.5 text-[11px] ${
+                        kpiPlanAlignment.needsReview
+                          ? 'border-amber-600/40 bg-amber-500/8'
+                          : 'border-emerald-600/30 bg-emerald-600/6'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-bold text-[var(--ink)] flex items-center gap-1.5">
+                          {kpiPlanAlignment.needsReview ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                          )}
+                          {t('Approved goal vs. KPI monthly plan', 'Godkänt årsmål mot KPI-månadsplan')}
+                        </span>
+                        <span className="text-[10px] font-semibold text-[var(--muted)]">
+                          {kpiPlanAlignment.needsReview
+                            ? t('Review needed', 'Behöver granskas')
+                            : t('Aligned', 'I synk')}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 tabular-nums">
+                        <div className="rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5">
+                          <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                            {t('Approved year target', 'Godkänt årsmål')} (Rev {activeGoal.revision || 1})
+                          </div>
+                          <div className="font-bold text-[var(--ink)]">
+                            {kpiPlanAlignment.approvedGoalTarget ?? '—'} {kpiPlanAlignment.approvedGoalUnit}
+                          </div>
+                        </div>
+                        <div className="rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5">
+                          <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                            {t('Current KPI plan (year-end)', 'KPI-plan (årsslut)')}
+                          </div>
+                          <div className="font-bold text-[var(--ink)]">
+                            {kpiPlanAlignment.kpiEndOfYearTarget ?? '—'} {kpiPlanAlignment.kpiUnit}
+                            <span className="font-normal text-[var(--muted)]">
+                              {' '}({t('selected month', 'vald månad')}: {kpiPlanAlignment.kpiSelectedMonthTarget ?? '—'} {kpiPlanAlignment.kpiUnit})
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {kpiPlanAlignment.unitMismatch && (
+                        <div className="rounded border border-rose-600/35 bg-rose-600/10 px-2 py-1.5 text-rose-900 dark:text-rose-200 font-medium">
+                          {t(
+                            `Cannot align automatically: approved goal unit (${kpiPlanAlignment.approvedGoalUnit}) differs from KPI unit (${kpiPlanAlignment.kpiUnit}).`,
+                            `Kan inte justeras automatiskt: godkänt mål använder ${kpiPlanAlignment.approvedGoalUnit} medan KPI-serien använder ${kpiPlanAlignment.kpiUnit}.`
+                          )}
+                        </div>
+                      )}
+
+                      {kpiPlanAlignment.isSharedSeries && (
+                        <div className="rounded border border-amber-600/35 bg-amber-500/12 px-2 py-1.5 space-y-1.5 text-amber-950 dark:text-amber-200">
+                          <div className="font-medium">
+                            {t(
+                              `Shared KPI series (${kpiPlanAlignment.sharedGoalCount} goals): ${kpiPlanAlignment.sharedGoalTitles.join(', ')}. Updating future KPI monthly targets never modifies other goals' own approved targets.`,
+                              `Delad KPI-serie (${kpiPlanAlignment.sharedGoalCount} mål): ${kpiPlanAlignment.sharedGoalTitles.join(', ')}. Uppdatering av framtida KPI-månadsmål ändrar aldrig andra måls egna godkända årsmål.`
+                            )}
+                          </div>
+                          {canWrite && (
+                            <label className="flex items-start gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                data-testid="editor-kpi-align-shared-confirm"
+                                checked={allowSharedConfirm}
+                                onChange={(e) => setAllowSharedConfirm(e.target.checked)}
+                                className="mt-0.5"
+                              />
+                              <span>
+                                {t(
+                                  'I confirm updating future unmeasured KPI periods for this shared series.',
+                                  'Jag bekräftar att framtida omätta KPI-perioder i denna delade serie ska uppdateras.'
+                                )}
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      )}
+
+                      {!kpiPlanAlignment.unitMismatch && (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex items-center gap-2 text-[11px] font-semibold text-[var(--ink)]">
+                              <span>{t('From month', 'Från månad')}:</span>
+                              <select
+                                disabled={!canWrite}
+                                data-testid="editor-kpi-align-from-month"
+                                value={alignFromMonth}
+                                onChange={(e) => setAlignFromMonth(Number(e.target.value))}
+                                className="min-h-[34px] rounded border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                              >
+                                {Array.from({ length: 12 }, (_, mIdx) => {
+                                  const hasActual = activeGoalSeries.values[mIdx] !== null && activeGoalSeries.values[mIdx] !== undefined;
+                                  return (
+                                    <option key={mIdx} value={mIdx}>
+                                      {formatMonthName(mIdx, lang, true)} {activeGoalSeries.year}
+                                      {hasActual ? ` (${t('measured · protected', 'mätt · skyddad')})` : ''}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </label>
+                          </div>
+
+                          <div className="text-[10px] text-[var(--muted)] space-y-0.5">
+                            <div>
+                              <strong>{t('Future periods to update', 'Framtida perioder att uppdatera')}:</strong>{' '}
+                              {kpiPlanAlignment.futureMismatchMonthIndices.length > 0
+                                ? kpiPlanAlignment.futureMismatchMonthIndices
+                                    .map((m) => formatMonthName(m, lang, true))
+                                    .join(', ')
+                                : t('None', 'Inga')}
+                            </div>
+                            <div>
+                              <strong>{t('Protected (earlier / measured)', 'Skyddade (tidigare / mätta)')}:</strong>{' '}
+                              {(() => {
+                                const protectedMonths = Array.from({ length: 12 }, (_, i) => i).filter(
+                                  (i) => i < alignFromMonth || activeGoalSeries.values[i] !== null && activeGoalSeries.values[i] !== undefined
+                                );
+                                return protectedMonths.length > 0
+                                  ? protectedMonths.map((m) => formatMonthName(m, lang, true)).join(', ')
+                                  : t('None', 'Inga');
+                              })()}
+                            </div>
+                          </div>
+
+                          {canWrite && kpiPlanAlignment.futureMismatchMonthIndices.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="editor-kpi-align-apply-btn"
+                              disabled={saving || (kpiPlanAlignment.isSharedSeries && !allowSharedConfirm)}
+                              onClick={() => void handleAlignKpiPlan()}
+                              className="min-h-[38px] w-full rounded-md bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              {t(
+                                `Update ${kpiPlanAlignment.futureMismatchMonthIndices.length} future KPI target(s) to ${kpiPlanAlignment.approvedGoalTarget} ${kpiPlanAlignment.approvedGoalUnit}`,
+                                `Uppdatera ${kpiPlanAlignment.futureMismatchMonthIndices.length} framtida KPI-mål till ${kpiPlanAlignment.approvedGoalTarget} ${kpiPlanAlignment.approvedGoalUnit}`
+                              )}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </section>
               )}

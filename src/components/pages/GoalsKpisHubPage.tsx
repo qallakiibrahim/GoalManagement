@@ -41,6 +41,7 @@ import {
 } from '../../domain/orgHierarchy';
 import { BackToBasicWorkLink } from './BasicWorkPage';
 import {
+  analyzeGoalKpiTargetAlignment,
   formatMonthName,
   getKpiPeriodSummary,
   parseDecimalInput,
@@ -493,6 +494,21 @@ const HierarchyGoalsKpisView: React.FC<{
                 const crumb = getUnitBreadcrumb(index, ser.unitId);
                 const isSaving = savingSeriesId === ser.id;
 
+                const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
+                const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
+                const align = approvedGoal
+                  ? analyzeGoalKpiTargetAlignment({
+                      goal: approvedGoal,
+                      kpi: seriesToMetric(def, ser),
+                      selectedMonthIndex: reportingMonth,
+                      sharingGoals: linkedGoals,
+                    })
+                  : null;
+                const displayAnnualTarget =
+                  approvedGoal && align && !align.unitMismatch
+                    ? approvedGoal.target
+                    : yearEndTarget;
+
                 return (
                   <div
                     key={ser.id}
@@ -512,8 +528,25 @@ const HierarchyGoalsKpisView: React.FC<{
                           {status.actual ?? '-'} {def.unit}
                         </strong>{' '}
                         · {t('Period target', 'Periodmål')}: {status.target ?? '-'} {def.unit} ·{' '}
-                        {t('Year target', 'Årsmål')}: {yearEndTarget ?? '-'} {def.unit} · {perf.text}
+                        {t('Year target', 'Årsmål')}: {displayAnnualTarget ?? '-'} {def.unit}
+                        {align?.needsReview ? (
+                          <>
+                            {' · '}
+                            <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                              {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
+                            </span>
+                          </>
+                        ) : null}{' '}
+                        · {perf.text}
                       </div>
+                      {align?.needsReview && (
+                        <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          {t(
+                            'KPI plan differs from approved year target — review future periods in X-Matrix.',
+                            'KPI-plan avviker från godkänt årsmål — granska framtida perioder i X-matrisen.'
+                          )}
+                        </div>
+                      )}
                     </div>
                     <form
                       noValidate
@@ -692,6 +725,20 @@ const HierarchyGoalsKpisView: React.FC<{
                 if (!def) return null;
                 const status = computeKpiStatus(seriesToMetric(def, ser));
                 const yearEndTarget = ser.targets[ser.targets.length - 1];
+                const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
+                const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
+                const align = approvedGoal
+                  ? analyzeGoalKpiTargetAlignment({
+                      goal: approvedGoal,
+                      kpi: seriesToMetric(def, ser),
+                      selectedMonthIndex: reportingMonth,
+                      sharingGoals: linkedGoals,
+                    })
+                  : null;
+                const displayAnnualTarget =
+                  approvedGoal && align && !align.unitMismatch
+                    ? approvedGoal.target
+                    : yearEndTarget;
                 return (
                   <li key={ser.id} className="py-2 flex flex-wrap justify-between gap-2">
                     <span className="font-semibold text-[var(--ink)]">
@@ -700,7 +747,15 @@ const HierarchyGoalsKpisView: React.FC<{
                     <span className="tabular-nums text-[var(--muted)]">
                       {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
                       {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
-                      {t('Year target', 'Årsmål')}: <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                      {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
+                      {align?.needsReview ? (
+                        <>
+                          {' · '}
+                          <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                            {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
+                          </span>
+                        </>
+                      ) : null}
                     </span>
                   </li>
                 );
@@ -873,6 +928,20 @@ const HierarchyGoalsKpisView: React.FC<{
               if (!def) return null;
               const sum = getKpiPeriodSummary(seriesToMetric(def, ser), reportingMonth);
               const crumb = getUnitBreadcrumb(index, ser.unitId);
+              const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
+              const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
+              const align = approvedGoal
+                ? analyzeGoalKpiTargetAlignment({
+                    goal: approvedGoal,
+                    kpi: seriesToMetric(def, ser),
+                    selectedMonthIndex: reportingMonth,
+                    sharingGoals: linkedGoals,
+                  })
+                : null;
+              const displayAnnualTarget =
+                approvedGoal && align && !align.unitMismatch
+                  ? approvedGoal.target
+                  : sum.annualTarget;
               return (
                 <li
                   key={ser.id}
@@ -887,7 +956,15 @@ const HierarchyGoalsKpisView: React.FC<{
                     {t('Actual', 'Utfall')}:{' '}
                     <strong>{sum.selectedActual ?? '-'} {def.unit}</strong> ·{' '}
                     {t('Period target', 'Periodmål')}: <strong>{sum.selectedTarget ?? '-'} {def.unit}</strong> ·{' '}
-                    {t('Year target', 'Årsmål')}: <strong>{sum.annualTarget ?? '-'} {def.unit}</strong>
+                    {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
+                    {align?.needsReview ? (
+                      <>
+                        {' · '}
+                        <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                          {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {sum.annualTarget ?? '-'} {def.unit}
+                        </span>
+                      </>
+                    ) : null}
                   </span>
                 </li>
               );

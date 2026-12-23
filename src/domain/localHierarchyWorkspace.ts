@@ -53,8 +53,10 @@ import {
 import {
   DEFAULT_EXAMPLE_PERIOD,
   type KpiCorrectionEntry,
+  clampMonthIndex,
   evaluateKpiAtMonth,
   getKpiPeriodSummary,
+  isValidMeasurement,
 } from './reportingPeriod';
 import {
   canRolePlanInUnit,
@@ -2063,6 +2065,193 @@ export function applyLocalUpdateKpiMonth(
         s.id === seriesId ? { ...s, values: nextValues, targets: nextTargets } : s
       ),
       kpiCorrectionHistory: [entry, ...state.kpiCorrectionHistory],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+/**
+ * Explicitly aligns unmeasured future monthly targets in a KPI series to a formally approved goal.
+ * - Rejects unapproved/rejected/draft goals, unauthorized roles/units, and unit mismatches.
+ * - Never overwrites historical targets (before fromMonthIndex), measured actuals, or targets on months with actuals.
+ * - Never mutates any other goal sharing the KPI series; requires explicit allowSharedSeries confirmation when shared.
+ */
+export function applyLocalAlignKpiFutureTargets(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: {
+    goalId: string;
+    seriesId: string;
+    fromMonthIndex: number;
+    newTarget?: number;
+    allowSharedSeries?: boolean;
+    note?: string;
+  }
+):
+  | {
+      ok: true;
+      next: LocalHierarchySessionState;
+      updatedMonthIndices: number[];
+      skippedHistoricalMonthIndices: number[];
+    }
+  | {
+      ok: false;
+      error: string;
+      code?:
+        | 'forbidden'
+        | 'goal_not_found'
+        | 'goal_not_approved'
+        | 'series_not_found'
+        | 'series_not_linked'
+        | 'unit_mismatch'
+        | 'invalid_target'
+        | 'shared_series_requires_confirmation';
+    } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return {
+      ok: false,
+      code: 'forbidden',
+      error: 'Din roll har läsläge och kan inte uppdatera KPI-planen.',
+    };
+  }
+  const goal = state.goals.find((g) => g.id === input.goalId);
+  if (!goal) {
+    return { ok: false, code: 'goal_not_found', error: 'Målet hittades inte.' };
+  }
+  if (goal.approval !== 'Approved') {
+    return {
+      ok: false,
+      code: 'goal_not_approved',
+      error: 'Endast formellt godkända årsmål får användas som underlag för att uppdatera KPI-planen.',
+    };
+  }
+  const ser = state.kpiSeries.find((s) => s.id === input.seriesId);
+  if (!ser) {
+    return { ok: false, code: 'series_not_found', error: 'KPI-serien hittades inte.' };
+  }
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  const access = resolvePrincipalUnitAccess(index, {
+    uid: persona.uid,
+    role: persona.safeqmsRole,
+    assignedUnitIds: persona.assignedUnitIds,
+  });
+  if (!isOrgWideRole(persona.safeqmsRole) && !access.directReadableUnitIds.has(ser.unitId)) {
+    return {
+      ok: false,
+      code: 'forbidden',
+      error: 'Saknar behörighet att uppdatera KPI-planen för denna enhet.',
+    };
+  }
+  if (goal.kpiSeriesId !== ser.id || goal.unitId !== ser.unitId) {
+    return {
+      ok: false,
+      code: 'series_not_linked',
+      error: 'KPI-serien är inte kopplad till valt mål i samma enhet.',
+    };
+  }
+  const def = state.kpiDefinitions.find((d) => d.id === ser.definitionId);
+  if (goal.unit?.trim() && def?.unit?.trim() && goal.unit.trim() !== def.unit.trim()) {
+    return {
+      ok: false,
+      code: 'unit_mismatch',
+      error: `Enheten skiljer sig mellan godkänt mål (${goal.unit}) och KPI-serien (${def.unit}). Uppdatera eller koppla rätt KPI-serie innan planen justeras.`,
+    };
+  }
+
+  const desiredTarget = input.newTarget !== undefined ? Number(input.newTarget) : Number(goal.target);
+  if (!isValidMeasurement(desiredTarget)) {
+    return {
+      ok: false,
+      code: 'invalid_target',
+      error: 'Godkänt årsmål saknar ett giltigt numeriskt värde.',
+    };
+  }
+
+  const sharingGoals = state.goals.filter((g) => g.kpiSeriesId === ser.id);
+  if (sharingGoals.length > 1 && !input.allowSharedSeries) {
+    const others = sharingGoals
+      .filter((g) => g.id !== goal.id)
+      .map((g) => g.title)
+      .join(', ');
+    return {
+      ok: false,
+      code: 'shared_series_requires_confirmation',
+      error: `KPI-serien delas med andra mål (${others}). Bekräfta uttryckligen innan framtida periodmål uppdateras — andra måls egna årsmål ändras aldrig.`,
+    };
+  }
+
+  const startIdx = clampMonthIndex(input.fromMonthIndex);
+  const nextTargets = [...ser.targets];
+  const updatedMonthIndices: number[] = [];
+  const skippedHistoricalMonthIndices: number[] = [];
+  const newHistoryEntries: KpiCorrectionEntry[] = [];
+  const changedAt = new Date().toISOString();
+  const baseNote =
+    input.note?.trim() ||
+    `Justerad framtida KPI-plan mot godkänt årsmål "${goal.title}" (rev ${goal.revision || 1}: ${desiredTarget} ${def?.unit || goal.unit || ''})`;
+
+  for (let i = 0; i < 12; i++) {
+    const hasActual = isValidMeasurement(ser.values[i]);
+    if (i < startIdx || hasActual) {
+      skippedHistoricalMonthIndices.push(i);
+      continue;
+    }
+    const prevTarget = isValidMeasurement(ser.targets[i]) ? Number(ser.targets[i]) : null;
+    if (prevTarget === desiredTarget) continue;
+    nextTargets[i] = desiredTarget;
+    updatedMonthIndices.push(i);
+    newHistoryEntries.push({
+      id: nextLocalId('KCOR'),
+      seriesId: ser.id,
+      unitId: ser.unitId,
+      year: ser.year,
+      monthIndex: i,
+      previousActual: null,
+      newActual: null,
+      previousTarget: prevTarget,
+      newTarget: desiredTarget,
+      changedByUid: persona.uid,
+      changedByName: persona.displayName,
+      changedAt,
+      note: baseNote,
+    });
+  }
+
+  if (updatedMonthIndices.length === 0) {
+    return {
+      ok: true,
+      next: state,
+      updatedMonthIndices: [],
+      skippedHistoricalMonthIndices,
+    };
+  }
+
+  const revisionSummary =
+    `KPI-plan uppdaterad för ${updatedMonthIndices.length} framtida period(er) till ${desiredTarget} ${def?.unit || goal.unit || ''} ` +
+    `(utfall och ${skippedHistoricalMonthIndices.length} historiska/mätta perioder bevarades oförändrade).` +
+    (sharingGoals.length > 1 ? ` Delad KPI-serie: ${sharingGoals.length - 1} övriga mål förblev oförändrade.` : '');
+
+  return {
+    ok: true,
+    updatedMonthIndices,
+    skippedHistoricalMonthIndices,
+    next: {
+      ...state,
+      kpiSeries: state.kpiSeries.map((s) =>
+        s.id === ser.id ? { ...s, targets: nextTargets } : s
+      ),
+      kpiCorrectionHistory: [...newHistoryEntries, ...state.kpiCorrectionHistory],
+      goalRevisions: [
+        ...state.goalRevisions,
+        {
+          id: nextLocalId('GREV'),
+          goalId: goal.id,
+          revision: goal.revision || 1,
+          at: nowIsoDate(),
+          by: persona.displayName,
+          summary: revisionSummary,
+        },
+      ],
       changeCount: state.changeCount + 1,
     },
   };

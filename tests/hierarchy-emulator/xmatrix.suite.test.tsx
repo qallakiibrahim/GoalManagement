@@ -29,6 +29,7 @@ import {
   LOCAL_HIERARCHY_WORKSPACE_ID,
   LOCAL_ORG_UNITS,
   LocalHierarchySessionState,
+  applyLocalAlignKpiFutureTargets,
   applyLocalCatchballUpdate,
   applyLocalConvertToPdcaDecision,
   applyLocalCreateReview,
@@ -528,6 +529,18 @@ const XMatrixHarness: React.FC<{
         return res.seriesId;
       }
       return null;
+    },
+    alignLocalKpiFutureTargets: async (input) => {
+      const res = applyLocalAlignKpiFutureTargets(state, persona, input);
+      if (res.ok) {
+        setState(res.next);
+        return {
+          ok: true,
+          updatedMonthIndices: res.updatedMonthIndices,
+          skippedHistoricalMonthIndices: res.skippedHistoricalMonthIndices,
+        };
+      }
+      return { ok: false, error: res.error };
     },
     authReady: true,
     user: { uid: persona.uid, displayName: persona.displayName, email: 'test@local.safeqms' } as any,
@@ -2139,6 +2152,322 @@ test('XM-29: permissions, cross-unit isolation, SV/EN localization, and reload b
   assert.equal(afterReload.scenarios.default_9.goals.length, 9);
   assert.equal(countUniqueGoalsById(afterReload.scenarios.default_9.goals), 9);
 });
+
+// -----------------------------------------------------------------------------
+// Approved Annual Goal vs Monthly KPI Plan Alignment Tests (XM-30 through XM-34)
+// -----------------------------------------------------------------------------
+
+test('XM-30: approved Catchball 30 -> 32 min immediately updates annual goal target, keeps KPI monthly plan separate, and lets owner align future periods only', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  let state = createInitialLocalHierarchyState('oee_smed');
+  const cb = state.catchballs.find((c) => c.thread.goal === 'G_SMED_PROD')!;
+
+  // 1. Catchball 30 -> 32 min + formal approval
+  const counter = applyLocalCatchballUpdate(state, dir, cb.thread.id, {
+    status: 'Awaiting director',
+    kind: 'Counterproposal',
+    text: 'Behöver 32 min under inkörning',
+    target: 32,
+    expectedRevision: cb.thread.revision,
+  });
+  assert.equal(counter.ok, true);
+  if (!counter.ok) return;
+  const sub = applyLocalSubmitApproval(counter.next, dir, 'G_SMED_PROD', cb.thread.id);
+  assert.equal(sub.ok, true);
+  if (!sub.ok) return;
+  const apr = applyLocalDecideApproval(sub.next, ceo, sub.approvalId, 'Approved', 2);
+  assert.equal(apr.ok, true);
+  if (!apr.ok) return;
+  state = apr.next;
+
+  // Goal target updated immediately; KPI actuals & historical monthly targets untouched!
+  const kpiBefore = state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!;
+  assert.equal(state.goals.find((g) => g.id === 'G_SMED_PROD')?.target, 32);
+  assert.equal(state.goals.find((g) => g.id === 'G_SMED_PROD')?.revision, 2);
+  assert.deepEqual(kpiBefore.values.slice(0, 2), [38, 35]);
+  assert.deepEqual(kpiBefore.targets.slice(0, 3), [40, 30, 30]);
+  const revCountBefore = state.goalRevisions.length;
+
+  // 2. XMatrixPage shows Godkänt årsmål: 32 min separately from KPI-plan (årsslut): 30 min + mismatch banner
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  const annualEl = await waitForSelector('[data-testid="xmatrix-goal-annual-target-G_SMED_PROD"]');
+  assert.match(annualEl.textContent || '', /32 min/);
+  const mismatchEl = await waitForSelector('[data-testid="xmatrix-kpi-plan-mismatch-G_SMED_PROD"]');
+  assert.match(mismatchEl.textContent || '', /32 min/);
+  assert.match(mismatchEl.textContent || '', /30 min/);
+
+  // 3. Click "Granska KPI-plan" -> opens Step 4 review card -> apply update for future periods only
+  const reviewBtn = await waitForSelector('[data-testid="xmatrix-review-kpi-plan-btn-G_SMED_PROD"]');
+  await act(async () => reviewBtn.click());
+  const reviewCard = await waitForSelector('[data-testid="editor-kpi-plan-review"]');
+  assert.match(reviewCard.textContent || '', /32 min/);
+  assert.match(reviewCard.textContent || '', /30 min/);
+
+  const applyBtn = await waitForSelector('[data-testid="editor-kpi-align-apply-btn"]');
+  await act(async () => applyBtn.click());
+
+  // Mismatch banner disappears on XMatrixPage once future periods align to 32 min
+  assert.equal(document.querySelector('[data-testid="xmatrix-kpi-plan-mismatch-G_SMED_PROD"]'), null);
+  await act(async () => root.unmount());
+
+  // 4. GoalsKpisHubPage (exec view) also displays approved annual goal target 32 min before alignment
+  const rExec = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialRoute="goalskpis" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  const execRow = await waitForSelector('[data-testid="gk-exec-kpi-kser_smed_changeover_upp_prod_2027"]');
+  assert.match(execRow.textContent || '', /Årsmål: 32 min|Year target: 32 min/);
+  assert.match(execRow.textContent || '', /KPI-plan \(årsslut\): 30 min|KPI plan \(year-end\): 30 min/);
+  await act(async () => rExec.unmount());
+
+  // 5. Domain-level check on align: Jan/Feb actuals & targets preserved, Mar-Dec updated, audit trail appended
+  const aligned = applyLocalAlignKpiFutureTargets(state, dir, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(aligned.ok, true);
+  if (!aligned.ok) return;
+  assert.equal(aligned.updatedMonthIndices.length, 10);
+  const kpiAfter = aligned.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!;
+  assert.deepEqual(kpiAfter.values.slice(0, 2), [38, 35]); // actuals preserved
+  assert.deepEqual(kpiAfter.targets.slice(0, 2), [40, 30]); // historical targets preserved
+  assert.ok(kpiAfter.targets.slice(2).every((t) => t === 32)); // Mar-Dec updated
+  assert.equal(aligned.next.goals.find((g) => g.id === 'G_SMED_PROD')?.revision, 2); // goal revision unchanged
+  assert.equal(aligned.next.kpiCorrectionHistory.length, state.kpiCorrectionHistory.length + 10);
+  assert.equal(aligned.next.goalRevisions.length, revCountBefore + 1);
+});
+
+test('XM-31: rejecting Catchball proposal preserves approved goal target and blocks aligning unapproved targets to KPI plan', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  let state = createInitialLocalHierarchyState('oee_smed');
+  const cb = state.catchballs.find((c) => c.thread.goal === 'G_SMED_PROD')!;
+
+  const counter = applyLocalCatchballUpdate(state, dir, cb.thread.id, {
+    status: 'Awaiting director',
+    kind: 'Counterproposal',
+    text: 'Föreslår 34 min',
+    target: 34,
+    expectedRevision: cb.thread.revision,
+  });
+  assert.equal(counter.ok, true);
+  if (!counter.ok) return;
+  const sub = applyLocalSubmitApproval(counter.next, dir, 'G_SMED_PROD', cb.thread.id);
+  assert.equal(sub.ok, true);
+  if (!sub.ok) return;
+  const rej = applyLocalDecideApproval(sub.next, ceo, sub.approvalId, 'Changes requested', 2, 'Behåll 30 min');
+  assert.equal(rej.ok, true);
+  if (!rej.ok) return;
+  state = rej.next;
+
+  assert.equal(state.goals.find((g) => g.id === 'G_SMED_PROD')?.target, 30);
+  assert.equal(state.goals.find((g) => g.id === 'G_SMED_PROD')?.revision, 1);
+  assert.deepEqual(
+    state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')?.targets.slice(0, 3),
+    [40, 30, 30]
+  );
+
+  // Unapproved goal cannot update KPI plan
+  const draftState: LocalHierarchySessionState = {
+    ...state,
+    goals: state.goals.map((g) =>
+      g.id === 'G_SMED_PROD' ? { ...g, approval: 'Pending' as const, target: 34 } : g
+    ),
+  };
+  const blocked = applyLocalAlignKpiFutureTargets(draftState, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.code, 'goal_not_approved');
+});
+
+test('XM-32: KPI future plan alignment works in both directions for lower-is-better and higher-is-better KPIs', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  let state = createInitialLocalHierarchyState('oee_smed');
+
+  // Lower-is-better: relax 30 -> 32 min, then tighten 32 -> 28 min
+  state = {
+    ...state,
+    goals: state.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 32 } : g)),
+  };
+  const relaxLower = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(relaxLower.ok, true);
+  if (!relaxLower.ok) return;
+  assert.equal(relaxLower.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')?.targets[1], 30);
+  assert.equal(relaxLower.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')?.targets[2], 32);
+
+  const tightenState: LocalHierarchySessionState = {
+    ...relaxLower.next,
+    goals: relaxLower.next.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 28 } : g)),
+  };
+  const tightenLower = applyLocalAlignKpiFutureTargets(tightenState, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 3, // protect Mar (32) as well as Jan/Feb
+  });
+  assert.equal(tightenLower.ok, true);
+  if (!tightenLower.ok) return;
+  const smedAfter = tightenLower.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!;
+  assert.deepEqual(smedAfter.targets.slice(0, 4), [40, 30, 32, 28]);
+
+  // Higher-is-better (Uppsala site OEE): tighten 75 -> 78 %, then relax 78 -> 72 %
+  let oeeState: LocalHierarchySessionState = {
+    ...tightenLower.next,
+    goals: tightenLower.next.goals.map((g) => (g.id === 'G_SMED_UPP' ? { ...g, target: 78 } : g)),
+  };
+  const tightenHigher = applyLocalAlignKpiFutureTargets(oeeState, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(tightenHigher.ok, true);
+  if (!tightenHigher.ok) return;
+  assert.equal(tightenHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')?.targets[1], 69);
+  assert.equal(tightenHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')?.targets[2], 78);
+
+  oeeState = {
+    ...tightenHigher.next,
+    goals: tightenHigher.next.goals.map((g) => (g.id === 'G_SMED_UPP' ? { ...g, target: 72 } : g)),
+  };
+  const relaxHigher = applyLocalAlignKpiFutureTargets(oeeState, ceo, {
+    goalId: 'G_SMED_UPP',
+    seriesId: 'kser_smed_oee_uppsala_2027',
+    fromMonthIndex: 4, // protect Feb (69), Mar (78)
+  });
+  assert.equal(relaxHigher.ok, true);
+  if (!relaxHigher.ok) return;
+  const oeeAfter = relaxHigher.next.kpiSeries.find((s) => s.id === 'kser_smed_oee_uppsala_2027')!;
+  assert.equal(oeeAfter.targets[1], 69);
+  assert.equal(oeeAfter.targets[2], 78);
+  assert.equal(oeeAfter.targets[4], 72);
+});
+
+test('XM-33: shared KPI series requires explicit confirmation and never modifies other goals sharing the series', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const sharedState: LocalHierarchySessionState = {
+    ...initial,
+    goals: [
+      ...initial.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 32, revision: 2 } : g)),
+      {
+        id: 'G_SMED_PROD_LINE2',
+        unitId: 'dept_uppsala_prod',
+        title: 'Ställtid Linje 2 (delad KPI)',
+        horizon: 'annual',
+        year: '2027',
+        parentGoalId: 'G_SMED_UPP',
+        baseline: 42,
+        target: 30,
+        unit: 'min',
+        ownerName: 'Karin',
+        kpiSeriesId: 'kser_smed_changeover_upp_prod_2027',
+        approval: 'Approved',
+        revision: 1,
+      },
+    ],
+  };
+
+  // Without confirmation -> rejected
+  const blocked = applyLocalAlignKpiFutureTargets(sharedState, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.code, 'shared_series_requires_confirmation');
+
+  // With confirmation -> updates KPI future months, keeps other goal untouched at 30 min rev 1
+  const confirmed = applyLocalAlignKpiFutureTargets(sharedState, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+    allowSharedSeries: true,
+  });
+  assert.equal(confirmed.ok, true);
+  if (!confirmed.ok) return;
+  const line2 = confirmed.next.goals.find((g) => g.id === 'G_SMED_PROD_LINE2')!;
+  assert.equal(line2.target, 30);
+  assert.equal(line2.revision, 1);
+  assert.equal(confirmed.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')?.targets[2], 32);
+
+  // UI check: apply button stays disabled until shared-series confirmation checkbox is ticked
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={sharedState} />
+  );
+  const reviewBtn = await waitForSelector('[data-testid="xmatrix-review-kpi-plan-btn-G_SMED_PROD"]');
+  await act(async () => reviewBtn.click());
+  const applyBtn = (await waitForSelector('[data-testid="editor-kpi-align-apply-btn"]')) as HTMLButtonElement;
+  assert.equal(applyBtn.disabled, true);
+  const checkbox = (await waitForSelector('[data-testid="editor-kpi-align-shared-confirm"]')) as HTMLInputElement;
+  await act(async () => checkbox.click());
+  assert.equal(applyBtn.disabled, false);
+  await act(async () => root.unmount());
+});
+
+test('XM-34: KPI plan alignment enforces permissions, unit matching, and keeps default_9 intact', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const basic = getLocalPersonaByUid('uid_upp_basic');
+  const auditor = getLocalPersonaByUid('uid_upp_auditor');
+  const falDir = getLocalPersonaByUid('uid_fal_dir');
+  const base = createInitialLocalHierarchyState('oee_smed');
+  const state: LocalHierarchySessionState = {
+    ...base,
+    goals: base.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 32 } : g)),
+  };
+
+  assert.equal(
+    applyLocalAlignKpiFutureTargets(state, basic, {
+      goalId: 'G_SMED_PROD',
+      seriesId: 'kser_smed_changeover_upp_prod_2027',
+      fromMonthIndex: 2,
+    }).ok,
+    false
+  );
+  assert.equal(
+    applyLocalAlignKpiFutureTargets(state, auditor, {
+      goalId: 'G_SMED_PROD',
+      seriesId: 'kser_smed_changeover_upp_prod_2027',
+      fromMonthIndex: 2,
+    }).ok,
+    false
+  );
+  assert.equal(
+    applyLocalAlignKpiFutureTargets(state, falDir, {
+      goalId: 'G_SMED_PROD',
+      seriesId: 'kser_smed_changeover_upp_prod_2027',
+      fromMonthIndex: 2,
+    }).ok,
+    false
+  );
+
+  // Unit mismatch rejected (s vs min)
+  const unitMismatchState: LocalHierarchySessionState = {
+    ...state,
+    goals: state.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, unit: 's', target: 1920 } : g)),
+  };
+  const mmRes = applyLocalAlignKpiFutureTargets(unitMismatchState, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+  });
+  assert.equal(mmRes.ok, false);
+  if (!mmRes.ok) assert.equal(mmRes.code, 'unit_mismatch');
+
+  // default_9 remains exact 9 unique goals
+  const def9 = createInitialLocalHierarchyState('default_9');
+  assert.equal(def9.goals.length, 9);
+  assert.equal(countUniqueGoalsById(def9.goals), 9);
+});
+
 
 
 

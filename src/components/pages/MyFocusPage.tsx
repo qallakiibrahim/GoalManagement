@@ -34,6 +34,7 @@ import {
   xm3Influence,
 } from '../../domain/syncEngine';
 import {
+  analyzeGoalKpiTargetAlignment,
   formatMonthName,
   formatPeriodLabel,
   getKpiPeriodSummary,
@@ -392,14 +393,52 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                             / {t('Target', 'Mål')} {mTarget ?? '—'} {def?.unit || ''}
                           </span>
                         </div>
-                        {summary.annualTarget !== null && (
-                          <div className="text-[11px] text-[var(--muted)] tabular-nums">
-                            {t('Year target', 'Årsmål')}: {summary.annualTarget} {def?.unit || ''}
-                            {summary.latestMeasuredMonthIndex !== null && summary.latestMeasuredMonthIndex !== reportingMonth
-                              ? ` · ${t('Latest', 'Senast')} (${formatPeriodLabel(ser.year, summary.latestMeasuredMonthIndex, lang, true)}): ${summary.latestMeasuredActual} ${def?.unit || ''}`
-                              : ''}
-                          </div>
-                        )}
+                        {(() => {
+                          const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
+                          const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
+                          const align = approvedGoal
+                            ? analyzeGoalKpiTargetAlignment({
+                                goal: approvedGoal,
+                                kpi: {
+                                  values: ser.values,
+                                  targets: ser.targets,
+                                  direction: def?.direction || 'higher',
+                                  tolerance: def?.tolerance || 0,
+                                  unit: def?.unit || '',
+                                },
+                                selectedMonthIndex: reportingMonth,
+                                sharingGoals: linkedGoals,
+                              })
+                            : null;
+                          const displayYearTarget =
+                            approvedGoal && align && !align.unitMismatch
+                              ? approvedGoal.target
+                              : summary.annualTarget;
+                          if (displayYearTarget === null && summary.annualTarget === null) return null;
+                          return (
+                            <div className="space-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                              <div>
+                                {t('Year target', 'Årsmål')}: <strong className="text-[var(--ink)]">{displayYearTarget} {def?.unit || ''}</strong>
+                                {align?.needsReview && summary.annualTarget !== null ? (
+                                  <span className="ml-1.5 text-amber-800 dark:text-amber-300 font-semibold">
+                                    · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {summary.annualTarget} {def?.unit || ''}
+                                  </span>
+                                ) : null}
+                                {summary.latestMeasuredMonthIndex !== null && summary.latestMeasuredMonthIndex !== reportingMonth
+                                  ? ` · ${t('Latest', 'Senast')} (${formatPeriodLabel(ser.year, summary.latestMeasuredMonthIndex, lang, true)}): ${summary.latestMeasuredActual} ${def?.unit || ''}`
+                                  : ''}
+                              </div>
+                              {align?.needsReview && (
+                                <div className="text-amber-800 dark:text-amber-300 font-medium">
+                                  {t(
+                                    'KPI plan differs from approved year target — review future periods in X-Matrix.',
+                                    'KPI-plan avviker från godkänt årsmål — granska framtida perioder i X-matrisen.'
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                       <form
                         noValidate

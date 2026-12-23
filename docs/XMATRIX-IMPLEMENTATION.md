@@ -54,10 +54,10 @@ Revision: 1 · Date: 2026-12-23 · Scope: Existing SafeQMS Goal Management proje
 
 ## Final Verification Results (2026-12-23 · Phase 8 Final Correction & Acceptance Test)
 
-### Passed Tests (45 / 45)
+### Passed Tests (50 / 50)
 - `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
 - `node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (`MA-1` through `MA-13`)
-- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **29/29 passed** (`XM-1` through `XM-29`)
+- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **34/34 passed** (`XM-1` through `XM-34`)
 
 ### Failed Tests
 - **0 failed** across all executed automated suites.
@@ -102,13 +102,19 @@ To run the isolated emulator suites against the offline `demo-safeqms-hierarchy`
 - **Phase 8 — End-to-end OEE/SMED acceptance test (`XM-26`, `XM-29`)**: Verified full chain `85 %` OEE strategy → `75 %` Uppsala annual goal → `45 → 30 min` SMED → lower-is-better KPI & primary owner → Catchball counterproposal `32 min` → formal approval (`rev 1 → rev 2`, `approvedHistory` preserves `rev 1`, `goalRevisions` strictly append-only) → off-track result (`38 min` vs `32 min`) → PDCA review & blocker conversion + linked A3 project → verified effect (`29 min` → `On track`) → bundle reload roundtrip → intact `default_9` (**9 unique goals**: 2 group, 4 Uppsala, 3 Falkenberg). Verified cross-unit isolation (Uppsala director cannot see Falkenberg private records), `Basic user` & `Auditor` write blocks, and SV/EN localization.
 - **P2/P3 — Mobile overflow guards, local PDCA handlers, connected chain view, ID cleanup & masterplan relocation (`663bf84`)**: Applied responsive guards across `AppShell.tsx` and `XMatrixPage.tsx`, wired local `createReview` / `convertToPdcaDecision` / `prepareManagementReview`, upgraded `xmatrix-chain-view`, hid raw technical IDs, and moved masterplan to `docs/SafeQMS_Gemini_Masterplan.txt`.
 
+- **Approved annual goal vs. monthly KPI plan (`XM-30..34`)**:
+  - The formally approved goal target (`goal.target` / `goal.unit`) is now the single authoritative source for **Godkänt årsmål / Year target** in `XMatrixPage` (chain view + inspector), `GoalsKpisHubPage` (director, auditor, executive), and `MyFocusPage`.
+  - Monthly KPI targets (`Periodmål` and `KPI-plan (årsslut)`) are displayed separately. When Catchball formally approves `30 min → 32 min`, the approved annual goal updates immediately (`32 min · Rev 2`) without silently overwriting historical KPI targets, actuals, or other goals sharing the KPI series.
+  - Added shared `analyzeGoalKpiTargetAlignment` (`src/domain/reportingPeriod.ts`), role/unit-guarded `applyLocalAlignKpiFutureTargets` (`src/domain/localHierarchyWorkspace.ts`), and an inline **Granska KPI-plan** review card in `XMatrixEditorPanel` Step 4.
+  - Verified both directions (`lower` and `higher`, relaxing and tightening), approval and rejection (`goal_not_approved` guard), historical/measured period protection, `unit_mismatch` block, explicit confirmation for shared KPI series (other goals stay untouched), permission boundaries (`Basic user`, `Auditor`, cross-unit), append-only `kpiCorrectionHistory`/`goalRevisions`, and intact `default_9` (**9 unique goals**).
+
 ## Remaining Deviations vs Masterplan Phases 0–8
 
 | Phase | Deviation / Remaining Item | Reason & Recommended Next Step |
 | --- | --- | --- |
-| Phases 0–8 (Backend / Rules) | New X-Matrix, Catchball, `horizon`, `alignedStrategyGoalId`, `revision`, `proposedSnapshot`, and `approvedSnapshot` writes are **active only in the local synthetic example workspace**. Shared Firestore workspaces remain read-only for the new hierarchy fields. | Intentional safety boundary (`firestore.rules` and `firebase-blueprint.json` untouched). Review and deploy rules updates separately before enabling shared writes. |
-| Phase 5 (KPI target sync) | In `oee_smed`, when a goal's approved target changes via Catchball (`30 min → 32 min`), `xmatrix-chain-view` shows the updated monthly KPI target (`38 min / 32 min`) while the KPI series's static `annualTarget` metadata line still displays `Årsmål: 30 min` unless explicitly updated on the KPI series. | Worth deciding whether formally approving a goal target should also update or flag linked KPI series `annualTarget` metadata. |
-| Phase 7 (Visual Browser QA) | Latest `ApprovalSnapshotDiff` / `HistoricalApprovalMeta` tables have automated jsdom + SV/EN coverage, but no new real Chromium screenshot pass after Phase 8 edits. | Run a quick visual check on desktop + 320/360/390 px mobile in Preview/Chromium (light/dark, SV/EN). |
+| Phases 0–8 (Backend / Rules) | New X-Matrix, Catchball, `horizon`, `alignedStrategyGoalId`, `revision`, `proposedSnapshot`, `approvedSnapshot`, and future KPI target alignment writes are **active only in the local synthetic example workspace**. Shared Firestore workspaces remain read-only for the new hierarchy fields. | Intentional safety boundary (`firestore.rules` and `firebase-blueprint.json` untouched). Review and deploy rules updates separately before enabling shared writes. |
+| Phase 5 (KPI target sync) | **Resolved locally (`XM-30..34`).** Approved goal targets govern annual targets across views while monthly KPI plans remain separate with explicit review for unmeasured future periods. | Shared Firestore rules/mutation path remains to be enabled together with Phase 5 backend rollout. |
+| Phase 7 (Visual Browser QA) | Latest `ApprovalSnapshotDiff`, `HistoricalApprovalMeta`, and KPI plan review card have automated jsdom + SV/EN coverage, but no new real Chromium screenshot pass after Phase 8 edits. | Run a quick visual check on desktop + 320/360/390 px mobile in Preview/Chromium (light/dark, SV/EN). |
 | Phase 8 (Emulator) | `test:emulator`, `test:integration`, and `test:realviews` were not executed here, and `tsc --noEmit` still reports 4 missing `@firebase/rules-unit-testing` imports in those emulator test files. | Run in an environment with Java 11+ and `tests/hierarchy-emulator` dependencies installed (commands above). |
 | Phase 8 (Delivery / Handoff) | No Git repository initialized inside this container; no screenshots exported; no GitHub push, deploy, or publish performed. | Review changed files and commit/test in external repo & CI before any release. |
 
@@ -121,7 +127,7 @@ To run the isolated emulator suites against the offline `demo-safeqms-hierarchy`
 
 Before enabling new X-Matrix / Catchball / approval writes in shared Firestore workspaces:
 1. Approve Firestore rules updates for `horizon`, `alignedStrategyGoalId`, `originUnitId`, `recipientUnitId`, `revision`, `proposedSnapshot`, and `approvedSnapshot` fields (strictly scoped by `unitId` membership and role).
-2. Decide whether approving a goal target should automatically update or prompt to update linked KPI series `annualTarget`.
+2. Enable the explicit future-period KPI plan alignment flow (`applyLocalAlignKpiFutureTargets` equivalent) in shared Firestore workspaces once rules and audit-history writes are approved.
 3. Decide whether legacy flat goals without `unitId` should be mapped manually via the read-only legacy mapping auditor or left read-only.
 4. Decide whether stale-revision conflicts on Catchball/approvals and missing primary owners should become server-enforced blocking rules in Firestore.
-5. Run the Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) with Java 11+ installed, and verify the latest Phase 8 diff tables visually in a real browser (320–1366 px).
+5. Run the Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) with Java 11+ installed, and verify the latest Phase 8 diff tables and KPI plan review card visually in a real browser (320–1366 px).

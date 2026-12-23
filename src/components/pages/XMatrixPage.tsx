@@ -20,6 +20,7 @@ import {
   runMatrixCompletenessChecks,
 } from '../../domain/planningModel';
 import {
+  analyzeGoalKpiTargetAlignment,
   evaluateKpiAtMonth,
   formatMonthName,
   formatPeriodLabel,
@@ -801,16 +802,102 @@ export const XMatrixPage: React.FC = () => {
                         ? selectedKpi?.name
                         : selection.id}
                 </div>
-                {periodSummary && selectedKpi && (
-                  <div className="text-xs tabular-nums text-[var(--muted)]">
-                    {activePeriodText}:{' '}
-                    <strong className="text-[var(--ink)]">
-                      {periodSummary.selectedActual ?? '—'} {selectedKpi.unit}
-                    </strong>{' '}
-                    / {t('Target', 'Mål')} {periodSummary.selectedTarget ?? '—'} {selectedKpi.unit} ·{' '}
-                    {t('Year target', 'Årsmål')}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
-                  </div>
-                )}
+                {isGoalNode && (() => {
+                  const selGoal = goalById(goals, selection.id);
+                  const selGoalKpi = selGoal?.kpi ? kpiById(domainSnapshot.kpis, selGoal.kpi) : undefined;
+                  if (!selGoal) return null;
+                  const align = selGoalKpi
+                    ? analyzeGoalKpiTargetAlignment({
+                        goal: selGoal,
+                        kpi: selGoalKpi,
+                        selectedMonthIndex: reportingMonth,
+                        sharingGoals: goals.filter((other) => other.kpi === selGoalKpi.id),
+                      })
+                    : null;
+                  return (
+                    <div className="space-y-1 text-xs tabular-nums text-[var(--muted)]">
+                      <div>
+                        {selGoal.approval === 'Approved'
+                          ? t('Approved year target', 'Godkänt årsmål')
+                          : t('Goal year target', 'Målvärde (årsmål)')}:{' '}
+                        <strong className="text-[var(--ink)]">
+                          {selGoal.target ?? '—'} {selGoal.unit || selGoalKpi?.unit || ''}
+                        </strong>
+                        {selGoalKpi && align && (
+                          <>
+                            {' · '}
+                            {t('KPI plan', 'KPI-plan')} ({activePeriodText}):{' '}
+                            <strong className="text-[var(--ink)]">
+                              {align.kpiSelectedMonthTarget ?? '—'} {selGoalKpi.unit}
+                            </strong>
+                            {' · '}
+                            {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {align.kpiEndOfYearTarget ?? '—'} {selGoalKpi.unit}
+                          </>
+                        )}
+                      </div>
+                      {align?.needsReview && (
+                        <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          {align.unitMismatch
+                            ? t(
+                                `Unit mismatch: approved goal uses ${align.approvedGoalUnit}, KPI plan uses ${align.kpiUnit}.`,
+                                `Enhetsavvikelse: godkänt mål använder ${align.approvedGoalUnit}, KPI-plan använder ${align.kpiUnit}.`
+                              )
+                            : t(
+                                `KPI plan differs from approved year target (${align.approvedGoalTarget} ${align.approvedGoalUnit} vs KPI plan year-end ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit}).`,
+                                `KPI-plan avviker från godkänt årsmål (${align.approvedGoalTarget} ${align.approvedGoalUnit} mot KPI-plan årsslut ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit}).`
+                              )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                {periodSummary && selectedKpi && (() => {
+                  const linkedGoals = goals.filter((other) => other.kpi === selectedKpi.id);
+                  const primaryGoal = linkedGoals.find((other) => other.approval === 'Approved') || linkedGoals[0];
+                  const align = primaryGoal
+                    ? analyzeGoalKpiTargetAlignment({
+                        goal: primaryGoal,
+                        kpi: selectedKpi,
+                        selectedMonthIndex: reportingMonth,
+                        sharingGoals: linkedGoals,
+                      })
+                    : null;
+                  return (
+                    <div className="space-y-1 text-xs tabular-nums text-[var(--muted)]">
+                      <div>
+                        {activePeriodText}:{' '}
+                        <strong className="text-[var(--ink)]">
+                          {periodSummary.selectedActual ?? '—'} {selectedKpi.unit}
+                        </strong>{' '}
+                        / {t('Period target', 'Periodmål')} {periodSummary.selectedTarget ?? '—'} {selectedKpi.unit} ·{' '}
+                        {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
+                      </div>
+                      {primaryGoal && (
+                        <div>
+                          {primaryGoal.approval === 'Approved'
+                            ? t('Approved year target', 'Godkänt årsmål')
+                            : t('Linked goal target', 'Kopplat mål')}:{' '}
+                          <strong className="text-[var(--ink)]">
+                            {primaryGoal.target ?? '—'} {primaryGoal.unit || selectedKpi.unit}
+                          </strong>
+                          {linkedGoals.length > 1 && (
+                            <span className="ml-1.5 text-amber-800 dark:text-amber-300">
+                              ({t(`shared by ${linkedGoals.length} goals`, `delas av ${linkedGoals.length} mål`)})
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {align?.needsReview && (
+                        <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          {t(
+                            'KPI plan differs from approved year target — review future periods in the editor.',
+                            'KPI-plan avviker från godkänt årsmål — granska framtida perioder i panelen.'
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {activeInfluence && (
                   <div className="text-xs text-[var(--muted)]">
                     {t('Trace:', 'Kedja:')} {activeInfluence.corp.size} {t('strategic', 'strategiska')} · {activeInfluence.annual.size} {t('annual', 'årsmål')} · {activeInfluence.initiative.size} {t('initiatives', 'initiativ')} · {activeInfluence.kpi.size} KPI · {activeInfluence.owner.size} {t('owners', 'ägare')}
@@ -1113,29 +1200,85 @@ export const XMatrixPage: React.FC = () => {
                           <span>{t('None linked yet', 'Inga kopplade ännu')}</span>
                         )}
                       </div>
-                      <div className="text-[11px] tabular-nums text-[var(--ink)] break-words">
-                        {kpi && kpiSum ? (
-                          <>
-                            <strong>{kpi.name.split(' · ')[0]}</strong> ({activePeriodText}):{' '}
-                            <span
-                              className={`font-mono font-bold ${
-                                kpiStatus === 'On track'
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : kpiStatus === 'At risk'
-                                    ? 'text-amber-700 dark:text-amber-400'
-                                    : kpiStatus === 'Off track'
-                                      ? 'text-rose-700 dark:text-rose-400'
-                                      : ''
-                              }`}
-                            >
-                              {kpiSum.selectedActual ?? '—'} {kpi.unit}
-                            </span>{' '}
-                            / {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
-                            <span className="text-[var(--muted)]">
-                              {t('Year target', 'Årsmål')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
-                            </span>
-                          </>
-                        ) : (
+                      <div className="text-[11px] tabular-nums text-[var(--ink)] break-words space-y-1">
+                        <div>
+                          <span className="text-[var(--muted)]">
+                            {g.approval === 'Approved'
+                              ? t('Approved year target', 'Godkänt årsmål')
+                              : t('Year target', 'Årsmål')}:{' '}
+                          </span>
+                          <strong data-testid={`xmatrix-goal-annual-target-${g.id}`}>
+                            {g.target ?? '—'} {g.unit || kpi?.unit || ''}
+                          </strong>
+                          {g.revision ? (
+                            <span className="text-[var(--muted)]"> · Rev {g.revision}</span>
+                          ) : null}
+                        </div>
+                        {kpi && kpiSum ? (() => {
+                          const sharingGoals = goals.filter((other) => other.kpi === kpi.id);
+                          const align = analyzeGoalKpiTargetAlignment({
+                            goal: g,
+                            kpi,
+                            selectedMonthIndex: reportingMonth,
+                            sharingGoals,
+                          });
+                          return (
+                            <>
+                              <div>
+                                <strong>{kpi.name.split(' · ')[0]}</strong> ({activePeriodText}):{' '}
+                                <span
+                                  className={`font-mono font-bold ${
+                                    kpiStatus === 'On track'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : kpiStatus === 'At risk'
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : kpiStatus === 'Off track'
+                                          ? 'text-rose-700 dark:text-rose-400'
+                                          : ''
+                                  }`}
+                                >
+                                  {kpiSum.selectedActual ?? '—'} {kpi.unit}
+                                </span>{' '}
+                                / {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
+                                <span className="text-[var(--muted)]">
+                                  {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
+                                </span>
+                              </div>
+                              {align.needsReview && (
+                                <div
+                                  data-testid={`xmatrix-kpi-plan-mismatch-${g.id}`}
+                                  className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-amber-600/35 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-950 dark:text-amber-200"
+                                >
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    {align.unitMismatch
+                                      ? t(
+                                          `KPI plan unit mismatch (${align.approvedGoalUnit} vs ${align.kpiUnit})`,
+                                          `Enhetsavvikelse i KPI-plan (${align.approvedGoalUnit} mot ${align.kpiUnit})`
+                                        )
+                                      : t(
+                                          `KPI plan differs from approved year target (${align.approvedGoalTarget} ${align.approvedGoalUnit} vs KPI plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`,
+                                          `KPI-plan avviker från godkänt årsmål (${align.approvedGoalTarget} ${align.approvedGoalUnit} mot KPI-plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`
+                                        )}
+                                    {align.isSharedSeries
+                                      ? ` · ${t(`shared by ${align.sharedGoalCount} goals`, `delas av ${align.sharedGoalCount} mål`)}`
+                                      : ''}
+                                  </span>
+                                  {canPlan && isEditableGoal && (
+                                    <button
+                                      type="button"
+                                      data-testid={`xmatrix-review-kpi-plan-btn-${g.id}`}
+                                      onClick={() => openEditor({ step: 4, tab: 'editor', goalId: g.id, seriesId: kpi.id })}
+                                      className="underline font-semibold text-amber-950 dark:text-amber-100 cursor-pointer"
+                                    >
+                                      {t('Review KPI plan', 'Granska KPI-plan')}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })() : (
                           <span className="text-amber-700 dark:text-amber-400">
                             {t('Missing unit-bound KPI', 'Saknar kopplad enhets-KPI')}
                           </span>

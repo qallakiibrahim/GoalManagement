@@ -302,3 +302,143 @@ export function resolveSharedReportingPeriod(
   }
   return { year, monthIndex: clampMonthIndex(new Date().getMonth()) };
 }
+
+export interface GoalKpiTargetAlignment {
+  aligned: boolean;
+  needsReview: boolean;
+  approvedGoalTarget: number | null;
+  approvedGoalUnit: string;
+  kpiUnit: string;
+  unitMismatch: boolean;
+  kpiSelectedMonthTarget: number | null;
+  kpiEndOfYearTarget: number | null;
+  kpiDirection: KpiMetric['direction'];
+  /** First month index >= fromMonthIndex that has no measured actual (or 12 if all filled). */
+  firstEditableMonthIndex: number;
+  /** Unmeasured months >= fromMonthIndex whose target differs from approvedGoalTarget. */
+  futureMismatchMonthIndices: number[];
+  /** Months 0..11 that have measured actuals and are protected from overwrite. */
+  measuredMonthIndices: number[];
+  /** Whether multiple goals share this KPI series. */
+  isSharedSeries: boolean;
+  sharedGoalCount: number;
+  sharedGoalTitles: string[];
+  /** Whether another goal sharing this series has a different approved target. */
+  hasSharedTargetConflict: boolean;
+}
+
+/**
+ * Finds the first month index >= startMonthIndex without a recorded actual.
+ * Returns 12 if every month from startMonthIndex through December already has an actual.
+ */
+export function resolveFirstEditableFutureMonth(
+  values: ReadonlyArray<number | null | undefined>,
+  startMonthIndex: number
+): number {
+  const start = clampMonthIndex(startMonthIndex);
+  for (let i = start; i < 12; i++) {
+    if (!isValidMeasurement(values?.[i])) return i;
+  }
+  return 12;
+}
+
+/**
+ * Compares a formally approved goal's target against its linked KPI series monthly plan.
+ * Never mutates either record; used consistently across X-Matrix, KPI Hub, and My Focus.
+ */
+export function analyzeGoalKpiTargetAlignment(params: {
+  goal: {
+    id: string;
+    title?: string;
+    approval?: string;
+    target?: number | null;
+    unit?: string;
+  };
+  kpi: Pick<KpiMetric, 'values' | 'targets' | 'direction' | 'tolerance' | 'unit'>;
+  selectedMonthIndex: number;
+  fromMonthIndex?: number;
+  sharingGoals?: ReadonlyArray<{
+    id: string;
+    title: string;
+    approval?: string;
+    target?: number | null;
+    unit?: string;
+  }>;
+}): GoalKpiTargetAlignment {
+  const { goal, kpi, selectedMonthIndex, fromMonthIndex, sharingGoals = [] } = params;
+  const approvedGoalTarget =
+    goal.approval === 'Approved' && isValidMeasurement(goal.target) ? Number(goal.target) : null;
+  const approvedGoalUnit = (goal.unit || kpi.unit || '').trim();
+  const kpiUnit = (kpi.unit || '').trim();
+  const unitMismatch =
+    approvedGoalTarget !== null &&
+    Boolean(goal.unit?.trim()) &&
+    Boolean(kpiUnit) &&
+    goal.unit!.trim() !== kpiUnit;
+
+  const summary = getKpiPeriodSummary(kpi, selectedMonthIndex);
+  const measuredMonthIndices: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    if (isValidMeasurement(kpi.values?.[i])) measuredMonthIndices.push(i);
+  }
+
+  const effectiveStart = clampMonthIndex(
+    fromMonthIndex !== undefined
+      ? fromMonthIndex
+      : resolveFirstEditableFutureMonth(kpi.values || [], selectedMonthIndex)
+  );
+  const firstEditableMonthIndex = resolveFirstEditableFutureMonth(kpi.values || [], effectiveStart);
+
+  const futureMismatchMonthIndices: number[] = [];
+  if (approvedGoalTarget !== null && !unitMismatch) {
+    for (let i = effectiveStart; i < 12; i++) {
+      if (isValidMeasurement(kpi.values?.[i])) continue; // measured months are historical/protected
+      const rawT = kpi.targets?.[i];
+      const tVal = isValidMeasurement(rawT) ? Number(rawT) : null;
+      if (tVal === null || tVal !== approvedGoalTarget) {
+        futureMismatchMonthIndices.push(i);
+      }
+    }
+  }
+
+  const otherSharingGoals = sharingGoals.filter((g) => g.id !== goal.id);
+  const isSharedSeries = otherSharingGoals.length > 0;
+  const hasSharedTargetConflict =
+    approvedGoalTarget !== null &&
+    otherSharingGoals.some(
+      (other) =>
+        other.approval === 'Approved' &&
+        isValidMeasurement(other.target) &&
+        Number(other.target) !== approvedGoalTarget
+    );
+
+  const endYearMismatch =
+    approvedGoalTarget !== null &&
+    !unitMismatch &&
+    summary.annualTarget !== null &&
+    summary.annualTarget !== approvedGoalTarget;
+
+  const needsReview =
+    approvedGoalTarget !== null &&
+    (unitMismatch || endYearMismatch || futureMismatchMonthIndices.length > 0);
+
+  return {
+    aligned: approvedGoalTarget !== null && !needsReview,
+    needsReview,
+    approvedGoalTarget,
+    approvedGoalUnit,
+    kpiUnit,
+    unitMismatch,
+    kpiSelectedMonthTarget: summary.selectedTarget,
+    kpiEndOfYearTarget: summary.annualTarget,
+    kpiDirection: kpi.direction || 'higher',
+    firstEditableMonthIndex,
+    futureMismatchMonthIndices,
+    measuredMonthIndices,
+    isSharedSeries,
+    sharedGoalCount: isSharedSeries ? otherSharingGoals.length + 1 : 1,
+    sharedGoalTitles: otherSharingGoals.map((g) => g.title),
+    hasSharedTargetConflict,
+  };
+}
+
