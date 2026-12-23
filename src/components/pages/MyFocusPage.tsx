@@ -5,9 +5,11 @@ import {
   BarChart3,
   Check,
   Compass,
+  Loader2,
   MessageSquareMore,
   Plus,
   Rocket,
+  ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
@@ -118,7 +120,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
     const def = defById.get(ser.definitionId);
     const crumb = getUnitBreadcrumb(index, ser.unitId);
     const draftKey = `${data.memberUid}:${seriesId}`;
-    const raw = (kpiDrafts[draftKey] ?? '').trim().replace(',', '.');
+    const raw = (kpiDrafts[draftKey] ?? (ser.values[1] === null || ser.values[1] === undefined ? '' : String(ser.values[1]))).trim().replace(',', '.');
     const num = Number(raw);
     if (raw === '' || !Number.isFinite(num)) {
       setFeedbackState({
@@ -158,21 +160,64 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
     }
   };
 
+  const handleBlockerStatusChange = async (
+    blockerId: string,
+    summary: string,
+    unitId: string,
+    action: 'resolve' | 'reopen'
+  ) => {
+    const crumb = getUnitBreadcrumb(index, unitId);
+    if (action === 'resolve') {
+      await resolveBlocker(blockerId);
+      setFeedbackState({
+        uid: data.memberUid,
+        kind: 'ok',
+        text: `${t('Blocker marked resolved', 'Hinder markerat som åtgärdat')}: ${summary} (${crumb}).`,
+      });
+    } else {
+      await reopenBlocker(blockerId);
+      setFeedbackState({
+        uid: data.memberUid,
+        kind: 'ok',
+        text: `${t('Blocker reopened', 'Hinder återöppnat')}: ${summary} (${crumb}).`,
+      });
+    }
+  };
+
+  if (data.assignedUnitIds.length === 0) {
+    return (
+      <div className="max-w-3xl space-y-6" data-testid="dept-zero-assignment">
+        <SectionHeader
+          title={t('My Department', 'Min avdelning')}
+          subtitle={t('No assigned department', 'Ingen tilldelad avdelning')}
+        />
+        <Card className="p-8 text-center space-y-2 border-amber-500/40 bg-amber-500/5">
+          <ShieldAlert className="w-7 h-7 mx-auto text-amber-600 dark:text-amber-400" />
+          <p className="text-sm font-semibold text-[var(--ink)]">
+            {t('No department assigned yet', 'Ingen tilldelad avdelning ännu')}
+          </p>
+          <p className="text-xs text-[var(--muted)]">
+            {t(
+              'Without an assigned department you have no access to KPIs, proposals, blockers, or goals.',
+              'Utan tilldelad avdelning visas inga nyckeltal, förslag, hinder eller mål.'
+            )}
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6" data-testid="dept-focus-page">
       <SectionHeader
         title={t('My Department', 'Min avdelning')}
-        subtitle={
-          assignedBreadcrumbs.length > 0
-            ? assignedBreadcrumbs.join(' · ')
-            : t('No department assigned', 'Ingen avdelning tilldelad')
-        }
+        subtitle={assignedBreadcrumbs.join(' · ')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => navigate('goalskpis')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
             >
               <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
               <span>{t('Goals & KPIs', 'Mål & KPI')}</span>
@@ -184,14 +229,23 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
       {feedback && (
         <div
           role={feedback.kind === 'err' ? 'alert' : 'status'}
+          aria-live={feedback.kind === 'err' ? 'assertive' : 'polite'}
           data-testid="dept-kpi-feedback"
-          className={`rounded-lg px-4 py-2.5 text-xs font-medium ${
+          className={`rounded-lg px-4 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
             feedback.kind === 'ok'
               ? 'bg-emerald-600/10 text-emerald-900 dark:text-emerald-200 border border-emerald-600/25'
               : 'bg-rose-600/10 text-rose-900 dark:text-rose-200 border border-rose-600/25'
           }`}
         >
-          {feedback.text}
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            data-testid="dept-feedback-dismiss"
+            onClick={() => setFeedbackState(null)}
+            className="min-h-[32px] px-2 rounded-md text-xs font-semibold opacity-80 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
+          >
+            {t('Dismiss', 'Stäng')}
+          </button>
         </div>
       )}
 
@@ -211,7 +265,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                 <BarChart3 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                 <span>{t('Report actuals', 'Rapportera utfall')}</span>
               </h3>
-              <span className="font-mono text-xs text-[var(--muted)]">{deptSeries.length}</span>
+              <span className="font-mono tabular-nums text-xs text-[var(--muted)]">{deptSeries.length}</span>
             </div>
             <p className="text-[11px] text-[var(--muted)]">
               {t(
@@ -232,6 +286,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                   const febTarget = ser.targets[1];
                   const draftKey = `${data.memberUid}:${ser.id}`;
                   const draft = kpiDrafts[draftKey] ?? (febVal === null || febVal === undefined ? '' : String(febVal));
+                  const isSaving = savingId === ser.id;
                   return (
                     <div
                       key={ser.id}
@@ -261,38 +316,44 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                           </span>
                         </div>
                       </div>
-                      <div className="space-y-1.5">
+                      <form
+                        noValidate
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveSeries(ser.id);
+                        }}
+                        className="space-y-1.5"
+                      >
                         <label
                           htmlFor={`dept-kpi-input-${ser.id}`}
                           className="block text-[11px] font-semibold text-[var(--ink)]"
                         >
                           {t('Actual for February', 'Utfall för februari')} {ser.year} ({def?.unit || '%'})
                         </label>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <input
                             id={`dept-kpi-input-${ser.id}`}
                             type="number"
                             step="any"
-                            aria-label={`${def?.code || ser.id} februari ${ser.year} ${crumb}`}
+                            aria-label={`${def?.code || ser.id} ${t('February', 'februari')} ${ser.year} ${crumb}`}
                             data-testid={`dept-kpi-input-${ser.id}`}
                             value={draft}
                             onChange={(e) =>
                               setKpiDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
                             }
-                            className="w-24 rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--ink)]"
+                            className="min-h-[44px] sm:min-h-[38px] w-full sm:w-28 rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                           />
                           <button
-                            type="button"
+                            type="submit"
                             data-testid={`dept-kpi-save-${ser.id}`}
-                            disabled={savingId === ser.id}
-                            onClick={() => handleSaveSeries(ser.id)}
-                            className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer disabled:opacity-60"
+                            disabled={isSaving}
+                            className="min-h-[44px] sm:min-h-[38px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>{t('Save actual', 'Spara utfall')}</span>
+                            {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                            <span>{isSaving ? t('Saving...', 'Sparar...') : t('Save actual', 'Spara utfall')}</span>
                           </button>
                         </div>
-                      </div>
+                      </form>
                     </div>
                   );
                 })}
@@ -307,7 +368,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                 <MessageSquareMore className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                 <span>{t('Respond to proposals', 'Svara på förslag')}</span>
               </h3>
-              <span className="font-mono text-xs text-[var(--muted)]">{deptCatchballs.length}</span>
+              <span className="font-mono tabular-nums text-xs text-[var(--muted)]">{deptCatchballs.length}</span>
             </div>
             <p className="text-[11px] text-[var(--muted)]">
               {t(
@@ -333,14 +394,14 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                         <div className="text-xs font-semibold text-[var(--ink)]">{cb.promptLabel}</div>
                         <StatusBadge label={tStatus(cb.status)} />
                       </div>
-                      <div className="text-[11px] text-[var(--muted)]">
+                      <div className="text-[11px] text-[var(--muted)] tabular-nums">
                         {crumb} · {t('Proposed target', 'Föreslaget målvärde')}: {cb.target} {cb.unit}
                       </div>
                       <button
                         type="button"
                         data-testid={`dept-catchball-open-${cb.id}`}
                         onClick={() => navigate('catchballitem', cb.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                        className="min-h-[44px] sm:min-h-[38px] w-full sm:w-auto inline-flex items-center justify-center gap-1 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] cursor-pointer"
                       >
                         <span>{t('Respond to proposal', 'Svara på förslag')}</span>
                         <ArrowUpRight className="w-3.5 h-3.5" />
@@ -359,7 +420,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>{t('Handle blockers', 'Hantera hinder')}</span>
               </h3>
-              <span className="font-mono text-xs text-[var(--muted)]">{deptBlockers.length}</span>
+              <span className="font-mono tabular-nums text-xs text-[var(--muted)]">{deptBlockers.length}</span>
             </div>
             <p className="text-[11px] text-[var(--muted)]">
               {t(
@@ -391,8 +452,8 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                           <button
                             type="button"
                             data-testid={`dept-blocker-resolve-${b.id}`}
-                            onClick={() => resolveBlocker(b.id)}
-                            className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                            onClick={() => void handleBlockerStatusChange(b.id, b.summary, b.unitId, 'resolve')}
+                            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>{t('Mark resolved', 'Markera åtgärdat')}</span>
@@ -401,8 +462,8 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                           <button
                             type="button"
                             data-testid={`dept-blocker-reopen-${b.id}`}
-                            onClick={() => reopenBlocker(b.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                            onClick={() => void handleBlockerStatusChange(b.id, b.summary, b.unitId, 'reopen')}
+                            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] cursor-pointer"
                           >
                             <span>{t('Reopen', 'Återöppna')}</span>
                           </button>
@@ -410,7 +471,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                         <button
                           type="button"
                           onClick={() => navigate('reviews')}
-                          className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          className="min-h-[44px] sm:min-h-[38px] inline-flex items-center px-2 rounded-md text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
                         >
                           {t('Follow-up', 'Uppföljning')} →
                         </button>

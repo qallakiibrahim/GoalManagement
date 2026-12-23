@@ -84,12 +84,12 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
         <Card className="p-6 space-y-2 border-amber-500/40 bg-amber-500/5">
           <div className="flex items-center gap-2 text-sm font-bold text-[var(--ink)]">
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{t('No unit assignment', 'Ingen enhetstilldelning')}</span>
+            <span>{t('No assigned department', 'Ingen tilldelad avdelning')}</span>
           </div>
           <p className="text-xs text-[var(--muted)]">
             {t(
-              'Your account has no assigned units. Zero records are shown and group-wide access is never granted automatically.',
-              'Ditt konto saknar tilldelade enheter. Inga poster visas och ingen automatisk koncernåtkomst ges.'
+              'Your account has no assigned departments. Zero records are shown and group-wide access is never granted automatically.',
+              'Ditt konto saknar tilldelade avdelningar. Inga poster visas och ingen automatisk koncernåtkomst ges.'
             )}
           </p>
         </Card>
@@ -155,8 +155,8 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
           isOrgWide
             ? t('Group Overview', 'Koncernöversikt')
             : isAuditor
-              ? t('Audit Readiness Overview (Read-only)', 'Revisionsöversikt (Skrivskyddad)')
-              : t('Unit Overview', 'Enhetsöversikt')
+              ? t('Audit Readiness Overview (Read-only)', 'Revisionsöversikt (Endast läsläge)')
+              : t('Department Overview', 'Avdelningsöversikt')
         }
         subtitle={
           isOrgWide
@@ -179,7 +179,7 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
             <button
               type="button"
               onClick={() => navigate('myfocus')}
-              className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
             >
               {activeRole === 'Department director'
                 ? t('My Department', 'Min avdelning')
@@ -197,7 +197,7 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
             <button
               type="button"
               onClick={() => navigate('goalskpis')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
             >
               <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
               <span>{t('Goals & KPIs', 'Mål & KPI')}</span>
@@ -252,6 +252,39 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
             if (u.parentId === site.id) siteSubtreeIds.add(u.id);
           }
           const siteOwnCount = data.allGoals.filter((g) => siteSubtreeIds.has(g.unitId)).length;
+          const isSiteSelected = activeSite?.id === site.id;
+
+          if (isOrgWide) {
+            return (
+              <button
+                key={site.id}
+                type="button"
+                data-testid={`vd-site-card-${site.id}`}
+                aria-pressed={isSiteSelected}
+                onClick={() => selectUnit(site.id)}
+                className={`text-left rounded-xl border p-4 space-y-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] ${
+                  isSiteSelected
+                    ? 'border-teal-700 bg-teal-600/8 dark:border-teal-400 dark:bg-teal-400/10'
+                    : 'border-[var(--border)] bg-[var(--surface)] hover:border-teal-600/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    {getUnitBreadcrumb(index, site.id)}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]">
+                  {siteOwnCount}
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {t('own goals', 'egna mål')} · +{orgOwnGoals.length}{' '}
+                  {t('group goals (not counted twice)', 'koncernmål (räknas inte två gånger)')}
+                </div>
+              </button>
+            );
+          }
+
           return (
             <Card key={site.id} className="p-4 space-y-1" data-testid={`vd-site-card-${site.id}`}>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
@@ -302,7 +335,7 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
                   type="button"
                   data-testid="vd-back-to-site"
                   onClick={() => selectUnit(activeSite.id)}
-                  className="min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
                 >
                   ← {t(`Back to ${activeSite.name}`, `Tillbaka till ${activeSite.name}`)}
                 </button>
@@ -312,7 +345,7 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
                   type="button"
                   data-testid="vd-back-to-org"
                   onClick={() => selectUnit(orgUnit.id)}
-                  className="min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
                 >
                   ← {orgUnit.name}
                 </button>
@@ -451,11 +484,13 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
           <div className="rounded-lg border border-[var(--border)] p-4 space-y-2" data-testid="vd-drill-own-goals">
-            <h3 className="text-xs font-bold text-[var(--ink)]">
+            <h3 className="text-xs font-bold text-[var(--ink)] tabular-nums">
               {t('Own goals', 'Egna mål')} ({drillResult.directGoals.length})
             </h3>
             {drillResult.directGoals.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">{t('None', 'Inga')}</p>
+              <p className="text-xs text-[var(--muted)]">
+                {t('No own goals at this level.', 'Inga egna mål på denna nivå.')}
+              </p>
             ) : (
               <ul className="space-y-1.5">
                 {drillResult.directGoals.map((g) => (
@@ -475,12 +510,17 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
             className="rounded-lg border border-dashed border-[var(--border-strong)] p-4 space-y-2"
             data-testid="vd-drill-parent-goals"
           >
-            <h3 className="text-xs font-bold text-[var(--ink)]">
+            <h3 className="text-xs font-bold text-[var(--ink)] tabular-nums">
               {t('Parent goals', 'Överordnade mål')} ({drillResult.parentContextGoals.length})
             </h3>
             {drillResult.parentContextGoals.length === 0 ? (
               <p className="text-xs text-[var(--muted)]">
-                {t('No parent goals above this selection.', 'Inga överordnade mål ovanför detta val.')}
+                {selectedUnit?.kind === 'organization'
+                  ? t(
+                      'Group level is the top level and has no parent goals.',
+                      'Koncernnivån är överst och har inga överordnade mål.'
+                    )
+                  : t('No parent goals above this selection.', 'Inga överordnade mål ovanför detta val.')}
               </p>
             ) : (
               <ul className="space-y-1.5">
@@ -497,12 +537,17 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
           </div>
 
           <div className="rounded-lg border border-[var(--border)] p-4 space-y-2" data-testid="vd-drill-child-goals">
-            <h3 className="text-xs font-bold text-[var(--ink)]">
+            <h3 className="text-xs font-bold text-[var(--ink)] tabular-nums">
               {t('Sub-unit goals', 'Underordnade mål')} ({drillResult.descendantGoals.length})
             </h3>
             {drillResult.descendantGoals.length === 0 ? (
               <p className="text-xs text-[var(--muted)]">
-                {t('No sub-unit goals under this selection.', 'Inga underordnade mål under detta val.')}
+                {selectedUnit?.kind === 'department'
+                  ? t(
+                      'Departments have no sub-units below them.',
+                      'Avdelningar har inga underordnade enheter.'
+                    )
+                  : t('No sub-unit goals under this selection.', 'Inga underordnade mål under detta val.')}
               </p>
             ) : (
               <ul className="space-y-1.5">
@@ -537,46 +582,52 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[var(--surface-subtle)] text-[var(--muted)] border-b border-[var(--border)]">
-              <tr>
-                <th className="px-3 py-2 font-semibold">{t('KPI', 'Nyckeltal')}</th>
-                <th className="px-3 py-2 font-semibold">{t('Plant / department', 'Anläggning / avdelning')}</th>
-                <th className="px-3 py-2 font-semibold">{t('Actual Feb 2027', 'Utfall feb 2027')}</th>
-                <th className="px-3 py-2 font-semibold">{t('Target Feb 2027', 'Mål feb 2027')}</th>
-                <th className="px-3 py-2 font-semibold">{t('Reporting', 'Rapportering')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border)]">
-              {data.kpiSeries.map((ser) => {
-                const def = defById.get(ser.definitionId);
-                return (
-                  <tr key={ser.id} data-testid={`vd-kpi-row-${ser.id}`}>
-                    <td className="px-3 py-2.5 font-semibold text-[var(--ink)]">
-                      {def?.code || ser.definitionId} · {def?.name || ser.definitionId}
-                    </td>
-                    <td className="px-3 py-2.5 text-[var(--muted)]">
-                      {getUnitBreadcrumb(index, ser.unitId)}
-                    </td>
-                    <td
-                      className="px-3 py-2.5 font-mono font-bold tabular-nums text-[var(--ink)]"
-                      data-testid={`vd-kpi-actual-${ser.id}`}
-                    >
-                      {ser.values[1] ?? '—'} {def?.unit || ''}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-[var(--muted)]">
-                      {ser.targets[1] ?? '—'} {def?.unit || ''}
-                    </td>
-                    <td className="px-3 py-2.5 text-[11px] text-[var(--muted)]">
-                      {t('Reported per unit (no auto-average)', 'Eget utfall per avdelning')}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        {data.kpiSeries.length === 0 ? (
+          <p className="text-xs text-[var(--muted)]">
+            {t('No KPIs reported yet.', 'Inga nyckeltal rapporterade ännu.')}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[var(--surface-subtle)] text-[var(--muted)] border-b border-[var(--border)]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">{t('KPI', 'Nyckeltal')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Plant / department', 'Anläggning / avdelning')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Actual Feb 2027', 'Utfall feb 2027')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Target Feb 2027', 'Mål feb 2027')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Reporting', 'Rapportering')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {data.kpiSeries.map((ser) => {
+                  const def = defById.get(ser.definitionId);
+                  return (
+                    <tr key={ser.id} data-testid={`vd-kpi-row-${ser.id}`}>
+                      <td className="px-3 py-2.5 font-semibold text-[var(--ink)]">
+                        {def?.code || ser.definitionId} · {def?.name || ser.definitionId}
+                      </td>
+                      <td className="px-3 py-2.5 text-[var(--muted)]">
+                        {getUnitBreadcrumb(index, ser.unitId)}
+                      </td>
+                      <td
+                        className="px-3 py-2.5 font-mono font-bold tabular-nums text-[var(--ink)]"
+                        data-testid={`vd-kpi-actual-${ser.id}`}
+                      >
+                        {ser.values[1] ?? '—'} {def?.unit || ''}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-[var(--muted)]">
+                        {ser.targets[1] ?? '—'} {def?.unit || ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-[11px] text-[var(--muted)]">
+                        {t('Reported per department (no auto-average)', 'Eget utfall per avdelning')}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
     </div>
   );

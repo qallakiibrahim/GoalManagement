@@ -149,11 +149,13 @@ export interface InjectedHierarchyBlocker {
 export interface LocalHierarchyPersonaOption {
   uid: string;
   label: string;
+  labelEn?: string;
   displayName: string;
   safeqmsRole: SafeQmsRole;
   assignedUnitIds: string[];
   defaultRoute: AppRoute;
   summary: string;
+  summaryEn?: string;
 }
 
 /**

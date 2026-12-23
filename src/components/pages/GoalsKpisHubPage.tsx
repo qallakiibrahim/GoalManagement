@@ -314,16 +314,18 @@ const HierarchyGoalsKpisView: React.FC<{
           <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
             {isBasic ? t('My Goals', 'Mina mål') : t('Goals & KPIs', 'Mål & KPI')}
           </h1>
-          <p className="text-sm text-[var(--muted)]">{t('No assigned unit', 'Ingen tilldelad avdelning')}</p>
+          <p className="text-sm text-[var(--muted)]">
+            {t('No assigned department', 'Ingen tilldelad avdelning')}
+          </p>
         </div>
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center space-y-2">
           <ShieldAlert className="w-7 h-7 mx-auto text-amber-600 dark:text-amber-400" />
           <p className="text-sm font-semibold text-[var(--ink)]">
-            {t('No unit assigned', 'Ingen tilldelad avdelning')}
+            {t('No department assigned yet', 'Ingen tilldelad avdelning ännu')}
           </p>
           <p className="text-xs text-[var(--muted)]">
             {t(
-              'You have no access to goals or KPIs until a unit is assigned.',
+              'You have no access to goals or KPIs until a department is assigned.',
               'Du saknar åtkomst till mål och nyckeltal tills en avdelning har tilldelats.'
             )}
           </p>
@@ -346,43 +348,73 @@ const HierarchyGoalsKpisView: React.FC<{
         </div>
 
         <section className="space-y-2">
-          <h2 className="text-sm font-semibold text-[var(--ink)]">
+          <h2 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
             {t('Goals for your department', 'Mål för din avdelning')} ({data.directGoals.length})
           </h2>
-          <ul
-            data-testid="gk-basic-direct-goals"
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
-          >
-            {data.directGoals.map((g) => (
-              <li key={g.id} data-testid={`gk-basic-direct-${g.id}`} className="px-5 py-3.5 flex justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold text-[var(--ink)]">{g.title}</div>
-                  <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
-                </div>
-                <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">{tStatus(g.approval)}</span>
-              </li>
-            ))}
-          </ul>
+          {data.directGoals.length === 0 ? (
+            <div
+              data-testid="gk-basic-direct-empty"
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-5 py-6 text-xs text-[var(--muted)]"
+            >
+              {t('No approved department goals right now.', 'Inga godkända mål för din avdelning just nu.')}
+            </div>
+          ) : (
+            <ul
+              data-testid="gk-basic-direct-goals"
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
+            >
+              {data.directGoals.map((g) => (
+                <li
+                  key={g.id}
+                  data-testid={`gk-basic-direct-${g.id}`}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--ink)]">{g.title}</div>
+                    <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
+                  </div>
+                  <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold shrink-0">
+                    {tStatus(g.approval)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-sm font-semibold text-[var(--ink)]">
+          <h2 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
             {t('Parent goals', 'Överordnade mål')} ({data.parentContextGoals.length})
           </h2>
-          <ul
-            data-testid="gk-basic-parent-goals"
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
-          >
-            {data.parentContextGoals.map((g) => (
-              <li key={g.id} data-testid={`gk-basic-parent-${g.id}`} className="px-5 py-3.5 flex justify-between gap-2">
-                <div>
-                  <div className="text-sm font-medium text-[var(--ink)]">{g.title}</div>
-                  <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
-                </div>
-                <span className="text-xs text-[var(--muted)]">{t('Parent goal', 'Överordnat mål')}</span>
-              </li>
-            ))}
-          </ul>
+          {data.parentContextGoals.length === 0 ? (
+            <div
+              data-testid="gk-basic-parent-empty"
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-5 py-6 text-xs text-[var(--muted)]"
+            >
+              {t('No parent goals above your department.', 'Inga överordnade mål ovanför din avdelning.')}
+            </div>
+          ) : (
+            <ul
+              data-testid="gk-basic-parent-goals"
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
+            >
+              {data.parentContextGoals.map((g) => (
+                <li
+                  key={g.id}
+                  data-testid={`gk-basic-parent-${g.id}`}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="text-sm font-medium text-[var(--ink)]">{g.title}</div>
+                    <div className="text-xs text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</div>
+                  </div>
+                  <span className="text-xs text-[var(--muted)] shrink-0">
+                    {t('Parent goal', 'Överordnat mål')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       </div>
     );
@@ -404,14 +436,22 @@ const HierarchyGoalsKpisView: React.FC<{
         {feedback && (
           <div
             role={feedback.tone === 'err' ? 'alert' : 'status'}
+            aria-live={feedback.tone === 'err' ? 'assertive' : 'polite'}
             data-testid="gk-director-feedback"
-            className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            className={`rounded-lg border px-4 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
               feedback.tone === 'ok'
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100'
                 : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-400/30 dark:bg-rose-400/10 dark:text-rose-100'
             }`}
           >
-            {feedback.text}
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackState(null)}
+              className="min-h-[32px] px-2 rounded-md text-xs font-semibold opacity-80 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
+            >
+              {t('Dismiss', 'Stäng')}
+            </button>
           </div>
         )}
 
@@ -431,70 +471,83 @@ const HierarchyGoalsKpisView: React.FC<{
             data-testid="gk-director-kpi-list"
             className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]"
           >
-            {unitKpiSeries.map((ser) => {
-              const def = defMap.get(ser.definitionId);
-              if (!def) return null;
-              const status = computeKpiStatus(seriesToMetric(def, ser));
-              const perf = formatGoalPerformanceText(status.label, lang);
-              const yearEndTarget = ser.targets[ser.targets.length - 1];
-              const nextPeriodIdx = getNextPeriodIndex(ser.values);
-              const periodLabel = formatPeriodLabel(nextPeriodIdx, ser.year, true);
-              const crumb = getUnitBreadcrumb(index, ser.unitId);
+            {unitKpiSeries.length === 0 ? (
+              <div className="px-5 py-6 text-xs text-[var(--muted)]">
+                {t('No KPIs linked to your department yet.', 'Inga nyckeltal kopplade till din avdelning ännu.')}
+              </div>
+            ) : (
+              unitKpiSeries.map((ser) => {
+                const def = defMap.get(ser.definitionId);
+                if (!def) return null;
+                const status = computeKpiStatus(seriesToMetric(def, ser));
+                const perf = formatGoalPerformanceText(status.label, lang);
+                const yearEndTarget = ser.targets[ser.targets.length - 1];
+                const nextPeriodIdx = getNextPeriodIndex(ser.values);
+                const periodLabel = formatPeriodLabel(nextPeriodIdx, ser.year, true);
+                const crumb = getUnitBreadcrumb(index, ser.unitId);
+                const isSaving = savingSeriesId === ser.id;
 
-              return (
-                <div
-                  key={ser.id}
-                  data-testid={`gk-kpi-series-${ser.id}`}
-                  className="p-5 flex flex-wrap items-center justify-between gap-4"
-                >
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-[var(--ink)]">
-                      {def.code} · {def.name}
+                return (
+                  <div
+                    key={ser.id}
+                    data-testid={`gk-kpi-series-${ser.id}`}
+                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="text-sm font-semibold text-[var(--ink)]">
+                        {def.code} · {def.name}
+                      </div>
+                      <div className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                        {t('Period', 'Period')}: {periodLabel} · {crumb}
+                      </div>
+                      <div className="text-xs text-[var(--muted)] tabular-nums">
+                        {t('Latest actual', 'Senaste utfall')}:{' '}
+                        <strong data-testid={`gk-kpi-actual-${ser.id}`}>
+                          {status.actual ?? '-'} {def.unit}
+                        </strong>{' '}
+                        · {t('Period target', 'Periodmål')}: {status.target ?? '-'} {def.unit} ·{' '}
+                        {t('Year target', 'Årsmål')}: {yearEndTarget ?? '-'} {def.unit} · {perf.text}
+                      </div>
                     </div>
-                    <div className="text-xs font-medium text-teal-800 dark:text-teal-300">
-                      {t('Period', 'Period')}: {periodLabel} · {crumb}
-                    </div>
-                    <div className="text-xs text-[var(--muted)]">
-                      {t('Latest actual', 'Senaste utfall')}:{' '}
-                      <strong data-testid={`gk-kpi-actual-${ser.id}`}>
-                        {status.actual ?? '-'} {def.unit}
-                      </strong>{' '}
-                      · {t('Period target', 'Periodmål')}: {status.target ?? '-'} {def.unit} ·{' '}
-                      {t('Year target', 'Årsmål')}: {yearEndTarget ?? '-'} {def.unit} · {perf.text}
-                    </div>
+                    <form
+                      noValidate
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleSaveKpiActual(ser);
+                      }}
+                      className="flex flex-col sm:flex-row sm:items-center gap-2"
+                    >
+                      <label htmlFor={`gk-kpi-input-${ser.id}`} className="text-xs font-medium text-[var(--muted)]">
+                        {t('Actual', 'Utfall')} ({periodLabel}, {def.unit})
+                      </label>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <input
+                          id={`gk-kpi-input-${ser.id}`}
+                          type="number"
+                          step="any"
+                          aria-label={`${t('Actual', 'Utfall')} ${def.code} ${periodLabel}`}
+                          data-testid={`gk-kpi-input-${ser.id}`}
+                          value={kpiDrafts[draftKey(ser.id)] ?? ''}
+                          onChange={(e) =>
+                            setKpiDrafts((prev) => ({ ...prev, [draftKey(ser.id)]: e.target.value }))
+                          }
+                          placeholder={t('New value', 'Nytt värde')}
+                          className="min-h-[44px] sm:min-h-[38px] w-full sm:w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                        />
+                        <button
+                          type="submit"
+                          data-testid={`gk-kpi-save-${ser.id}`}
+                          disabled={Boolean(savingSeriesId)}
+                          className="min-h-[44px] sm:min-h-[38px] w-full sm:w-auto rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] cursor-pointer whitespace-nowrap"
+                        >
+                          {isSaving ? t('Saving...', 'Sparar...') : t('Save actual', 'Spara utfall')}
+                        </button>
+                      </div>
+                    </form>
                   </div>
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <label htmlFor={`gk-kpi-input-${ser.id}`} className="text-xs font-medium text-[var(--muted)]">
-                      {t('Actual', 'Utfall')} ({periodLabel}, {def.unit})
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id={`gk-kpi-input-${ser.id}`}
-                        type="number"
-                        step="any"
-                        aria-label={`Utfall ${def.code} ${periodLabel}`}
-                        data-testid={`gk-kpi-input-${ser.id}`}
-                        value={kpiDrafts[draftKey(ser.id)] ?? ''}
-                        onChange={(e) =>
-                          setKpiDrafts((prev) => ({ ...prev, [draftKey(ser.id)]: e.target.value }))
-                        }
-                        placeholder={t('New value', 'Nytt värde')}
-                        className="w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
-                      />
-                      <button
-                        type="button"
-                        data-testid={`gk-kpi-save-${ser.id}`}
-                        disabled={Boolean(savingSeriesId)}
-                        onClick={() => void handleSaveKpiActual(ser)}
-                        className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        {t('Save actual', 'Spara utfall')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
 
@@ -505,31 +558,43 @@ const HierarchyGoalsKpisView: React.FC<{
             </h2>
             <div className="grid md:grid-cols-2 gap-4">
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                <h3 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
                   {t('Goals for your department', 'Mål för din avdelning')} ({directorSeparated.directGoals.length})
                 </h3>
-                <ul data-testid="gk-director-direct-goals" className="divide-y divide-[var(--border)] text-xs">
-                  {directorSeparated.directGoals.map((g) => (
-                    <li key={g.id} data-testid={`gk-dir-direct-${g.id}`} className="py-2 flex justify-between gap-2">
-                      <span>{g.title}</span>
-                      <span className="font-mono text-[var(--muted)]">{tStatus(g.approval)}</span>
-                    </li>
-                  ))}
-                </ul>
+                {directorSeparated.directGoals.length === 0 ? (
+                  <p className="text-xs text-[var(--muted)]">
+                    {t('No own goals for your department right now.', 'Inga egna mål för din avdelning just nu.')}
+                  </p>
+                ) : (
+                  <ul data-testid="gk-director-direct-goals" className="divide-y divide-[var(--border)] text-xs">
+                    {directorSeparated.directGoals.map((g) => (
+                      <li key={g.id} data-testid={`gk-dir-direct-${g.id}`} className="py-2 flex justify-between gap-2">
+                        <span>{g.title}</span>
+                        <span className="font-mono text-[var(--muted)] shrink-0">{tStatus(g.approval)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                <h3 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
                   {t('Parent goals', 'Överordnade mål')} ({directorSeparated.parentContextGoals.length})
                 </h3>
-                <ul data-testid="gk-director-parent-goals" className="divide-y divide-[var(--border)] text-xs">
-                  {directorSeparated.parentContextGoals.map((g) => (
-                    <li key={g.id} data-testid={`gk-dir-parent-${g.id}`} className="py-2 flex justify-between gap-2">
-                      <span>{g.title}</span>
-                      <span className="text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</span>
-                    </li>
-                  ))}
-                </ul>
+                {directorSeparated.parentContextGoals.length === 0 ? (
+                  <p className="text-xs text-[var(--muted)]">
+                    {t('No parent goals above your department.', 'Inga överordnade mål ovanför din avdelning.')}
+                  </p>
+                ) : (
+                  <ul data-testid="gk-director-parent-goals" className="divide-y divide-[var(--border)] text-xs">
+                    {directorSeparated.parentContextGoals.map((g) => (
+                      <li key={g.id} data-testid={`gk-dir-parent-${g.id}`} className="py-2 flex justify-between gap-2">
+                        <span>{g.title}</span>
+                        <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           </section>
@@ -549,6 +614,12 @@ const HierarchyGoalsKpisView: React.FC<{
             <p className="text-sm text-[var(--muted)]" data-testid="gk-auditor-breadcrumbs">
               {assignedBreadcrumbs.join(' · ')}
             </p>
+            <p className="text-xs text-[var(--muted)]">
+              {t(
+                'Strict read-only audit view scoped to your assigned department and its parent goals.',
+                'Strikt läsläge för revision inom din tilldelade avdelning och dess överordnade mål.'
+              )}
+            </p>
           </div>
           <div
             data-testid="gk-auditor-readonly-badge"
@@ -560,39 +631,55 @@ const HierarchyGoalsKpisView: React.FC<{
         </div>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-1.5">
+          <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-1.5 tabular-nums">
             <Eye className="w-4 h-4" />
             <span>{t('Department goals', 'Mål för avdelningen')} ({data.directGoals.length})</span>
           </h2>
-          <ul data-testid="gk-auditor-direct-goals" className="divide-y divide-[var(--border)] text-xs">
-            {data.directGoals.map((g) => (
-              <li key={g.id} data-testid={`gk-auditor-goal-${g.id}`} className="py-2 flex justify-between gap-2">
-                <span>{g.title} · {getUnitBreadcrumb(index, g.unitId)}</span>
-                <span className="font-mono">{tStatus(g.approval)}</span>
-              </li>
-            ))}
-          </ul>
+          {data.directGoals.length === 0 ? (
+            <p className="text-xs text-[var(--muted)]">
+              {t('No goals recorded for this department.', 'Inga registrerade mål för denna avdelning.')}
+            </p>
+          ) : (
+            <ul data-testid="gk-auditor-direct-goals" className="divide-y divide-[var(--border)] text-xs">
+              {data.directGoals.map((g) => (
+                <li key={g.id} data-testid={`gk-auditor-goal-${g.id}`} className="py-2 flex flex-wrap justify-between gap-2">
+                  <span>{g.title} · {getUnitBreadcrumb(index, g.unitId)}</span>
+                  <span className="font-mono shrink-0">{tStatus(g.approval)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
+            {t('Parent goals', 'Överordnade mål')} ({data.parentContextGoals.length})
+          </h2>
+          {data.parentContextGoals.length === 0 ? (
+            <p className="text-xs text-[var(--muted)]">
+              {t('No parent goals above this department.', 'Inga överordnade mål ovanför denna avdelning.')}
+            </p>
+          ) : (
+            <ul data-testid="gk-auditor-parent-goals" className="divide-y divide-[var(--border)] text-xs">
+              {data.parentContextGoals.map((g) => (
+                <li key={g.id} className="py-2 flex flex-wrap justify-between gap-2">
+                  <span>{g.title}</span>
+                  <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
           <h2 className="text-sm font-semibold text-[var(--ink)]">
-            {t('Parent goals', 'Överordnade mål')} ({data.parentContextGoals.length})
+            {t('KPI actuals (read-only)', 'Nyckeltal och utfall (endast läsläge)')}
           </h2>
-          <ul data-testid="gk-auditor-parent-goals" className="divide-y divide-[var(--border)] text-xs">
-            {data.parentContextGoals.map((g) => (
-              <li key={g.id} className="py-2 flex justify-between gap-2">
-                <span>{g.title}</span>
-                <span className="text-[var(--muted)]">{getUnitBreadcrumb(index, g.unitId)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {data.kpiSeries.length > 0 && (
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">
-              {t('KPI actuals (read-only)', 'Nyckeltal och utfall (endast läsläge)')}
-            </h2>
+          {data.kpiSeries.length === 0 ? (
+            <p className="text-xs text-[var(--muted)]">
+              {t('No KPIs recorded for this department.', 'Inga nyckeltal registrerade för denna avdelning.')}
+            </p>
+          ) : (
             <ul data-testid="gk-auditor-kpis" className="divide-y divide-[var(--border)] text-xs">
               {data.kpiSeries.map((ser) => {
                 const def = defMap.get(ser.definitionId);
@@ -605,26 +692,33 @@ const HierarchyGoalsKpisView: React.FC<{
                       {def.code} · {getUnitBreadcrumb(index, ser.unitId)}
                     </span>
                     <span className="tabular-nums text-[var(--muted)]">
-                      Utfall: <strong>{status.actual ?? '-'} {def.unit}</strong> · Periodmål:{' '}
-                      <strong>{status.target ?? '-'} {def.unit}</strong> · Årsmål:{' '}
-                      <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                      {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
+                      {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
+                      {t('Year target', 'Årsmål')}: <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
                     </span>
                   </li>
                 );
               })}
             </ul>
-          </section>
-        )}
+          )}
+        </section>
       </div>
     );
   }
 
   // Executive / VD / QMS auditor / Admin: Koncernöversikt without double-counting
+  const orgGoalsList = executiveSummary
+    ? data.allGoals.filter((g) => g.unitId === executiveSummary.orgUnitId)
+    : [];
+  const unitGoalsList = executiveSummary
+    ? data.allGoals.filter((g) => g.unitId !== executiveSummary.orgUnitId)
+    : [];
+
   return (
     <div className="max-w-5xl space-y-6" data-testid="gk-executive-hierarchy">
       <div className="border-b border-[var(--border)] pb-5 space-y-1">
         <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
-          {t('Organization Overview · Goals & KPIs', 'Koncernöversikt · Mål & KPI')}
+          {t('Group Overview · Goals & KPIs', 'Koncernöversikt · Mål & KPI')}
         </h1>
         <p className="text-sm text-[var(--muted)]">
           {t(
@@ -639,7 +733,7 @@ const HierarchyGoalsKpisView: React.FC<{
           <div className="grid sm:grid-cols-3 gap-4">
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
               <div className="text-xs text-[var(--muted)]">{t('Total unique goals', 'Totalt unika mål')}</div>
-              <div className="text-2xl font-bold text-[var(--ink)]" data-testid="gk-exec-total-unique">
+              <div className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]" data-testid="gk-exec-total-unique">
                 {executiveSummary.totalUniqueGoals}
               </div>
             </div>
@@ -647,13 +741,13 @@ const HierarchyGoalsKpisView: React.FC<{
               <div className="text-xs text-[var(--muted)]">
                 {t('Direct group goals', 'Egna koncernmål')} ({executiveSummary.breadcrumb})
               </div>
-              <div className="text-2xl font-bold text-[var(--ink)]" data-testid="gk-exec-org-direct">
+              <div className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]" data-testid="gk-exec-org-direct">
                 {executiveSummary.orgDirectGoalCount}
               </div>
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
               <div className="text-xs text-[var(--muted)]">{t('Plants', 'Anläggningar')}</div>
-              <div className="text-2xl font-bold text-[var(--ink)]">{executiveSummary.sites.length}</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[var(--ink)]">{executiveSummary.sites.length}</div>
             </div>
           </div>
 
@@ -661,56 +755,70 @@ const HierarchyGoalsKpisView: React.FC<{
             <div className="px-5 py-3 border-b border-[var(--border)] text-sm font-semibold text-[var(--ink)]">
               {t('Goals per plant (no double-counting)', 'Mål per anläggning (utan dubbelräkning)')}
             </div>
-            <ul className="divide-y divide-[var(--border)]">
-              {executiveSummary.sites.map((row) => (
-                <li
-                  key={row.siteId}
-                  data-testid={`gk-exec-site-${row.siteId}`}
-                  className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
-                >
-                  <span className="font-semibold text-[var(--ink)]">{row.breadcrumb}</span>
-                  <span className="tabular-nums text-[var(--muted)]">
-                    {t('Own goals', 'Egna mål')}:{' '}
-                    <strong data-testid={`gk-exec-site-own-${row.siteId}`}>{row.siteOwnTotalCount}</strong> ·{' '}
-                    {t('Shared group goals (not counted twice)', 'Gemensamma koncernmål (räknas inte två gånger)')}:{' '}
-                    <strong data-testid={`gk-exec-site-shared-${row.siteId}`}>{row.sharedOrgContextCount}</strong>
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {executiveSummary.sites.length === 0 ? (
+              <div className="px-5 py-4 text-xs text-[var(--muted)]">
+                {t('No plants configured yet.', 'Inga anläggningar registrerade ännu.')}
+              </div>
+            ) : (
+              <ul className="divide-y divide-[var(--border)]">
+                {executiveSummary.sites.map((row) => (
+                  <li
+                    key={row.siteId}
+                    data-testid={`gk-exec-site-${row.siteId}`}
+                    className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
+                  >
+                    <span className="font-semibold text-[var(--ink)]">{row.breadcrumb}</span>
+                    <span className="tabular-nums text-[var(--muted)]">
+                      {t('Own goals', 'Egna mål')}:{' '}
+                      <strong data-testid={`gk-exec-site-own-${row.siteId}`}>{row.siteOwnTotalCount}</strong> ·{' '}
+                      {t('Shared group goals (not counted twice)', 'Gemensamma koncernmål (räknas inte två gånger)')}:{' '}
+                      <strong data-testid={`gk-exec-site-shared-${row.siteId}`}>{row.sharedOrgContextCount}</strong>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
           <section className="grid md:grid-cols-2 gap-4">
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">
+              <h2 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
                 {t('Parent group goals', 'Överordnade koncernmål')} ({executiveSummary.orgDirectGoalCount})
               </h2>
-              <ul data-testid="gk-exec-org-goals-list" className="divide-y divide-[var(--border)] text-xs">
-                {data.allGoals
-                  .filter((g) => g.unitId === executiveSummary.orgUnitId)
-                  .map((g) => (
-                    <li key={g.id} className="py-2 flex justify-between gap-2">
+              {orgGoalsList.length === 0 ? (
+                <p className="text-xs text-[var(--muted)]">
+                  {t('No group-level goals yet.', 'Inga koncernmål registrerade ännu.')}
+                </p>
+              ) : (
+                <ul data-testid="gk-exec-org-goals-list" className="divide-y divide-[var(--border)] text-xs">
+                  {orgGoalsList.map((g) => (
+                    <li key={g.id} className="py-2 flex flex-wrap justify-between gap-2">
                       <span className="font-medium text-[var(--ink)]">{g.title}</span>
                       <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
                     </li>
                   ))}
-              </ul>
+                </ul>
+              )}
             </div>
 
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">
+              <h2 className="text-sm font-semibold text-[var(--ink)] tabular-nums">
                 {t('Own plant & department goals', 'Egna anläggnings- och avdelningsmål')} (
                 {executiveSummary.totalUniqueGoals - executiveSummary.orgDirectGoalCount})
               </h2>
-              <ul data-testid="gk-exec-unit-goals-list" className="divide-y divide-[var(--border)] text-xs">
-                {data.allGoals
-                  .filter((g) => g.unitId !== executiveSummary.orgUnitId)
-                  .map((g) => (
-                    <li key={g.id} className="py-2 flex justify-between gap-2">
+              {unitGoalsList.length === 0 ? (
+                <p className="text-xs text-[var(--muted)]">
+                  {t('No plant or department goals yet.', 'Inga anläggnings- eller avdelningsmål ännu.')}
+                </p>
+              ) : (
+                <ul data-testid="gk-exec-unit-goals-list" className="divide-y divide-[var(--border)] text-xs">
+                  {unitGoalsList.map((g) => (
+                    <li key={g.id} className="py-2 flex flex-wrap justify-between gap-2">
                       <span className="font-medium text-[var(--ink)]">{g.title}</span>
                       <span className="text-[var(--muted)] shrink-0">{getUnitBreadcrumb(index, g.unitId)}</span>
                     </li>
                   ))}
-              </ul>
+                </ul>
+              )}
             </div>
           </section>
         </>
@@ -720,31 +828,37 @@ const HierarchyGoalsKpisView: React.FC<{
         <div className="px-5 py-3 border-b border-[var(--border)] text-sm font-semibold text-[var(--ink)]">
           {t('KPIs per plant and department', 'Nyckeltal per anläggning och avdelning')}
         </div>
-        <ul className="divide-y divide-[var(--border)]">
-          {data.kpiSeries.map((ser) => {
-            const def = defMap.get(ser.definitionId);
-            if (!def) return null;
-            const status = computeKpiStatus(seriesToMetric(def, ser));
-            const yearEndTarget = ser.targets[ser.targets.length - 1];
-            const crumb = getUnitBreadcrumb(index, ser.unitId);
-            return (
-              <li
-                key={ser.id}
-                data-testid={`gk-exec-kpi-${ser.id}`}
-                className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
-              >
-                <span className="font-semibold text-[var(--ink)]">
-                  {def.code} · {crumb}
-                </span>
-                <span className="tabular-nums text-[var(--muted)]">
-                  Utfall: <strong>{status.actual ?? '-'} {def.unit}</strong> · Periodmål:{' '}
-                  <strong>{status.target ?? '-'} {def.unit}</strong> · Årsmål:{' '}
-                  <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+        {data.kpiSeries.length === 0 ? (
+          <div className="px-5 py-4 text-xs text-[var(--muted)]">
+            {t('No KPIs reported yet.', 'Inga nyckeltal rapporterade ännu.')}
+          </div>
+        ) : (
+          <ul className="divide-y divide-[var(--border)]">
+            {data.kpiSeries.map((ser) => {
+              const def = defMap.get(ser.definitionId);
+              if (!def) return null;
+              const status = computeKpiStatus(seriesToMetric(def, ser));
+              const yearEndTarget = ser.targets[ser.targets.length - 1];
+              const crumb = getUnitBreadcrumb(index, ser.unitId);
+              return (
+                <li
+                  key={ser.id}
+                  data-testid={`gk-exec-kpi-${ser.id}`}
+                  className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
+                >
+                  <span className="font-semibold text-[var(--ink)]">
+                    {def.code} · {crumb}
+                  </span>
+                  <span className="tabular-nums text-[var(--muted)]">
+                    {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
+                    {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
+                    {t('Year target', 'Årsmål')}: <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
     </div>
   );

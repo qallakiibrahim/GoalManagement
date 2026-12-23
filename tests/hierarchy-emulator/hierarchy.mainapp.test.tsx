@@ -872,7 +872,7 @@ test('MA-3: Persona switcher isolates Falkenberg vs Uppsala, supports Both sites
     setReactSelectValue(select, 'uid_none_basic');
   });
   const noAssign = await waitForSelector('[data-testid="basic-work-zero-assignment"]');
-  assert.match(noAssign.textContent || '', /Ingen tilldelad enhet|Ingen enhetstilldelning/i);
+  assert.match(noAssign.textContent || '', /Ingen tilldelad avdelning|Ingen tilldelad enhet|Ingen enhetstilldelning/i);
   assert.equal(document.querySelector('[data-testid="bw-task-row-T_UPP_OWN"]'), null);
   assert.equal(document.querySelector('[data-testid="bw-task-row-T_FAL_OWN"]'), null);
 });
@@ -1400,5 +1400,180 @@ test('MA-11: VD Koncernöversikt two-level selector shows Group + plants first, 
   assert.equal(document.querySelector('[data-testid="vd-level-departments"]'), null);
   assert.equal(document.querySelector('[data-testid="vd-unique-goals-count"]')?.textContent?.trim(), '9');
 });
+
+test('MA-12: Full English bilingual parity across Employee, Department director, VD, and Auditor views (zero hardcoded Swedish UI strings)', async () => {
+  mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_upp_basic" initialLang="en" />);
+  await waitForSelector('[data-testid="basic-work-hierarchy-view"]');
+
+  // 1. Localized English persona options in View as selector
+  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
+  const optionLabels = Array.from(select.options).map((o) => o.textContent || '');
+  assert.ok(optionLabels.some((l) => l.includes('Employee · Uppsala Production')));
+  assert.ok(optionLabels.some((l) => l.includes('Department director · Uppsala Production')));
+  assert.ok(optionLabels.some((l) => l.includes('CEO · Group')));
+  assert.ok(optionLabels.some((l) => l.includes('Auditor · Uppsala Production')));
+  assert.ok(
+    optionLabels.every((l) => !/Medarbetare|Avdelningschef|Revisor|VD ·/.test(l)),
+    'English View as selector must not leak Swedish role names'
+  );
+
+  // Singular English grammar in BasicWorkPage summary (1 own task · 1 pulse card)
+  const summary = await waitForSelector('[data-testid="bw-todo-summary"]');
+  assert.match(summary.textContent || '', /1 own task · 1 pulse card/);
+
+  // 2. Department director in English: localized aria-label, KPI form submit & blocker confirmation
+  await act(async () => {
+    setReactSelectValue(select, 'uid_upp_dir');
+  });
+  await waitForSelector('[data-testid="dept-focus-page"]');
+  const kpiInput = (await waitForSelector(
+    '[data-testid="dept-kpi-input-kser_oee_uppsala_prod_2027"]'
+  )) as HTMLInputElement;
+  assert.match(kpiInput.getAttribute('aria-label') || '', /February 2027/);
+  assert.doesNotMatch(kpiInput.getAttribute('aria-label') || '', /februari/i);
+
+  await act(async () => {
+    setReactInputValue(kpiInput, '73');
+  });
+  const form = kpiInput.closest('form');
+  assert.ok(form, 'KPI input must be wrapped in a <form> for Enter-key submission');
+  await act(async () => {
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  });
+  const feedback = await waitForSelector('[data-testid="dept-kpi-feedback"]');
+  assert.match(feedback.textContent || '', /Actual saved:\s*73 % for February 2027/);
+
+  const resolveBtn = await waitForSelector('[data-testid="dept-blocker-resolve-BLK_UPP_01"]');
+  await act(async () => {
+    resolveBtn.click();
+  });
+  const blockerFeedback = await waitForSelector('[data-testid="dept-kpi-feedback"]');
+  assert.match(blockerFeedback.textContent || '', /Blocker marked resolved/i);
+
+  // 3. VD in English: clickable plant summary card + English KPI labels in Goals & KPIs
+  await act(async () => {
+    setReactSelectValue(select, 'uid_ceo');
+  });
+  await waitForSelector('[data-testid="vd-overview-page"]');
+  const uppCard = (await waitForSelector('[data-testid="vd-site-card-site_uppsala"]')) as HTMLButtonElement;
+  assert.equal(uppCard.tagName, 'BUTTON', 'VD plant summary card should be a clickable button shortcut');
+  await act(async () => {
+    uppCard.click();
+  });
+  assert.equal(document.querySelector('[data-testid="vd-selected-breadcrumb"]')?.textContent?.trim(), 'Koncern › Uppsala');
+
+  const goalsKpisNavBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+    (b.textContent || '').includes('Goals & KPIs')
+  ) as HTMLButtonElement | undefined;
+  assert.ok(goalsKpisNavBtn, 'Goals & KPIs nav button should exist for VD');
+  await act(async () => {
+    goalsKpisNavBtn.click();
+  });
+  const execGk = await waitForSelector('[data-testid="gk-executive-hierarchy"]');
+  assert.match(execGk.textContent || '', /Actual:/);
+  assert.match(execGk.textContent || '', /Period target:/);
+  assert.match(execGk.textContent || '', /Year target:/);
+  assert.doesNotMatch(execGk.textContent || '', /Utfall:|Periodmål:|Årsmål:/);
+
+  // 4. Auditor in English: English KPI labels and strictly 0 inputs/buttons
+  await act(async () => {
+    setReactSelectValue(select, 'uid_upp_auditor');
+  });
+  const audView = await waitForSelector('[data-testid="gk-auditor-hierarchy"]');
+  assert.match(audView.textContent || '', /Actual:/);
+  assert.match(audView.textContent || '', /Period target:/);
+  assert.match(audView.textContent || '', /Year target:/);
+  assert.doesNotMatch(audView.textContent || '', /Utfall:|Periodmål:|Årsmål:/);
+  assert.equal(audView.querySelectorAll('input').length, 0);
+  assert.equal(audView.querySelectorAll('button').length, 0);
+});
+
+test('MA-13: Workflow polish & keyboard accessibility — 1-click jump to completed tasks, Escape closes pulse detail & mobile drawer, inline KPI validation, blocker reopen feedback, and reset confirmation', async () => {
+  mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_upp_basic" initialLang="sv" />);
+  await waitForSelector('[data-testid="basic-work-hierarchy-view"]');
+
+  // Skip-to-content link points to #main-content
+  const skipLink = await waitForSelector('[data-testid="skip-to-content"]');
+  assert.equal(skipLink.getAttribute('href'), '#main-content');
+  assert.ok(document.querySelector('main#main-content'));
+
+  // Mobile drawer opens and closes via Escape key
+  const mobileOpenBtn = await waitForSelector('[data-testid="mobile-menu-open-btn"]');
+  await act(async () => {
+    mobileOpenBtn.click();
+  });
+  await waitForSelector('[data-testid="mobile-nav-drawer"]');
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  assert.equal(document.querySelector('[data-testid="mobile-nav-drawer"]'), null, 'Escape must close mobile drawer');
+
+  // Open pulse card -> Escape closes detail panel cleanly
+  await act(async () => {
+    (await waitForSelector('[data-testid="bw-open-pulse-PC_UPP_01"]')).click();
+  });
+  await waitForSelector('[data-testid="bw-pulse-detail"]');
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  assert.equal(document.querySelector('[data-testid="bw-pulse-detail"]'), null, 'Escape must close pulse detail');
+
+  // Complete own task -> 1-click "Visa klara uppgifter" button opens completed section
+  await act(async () => {
+    (await waitForSelector('[data-testid="bw-complete-task-T_UPP_OWN"]')).click();
+  });
+  const jumpBtn = await waitForSelector('[data-testid="bw-jump-completed-btn"]');
+  const completedDetails = (await waitForSelector('[data-testid="bw-completed-tasks-section"]')) as HTMLDetailsElement;
+  assert.equal(completedDetails.open, false);
+  await act(async () => {
+    jumpBtn.click();
+  });
+  assert.equal(completedDetails.open, true, '1-click jump button must expand Klara uppgifter');
+
+  // Switch to Department director -> test empty KPI validation + blocker resolve/reopen feedback + dismiss
+  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
+  await act(async () => {
+    setReactSelectValue(select, 'uid_upp_dir');
+  });
+  await waitForSelector('[data-testid="dept-focus-page"]');
+  const kpiInput = (await waitForSelector(
+    '[data-testid="dept-kpi-input-kser_oee_uppsala_prod_2027"]'
+  )) as HTMLInputElement;
+  await act(async () => {
+    setReactInputValue(kpiInput, '');
+  });
+  await act(async () => {
+    kpiInput.closest('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  });
+  const errFeedback = await waitForSelector('[data-testid="dept-kpi-feedback"]');
+  assert.equal(errFeedback.getAttribute('role'), 'alert');
+  assert.match(errFeedback.textContent || '', /giltigt numeriskt värde/i);
+
+  // Resolve and then reopen blocker with immediate confirmation feedback
+  await act(async () => {
+    (await waitForSelector('[data-testid="dept-blocker-resolve-BLK_UPP_01"]')).click();
+  });
+  let statusBanner = await waitForSelector('[data-testid="dept-kpi-feedback"]');
+  assert.match(statusBanner.textContent || '', /Hinder markerat som åtgärdat/i);
+
+  await act(async () => {
+    (await waitForSelector('[data-testid="dept-blocker-reopen-BLK_UPP_01"]')).click();
+  });
+  statusBanner = await waitForSelector('[data-testid="dept-kpi-feedback"]');
+  assert.match(statusBanner.textContent || '', /Hinder återöppnat/i);
+
+  await act(async () => {
+    (await waitForSelector('[data-testid="dept-feedback-dismiss"]')).click();
+  });
+  assert.equal(document.querySelector('[data-testid="dept-kpi-feedback"]'), null);
+
+  // Reset example data shows confirmation banner
+  await act(async () => {
+    (await waitForSelector('[data-testid="local-reset-btn"]')).click();
+  });
+  const resetConfirm = await waitForSelector('[data-testid="local-reset-confirmation"]');
+  assert.match(resetConfirm.textContent || '', /återställts till utgångsläget/i);
+});
+
 
 

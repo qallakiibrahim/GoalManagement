@@ -131,8 +131,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const [quickSearchIdx, setQuickSearchIdx] = useState(0);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [localResetNotice, setLocalResetNotice] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const toggleSection = (title: string) => {
     setOpenSections((prev) => {
@@ -199,6 +201,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     };
   }, [userMenuOpen]);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileOpen(false);
+        setTimeout(() => mobileMenuBtnRef.current?.focus(), 0);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen]);
+
   const isBasic = activeRole === 'Basic user';
   const isHierarchyActive = isInjectedHierarchyDataActive(hierarchyData);
   const isDeptDirectorHierarchy = isHierarchyActive && activeRole === 'Department director';
@@ -237,7 +252,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       title: t('Strategy Deployment', 'Strategisk styrning'),
       items: [
         { route: 'pillars', label: t('Strategic Pillars', 'Strategiska pelare'), icon: Layers },
-        { route: 'cascade', label: t('Goal Cascade', 'Målkaskad (Cascade)'), icon: GitBranch },
+        { route: 'cascade', label: t('Goal Cascade', 'Målkaskad'), icon: GitBranch },
         { route: 'matrix', label: 'X-Matrix', icon: Grid3X3, hidden: !enabledModules.xMatrix },
         { route: 'a3', label: t('Strategy A3', 'Strategi-A3'), icon: Target, hidden: !enabledModules.strategyA3 },
       ],
@@ -247,7 +262,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       title: t('Execution & KPIs', 'Genomförande & KPI'),
       items: [
         { route: 'projects', label: t('Initiatives & A3', 'Initiativ & A3'), icon: FolderKanban },
-        { route: 'kpis', label: t('KPIs & Bowling Chart', 'KPI:er & Bowling Chart'), icon: BarChart3 },
+        { route: 'kpis', label: t('KPIs & Bowling Chart', 'Nyckeltal & KPI-tavla'), icon: BarChart3 },
         { route: 'import', label: t('CSV KPI Import', 'CSV-import av KPI'), icon: Upload, hidden: !canWriteKpi && isLimitedRole(activeRole) },
       ],
     },
@@ -265,7 +280,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       title: t('ISO Assurance', 'ISO & Revision'),
       items: [
         { route: 'iso', label: t('ISO Compliance', 'ISO-efterlevnad'), icon: Award, hidden: isBasic || !enabledModules.iso },
-        { route: 'evidence', label: t('Audit Evidence Pack', 'Revisionsbevis (Audit)'), icon: ClipboardCheck, hidden: isBasic || !enabledModules.iso },
+        { route: 'evidence', label: t('Audit Evidence Pack', 'Revisionsbevis'), icon: ClipboardCheck, hidden: isBasic || !enabledModules.iso },
         { route: 'management', label: t('Management Review', 'Ledningens genomgång'), icon: FileSpreadsheet, hidden: isBasic || !enabledModules.iso },
       ],
     },
@@ -701,7 +716,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     navigate(item.route);
                     setMobileOpen(false);
                   }}
-                  className={`w-full flex items-center rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`w-full min-h-[44px] flex items-center rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)] ${
                     collapsed ? 'justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-2.5'
                   } ${
                     isActive
@@ -725,7 +740,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 navigate('sop');
                 setMobileOpen(false);
               }}
-              className={`w-full flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full min-h-[44px] flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)] ${
                 collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-2'
               } ${
                 route === 'sop'
@@ -912,31 +927,49 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
+      <a
+        href="#main-content"
+        data-testid="skip-to-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-teal-700 focus:px-4 focus:py-2.5 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-teal-400"
+      >
+        {t('Skip to main content', 'Hoppa till innehåll')}
+      </a>
       {/* Top Header */}
       <header className="sticky top-0 z-30 h-14 border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md px-4 flex items-center justify-between gap-4 no-print">
         {/* Left: Navigation Toggle + Brand */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           <button
+            ref={mobileMenuBtnRef}
             type="button"
+            data-testid="mobile-menu-open-btn"
             onClick={() => setMobileOpen(true)}
-            className="lg:hidden h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
-            aria-label="Open navigation"
+            className="lg:hidden min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+            aria-label={t('Open navigation', 'Öppna meny')}
+            aria-expanded={mobileOpen}
           >
-            <Menu className="w-4 h-4" />
+            <Menu className="w-5 h-5" />
           </button>
           <button
             type="button"
             onClick={toggleSidebarCollapsed}
-            className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+            aria-label={
+              sidebarCollapsed
+                ? t('Expand sidebar', 'Visa sidomeny')
+                : t('Collapse sidebar', 'Dölj sidomeny')
+            }
+            title={
+              sidebarCollapsed
+                ? t('Expand sidebar', 'Visa sidomeny')
+                : t('Collapse sidebar', 'Dölj sidomeny')
+            }
           >
             {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
           <button
             type="button"
             onClick={() => navigate('myfocus')}
-            className="flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1 pr-1 hover:opacity-90 transition-opacity"
+            className="flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0 rounded-lg py-1 pr-1 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-opacity"
           >
             <div className="w-7 h-7 rounded-lg bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
               <ShieldCheck className="w-4 h-4" />
@@ -1215,15 +1248,31 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Mobile Drawer */}
         {mobileOpen && (
-          <div className="fixed inset-0 z-40 lg:hidden flex no-print">
-            <div className="fixed inset-0 bg-slate-950/60" onClick={() => setMobileOpen(false)} />
-            <aside className="relative z-10 w-64 max-w-[85vw] bg-[var(--surface)] border-r border-[var(--border)] flex flex-col">
+          <div className="fixed inset-0 z-40 lg:hidden flex no-print" data-testid="mobile-nav-drawer">
+            <div
+              className="fixed inset-0 bg-slate-950/60"
+              onClick={() => {
+                setMobileOpen(false);
+                setTimeout(() => mobileMenuBtnRef.current?.focus(), 0);
+              }}
+            />
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('Navigation menu', 'Navigeringsmeny')}
+              className="relative z-10 w-64 max-w-[85vw] bg-[var(--surface)] border-r border-[var(--border)] flex flex-col"
+            >
               <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--border)]">
                 <span className="text-sm font-bold">{t('SafeQMS Menu', 'SafeQMS Meny')}</span>
                 <button
                   type="button"
-                  onClick={() => setMobileOpen(false)}
-                  className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                  data-testid="mobile-menu-close-btn"
+                  aria-label={t('Close navigation', 'Stäng meny')}
+                  onClick={() => {
+                    setMobileOpen(false);
+                    setTimeout(() => mobileMenuBtnRef.current?.focus(), 0);
+                  }}
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1235,100 +1284,134 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         )}
 
         {/* Main Workspace Canvas */}
-        <main className="flex-1 min-w-0 flex flex-col">
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 flex flex-col focus:outline-none">
           <FirestoreErrorBanner />
 
           {/* Built-in Local ID-Hierarchy Example Workspace Bar (visible for all roles so Basic/Auditor never get trapped) */}
           {isLocalExampleWorkspace && (
             <div
               data-testid="local-example-bar"
-              className="mx-4 sm:mx-6 mt-4 rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3 no-print"
+              className="mx-4 sm:mx-6 mt-4 rounded-xl border border-teal-600/30 bg-teal-600/8 dark:border-teal-400/25 dark:bg-teal-400/8 px-4 py-3 text-xs space-y-2.5 no-print"
             >
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
-                  <GitBranch className="w-3.5 h-3.5 shrink-0" />
-                  <span>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {t(
+                        'Local example workspace · sample data only',
+                        'Lokal exempelarbetsyta · endast testdata'
+                      )}
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-[var(--muted)]">
                     {t(
-                      'Local example workspace · synthetic test data only',
-                      'Lokal exempelarbetsyta · endast testdata'
+                      '(does not affect real workspaces)',
+                      '(ändrar inte riktiga arbetsytor)'
                     )}
                   </span>
-                </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {t(
-                    '(does not affect real workspaces)',
-                    '(ändrar inte riktiga arbetsytor)'
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
+                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto">
+                      <span className="text-[var(--muted)] shrink-0">{t('View as', 'Visa som')}:</span>
+                      <select
+                        id="local-persona-select"
+                        data-testid="local-persona-select"
+                        aria-label={t('View as', 'Visa som')}
+                        value={activeLocalPersonaUid || localExamplePersonas[0].uid}
+                        onChange={(e) => {
+                          setLocalResetNotice(false);
+                          selectLocalExamplePersona(e.target.value);
+                        }}
+                        className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                      >
+                        {localExamplePersonas.map((p) => (
+                          <option key={p.uid} value={p.uid}>
+                            {lang === 'en' && p.labelEn ? p.labelEn : p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
-                </span>
+
+                  {resetLocalExampleWorkspace && (
+                    <button
+                      type="button"
+                      data-testid="local-reset-btn"
+                      onClick={() => {
+                        resetLocalExampleWorkspace();
+                        setLocalResetNotice(true);
+                      }}
+                      className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3 shrink-0" />
+                      <span className="tabular-nums">
+                        {t('Reset example data', 'Återställ exempeldata')}
+                        {localExampleChangeCount && localExampleChangeCount > 0
+                          ? ` (${localExampleChangeCount})`
+                          : ''}
+                      </span>
+                    </button>
+                  )}
+
+                  {(() => {
+                    const realWorkspaces = workspaces.filter((w) => w.id !== activeWorkspace?.id);
+                    if (realWorkspaces.length > 0) {
+                      return (
+                        <button
+                          type="button"
+                          data-testid="local-exit-btn"
+                          onClick={() => switchWorkspace(realWorkspaces[0].id)}
+                          className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+                        >
+                          {t('Switch to', 'Byt till')} {realWorkspaces[0].name}
+                        </button>
+                      );
+                    }
+                    if (exitLocalExampleWorkspace) {
+                      return (
+                        <button
+                          type="button"
+                          data-testid="local-exit-btn"
+                          onClick={exitLocalExampleWorkspace}
+                          className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+                        >
+                          {t('Back to sign-in', 'Till inloggning')}
+                        </button>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)]">
-                    <span className="text-[var(--muted)]">{t('View as', 'Visa som')}:</span>
-                    <select
-                      id="local-persona-select"
-                      data-testid="local-persona-select"
-                      aria-label={t('View as', 'Visa som')}
-                      value={activeLocalPersonaUid || localExamplePersonas[0].uid}
-                      onChange={(e) => selectLocalExamplePersona(e.target.value)}
-                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)]"
-                    >
-                      {localExamplePersonas.map((p) => (
-                        <option key={p.uid} value={p.uid}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                {resetLocalExampleWorkspace && (
+              {localResetNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="local-reset-confirmation"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-600/30 bg-emerald-600/10 px-3 py-2 text-[11px] font-medium text-emerald-950 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      {t(
+                        'Example data has been restored to its starting state.',
+                        'Exempeldata har återställts till utgångsläget.'
+                      )}
+                    </span>
+                  </span>
                   <button
                     type="button"
-                    data-testid="local-reset-btn"
-                    onClick={resetLocalExampleWorkspace}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                    onClick={() => setLocalResetNotice(false)}
+                    className="min-h-[32px] px-2 rounded-md font-semibold text-emerald-900/80 hover:text-emerald-950 dark:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>
-                      {t('Reset example data', 'Återställ exempeldata')}
-                      {localExampleChangeCount && localExampleChangeCount > 0
-                        ? ` (${localExampleChangeCount})`
-                        : ''}
-                    </span>
+                    {t('Dismiss', 'Stäng')}
                   </button>
-                )}
-
-                {(() => {
-                  const realWorkspaces = workspaces.filter((w) => w.id !== activeWorkspace?.id);
-                  if (realWorkspaces.length > 0) {
-                    return (
-                      <button
-                        type="button"
-                        data-testid="local-exit-btn"
-                        onClick={() => switchWorkspace(realWorkspaces[0].id)}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                      >
-                        {t('Switch to', 'Byt till')} {realWorkspaces[0].name}
-                      </button>
-                    );
-                  }
-                  if (exitLocalExampleWorkspace) {
-                    return (
-                      <button
-                        type="button"
-                        data-testid="local-exit-btn"
-                        onClick={exitLocalExampleWorkspace}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                      >
-                        {t('Back to sign-in', 'Till inloggning')}
-                      </button>
-                    );
-                  }
-                  return null;
-                })()}
-              </div>
+                </div>
+              )}
             </div>
           )}
 

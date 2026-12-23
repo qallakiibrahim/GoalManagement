@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -68,11 +68,32 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
     uid: string;
     card: InjectedHierarchyPulseCard;
   } | null>(null);
+  const completedDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const pulseDetailRef = useRef<HTMLDivElement | null>(null);
 
   const completedNotice =
     completedNoticeState && completedNoticeState.uid === data.memberUid ? completedNoticeState : null;
   const openedPulseCard =
     openedPulseState && openedPulseState.uid === data.memberUid ? openedPulseState.card : null;
+
+  useEffect(() => {
+    if (!openedPulseCard) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpenedPulseState(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [openedPulseCard]);
+
+  const openCompletedTasksSection = () => {
+    if (completedDetailsRef.current) {
+      completedDetailsRef.current.open = true;
+      completedDetailsRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
 
   const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
   const principal = useMemo(
@@ -141,17 +162,17 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
             {t('My Work', 'Mitt arbete')}
           </h1>
           <p className="text-sm text-[var(--muted)]" data-testid="basic-work-breadcrumbs">
-            {t('No assigned unit', 'Ingen tilldelad avdelning')}
+            {t('No assigned department', 'Ingen tilldelad avdelning')}
           </p>
         </div>
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center space-y-2">
           <ShieldAlert className="w-7 h-7 mx-auto text-amber-600 dark:text-amber-400" />
           <p className="text-sm font-semibold text-[var(--ink)]">
-            {t('No unit assigned yet', 'Ingen tilldelad enhet ännu')}
+            {t('No department assigned yet', 'Ingen tilldelad avdelning ännu')}
           </p>
           <p className="text-xs text-[var(--muted)]">
             {t(
-              'Without an assigned unit you have no access to tasks, pulse cards, or goals.',
+              'Without an assigned department you have no access to tasks, pulse cards, or goals.',
               'Utan tilldelad avdelning har du ingen åtkomst till uppgifter, pulskort eller mål.'
             )}
           </p>
@@ -170,7 +191,7 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
           <p className="text-sm text-[var(--muted)]" data-testid="basic-work-breadcrumbs">
             {assignedBreadcrumbs.length > 0
               ? assignedBreadcrumbs.join(' · ')
-              : t('Organization (all sites)', 'Koncern (alla anläggningar)')}
+              : t('Group (all plants)', 'Koncern (alla anläggningar)')}
           </p>
         </div>
 
@@ -178,7 +199,7 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
           <button
             type="button"
             onClick={() => navigate('daily', 'new')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
             <span>{t('New pulse card', 'Nytt pulskort')}</span>
@@ -201,9 +222,17 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
             </p>
           </div>
           {myOpenTasks.length + openPulseCards.length > 0 && (
-            <span className="text-xs text-[var(--muted)] tabular-nums">
-              {myOpenTasks.length} {t('own tasks', myOpenTasks.length === 1 ? 'egen uppgift' : 'egna uppgifter')} ·{' '}
-              {openPulseCards.length} {t('pulse cards', 'pulskort')}
+            <span className="text-xs text-[var(--muted)] tabular-nums" data-testid="bw-todo-summary">
+              {myOpenTasks.length}{' '}
+              {t(
+                myOpenTasks.length === 1 ? 'own task' : 'own tasks',
+                myOpenTasks.length === 1 ? 'egen uppgift' : 'egna uppgifter'
+              )}{' '}
+              · {openPulseCards.length}{' '}
+              {t(
+                openPulseCards.length === 1 ? 'pulse card' : 'pulse cards',
+                'pulskort'
+              )}
             </span>
           )}
         </div>
@@ -211,8 +240,9 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
         {completedNotice && (
           <div
             role="status"
+            aria-live="polite"
             data-testid="bw-complete-confirmation"
-            className="rounded-xl border border-emerald-600/30 bg-emerald-600/10 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100 flex items-center justify-between gap-3"
+            className="rounded-xl border border-emerald-600/30 bg-emerald-600/10 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100 flex flex-wrap items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
@@ -224,13 +254,25 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
                 )}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setCompletedNoticeState(null)}
-              className="text-xs font-semibold text-emerald-900/80 hover:text-emerald-950 dark:text-emerald-200 shrink-0 cursor-pointer"
-            >
-              {t('Dismiss', 'Stäng')}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {doneTasks.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="bw-jump-completed-btn"
+                  onClick={openCompletedTasksSection}
+                  className="min-h-[36px] rounded-lg border border-emerald-700/30 bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200 hover:bg-emerald-600/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+                >
+                  {t('Show completed', 'Visa klara uppgifter')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCompletedNoticeState(null)}
+                className="min-h-[36px] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-900/80 hover:text-emerald-950 dark:text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 shrink-0 cursor-pointer"
+              >
+                {t('Dismiss', 'Stäng')}
+              </button>
+            </div>
           </div>
         )}
 
@@ -285,7 +327,7 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
                         data-testid={`bw-complete-task-${tk.id}`}
                         disabled={Boolean(busyTaskId)}
                         onClick={() => void handleCompleteTask(tk.id, tk.title)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-55 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
+                        className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-55 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                         <span>{isSaving ? t('Saving...', 'Sparar...') : t('Mark as done', 'Klarmarkera')}</span>
@@ -297,6 +339,7 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
 
               {openPulseCards.map((pc) => {
                 const crumb = getUnitBreadcrumb(index, pc.unitId);
+                const isPulseOpen = openedPulseCard?.id === pc.id;
                 return (
                   <li
                     key={`pulse-${pc.id}`}
@@ -318,13 +361,22 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
                       <button
                         type="button"
                         data-testid={`bw-open-pulse-${pc.id}`}
+                        aria-expanded={isPulseOpen}
                         onClick={() => {
+                          if (isPulseOpen) {
+                            setOpenedPulseState(null);
+                            return;
+                          }
                           setOpenedPulseState({ uid: data.memberUid, card: pc });
                           navigate('daily', pc.id);
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer whitespace-nowrap"
+                        className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <span>{t('Open pulse card', 'Öppna pulskort')}</span>
+                        <span>
+                          {isPulseOpen
+                            ? t('Close pulse card', 'Stäng pulskort')
+                            : t('Open pulse card', 'Öppna pulskort')}
+                        </span>
                         <ArrowUpRight className="w-3.5 h-3.5 text-[var(--muted)]" />
                       </button>
                     </div>
@@ -337,8 +389,11 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
 
         {openedPulseCard && (
           <div
+            ref={pulseDetailRef}
+            role="region"
+            aria-label={t('Pulse card detail', 'Detaljvy · Pulskort')}
             data-testid="bw-pulse-detail"
-            className="rounded-xl border border-teal-300 bg-teal-50/50 dark:bg-teal-950/20 px-5 py-4 flex items-center justify-between gap-4"
+            className="rounded-xl border border-teal-300 bg-teal-50/50 dark:border-teal-500/40 dark:bg-teal-950/20 px-5 py-4 flex flex-wrap items-center justify-between gap-4"
           >
             <div className="space-y-0.5">
               <div className="text-xs font-semibold text-teal-800 dark:text-teal-300">
@@ -351,8 +406,9 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
             </div>
             <button
               type="button"
+              data-testid="bw-pulse-detail-close"
               onClick={() => setOpenedPulseState(null)}
-              className="text-xs font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+              className="min-h-[44px] rounded-lg border border-teal-700/25 bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
             >
               {t('Close', 'Stäng')}
             </button>
@@ -364,13 +420,14 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
           <div className="space-y-2.5 pt-1">
             {doneTasks.length > 0 && (
               <details
+                ref={completedDetailsRef}
                 data-testid="bw-completed-tasks-section"
                 className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 overflow-hidden"
               >
-                <summary className="px-4 py-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none flex items-center justify-between gap-2 list-none">
+                <summary className="min-h-[44px] px-4 py-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none flex items-center justify-between gap-2 list-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600">
                   <span className="inline-flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>
+                    <span className="tabular-nums">
                       {t('Completed tasks', 'Klara uppgifter')} ({doneTasks.length})
                     </span>
                   </span>
@@ -410,8 +467,8 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
                 data-testid="bw-colleague-tasks-section"
                 className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 overflow-hidden"
               >
-                <summary className="px-4 py-3 text-xs font-semibold text-[var(--muted)] cursor-pointer select-none flex items-center justify-between gap-2 list-none">
-                  <span>
+                <summary className="min-h-[44px] px-4 py-3 text-xs font-semibold text-[var(--muted)] cursor-pointer select-none flex items-center justify-between gap-2 list-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600">
+                  <span className="tabular-nums">
                     {activeRole === 'Auditor'
                       ? `${t('Open department tasks (read-only)', 'Öppna uppgifter i avdelningen (endast läsning)')} (${colleagueOpenTasks.length})`
                       : `${t('Colleagues’ open tasks in your department (read-only)', 'Kollegors öppna uppgifter i din avdelning (endast läsning)')} (${colleagueOpenTasks.length})`}
@@ -467,7 +524,7 @@ const HierarchyBasicWorkView: React.FC<{ data: InjectedHierarchyData }> = ({ dat
           <button
             type="button"
             onClick={() => navigate('goalskpis')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+            className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1 rounded-lg px-2 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
           >
             <span>{t('View all goals', 'Visa alla mål')}</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -871,7 +928,7 @@ export const BackToBasicWorkLink: React.FC = () => {
     <button
       type="button"
       onClick={() => navigate('myfocus')}
-      className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+      className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
     >
       <ArrowLeft className="w-3.5 h-3.5" />
       <span>{t('Back to My Work', 'Tillbaka till Mitt arbete')}</span>
