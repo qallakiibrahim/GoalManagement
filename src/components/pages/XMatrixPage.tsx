@@ -1,13 +1,37 @@
-import React, { useMemo, useState } from 'react';
-import { Printer, Table2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  ClipboardList,
+  Lock,
+  MessageSquareMore,
+  Plus,
+  Printer,
+  RefreshCw,
+  Table2,
+} from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { buildOrgHierarchyIndex, getUnitBreadcrumb } from '../../domain/orgHierarchy';
 import {
-  computeKpiStatus,
+  type MatrixCompletenessCheck,
+  type MatrixEditorStep,
+  runMatrixCompletenessChecks,
+} from '../../domain/planningModel';
+import {
+  evaluateKpiAtMonth,
+  formatMonthName,
+  formatPeriodLabel,
+  getKpiPeriodSummary,
+} from '../../domain/reportingPeriod';
+import {
   goalById,
   initById,
   kpiById,
   roleCan,
+  visibleInitiative,
+  visibleToRole,
   xm3Data,
   xm3Impact,
   xm3Influence,
@@ -17,22 +41,40 @@ import {
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { HelpTip } from '../ui/HelpTip';
+import { XMatrixEditorPanel } from '../ui/XMatrixEditorPanel';
 
 type Selection =
   | { kind: 'none' }
   | { kind: 'node'; type: 'corp' | 'annual' | 'initiative' | 'kpi' | 'owner'; id: string }
   | { kind: 'cell'; sector: 'tl' | 'tr' | 'bl' | 'br'; from: string; to: string };
 
+type PersistedXMatrixUi = {
+  selection: Selection;
+  strongOnly: boolean;
+  viewMode: 'both' | 'matrix' | 'chain';
+  showTables: boolean;
+};
+
 export const XMatrixPage: React.FC = () => {
-  const { t, tScope } = useLanguage();
+  const { lang, t, tScope, tRole, tStatus } = useLanguage();
   const {
+    activeWorkspace,
+    activeLocalPersonaUid,
+    localExampleScenario,
+    hierarchyData,
+    isLocalExampleWorkspace,
+    matrixPlanningWriteEnabled,
     scope,
     year,
+    reportingMonth = 1,
+    setReportingMonth,
     activeRole,
     goals,
     initiatives,
     relations,
     kpiOwners,
+    kpiCorrectionHistory = [],
+    localNotificationIntents = [],
     domainSnapshot,
     navigate,
     cycleMatrixRelation,
@@ -43,22 +85,146 @@ export const XMatrixPage: React.FC = () => {
     editKpiOwnerNote,
   } = useWorkspace();
 
+  const storageKey = `safeqms_xmatrix_ui_${activeWorkspace?.id || 'default'}_${activeLocalPersonaUid || activeRole}_${localExampleScenario || 'base'}`;
+
   const [strongOnly, setStrongOnly] = useState(false);
   const [showTables, setShowTables] = useState(false);
+  const [viewMode, setViewMode] = useState<'both' | 'matrix' | 'chain'>('both');
   const [selection, setSelection] = useState<Selection>({ kind: 'none' });
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorConfig, setEditorConfig] = useState<{
+    step: MatrixEditorStep;
+    tab: 'editor' | 'catchball';
+    goalId?: string;
+    seriesId?: string;
+    initiativeId?: string;
+  }>({ step: 2, tab: 'editor' });
+
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const isAuditor = activeRole === 'Auditor';
+  const isBasic = activeRole === 'Basic user';
+  const canPlan = Boolean(matrixPlanningWriteEnabled) && !isAuditor && !isBasic;
+
+  // Restore session UI state per workspace+persona+scenario
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      if (!raw) {
+        setSelection({ kind: 'none' });
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<PersistedXMatrixUi>;
+      if (parsed.selection) setSelection(parsed.selection);
+      else setSelection({ kind: 'none' });
+      if (typeof parsed.strongOnly === 'boolean') setStrongOnly(parsed.strongOnly);
+      if (parsed.viewMode === 'both' || parsed.viewMode === 'matrix' || parsed.viewMode === 'chain') {
+        setViewMode(parsed.viewMode);
+      }
+      if (typeof parsed.showTables === 'boolean') setShowTables(parsed.showTables);
+    } catch {
+      setSelection({ kind: 'none' });
+    }
+  }, [storageKey]);
+
+  // Persist session UI state
+  useEffect(() => {
+    try {
+      const payload: PersistedXMatrixUi = { selection, strongOnly, viewMode, showTables };
+      sessionStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, [storageKey, selection, strongOnly, viewMode, showTables]);
 
   const xData = useMemo(() => xm3Data(domainSnapshot), [domainSnapshot]);
+
+  // Clear inaccessible selection immediately on role/workspace/scope/scenario changes
+  useEffect(() => {
+    if (selection.kind === 'none') return;
+    const validGoalIds = new Set([...xData.org.map((g) => g.id), ...xData.annual.map((g) => g.id)]);
+    const validInitIds = new Set(xData.initiatives.map((i) => i.id));
+    const validKpiIds = new Set(xData.kpis.map((k) => k.id));
+    const validOwnerIds = new Set(xData.owners.map((o) => o.id));
+
+    if (selection.kind === 'node') {
+      const ok =
+        ((selection.type === 'corp' || selection.type === 'annual') && validGoalIds.has(selection.id)) ||
+        (selection.type === 'initiative' && validInitIds.has(selection.id)) ||
+        (selection.type === 'kpi' && validKpiIds.has(selection.id)) ||
+        (selection.type === 'owner' && validOwnerIds.has(selection.id));
+      if (!ok) setSelection({ kind: 'none' });
+    } else if (selection.kind === 'cell') {
+      const allValid = new Set([...validGoalIds, ...validInitIds, ...validKpiIds, ...validOwnerIds]);
+      if (!allValid.has(selection.from) || !allValid.has(selection.to)) {
+        setSelection({ kind: 'none' });
+      }
+    }
+  }, [xData, selection]);
+
+  const units = hierarchyData?.units || [];
+  const unitIndex = useMemo(() => buildOrgHierarchyIndex(units), [units]);
+
+  // Completeness checks strictly over already-visible records
+  const completenessChecks: MatrixCompletenessCheck[] = useMemo(() => {
+    if (!hierarchyData) return [];
+    const visibleGoals = hierarchyData.allGoals;
+    const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
+    return runMatrixCompletenessChecks({
+      visibleGoals,
+      visibleInitiatives: visibleInits,
+      visibleSeries: hierarchyData.kpiSeries,
+      kpiDefinitions: hierarchyData.kpiDefinitions,
+      relations,
+      kpiOwners,
+      activeMonthIndex: reportingMonth,
+      index: unitIndex,
+    });
+  }, [hierarchyData, initiatives, goals, activeRole, relations, kpiOwners, reportingMonth, unitIndex]);
 
   const activeInfluence = useMemo(() => {
     if (selection.kind === 'node') {
       return xm3Influence(domainSnapshot, xData, selection.type, selection.id);
     }
     if (selection.kind === 'cell') {
-      const m = xm3Influence(domainSnapshot, xData, selection.sector === 'br' ? 'kpi' : selection.sector === 'bl' ? 'annual' : 'initiative', selection.sector === 'br' ? selection.from : selection.sector === 'bl' ? selection.from : selection.from);
-      return m;
+      const fromType =
+        selection.sector === 'br'
+          ? 'kpi'
+          : selection.sector === 'bl'
+            ? 'annual'
+            : selection.sector === 'tl'
+              ? 'annual'
+              : 'initiative';
+      return xm3Influence(domainSnapshot, xData, fromType, selection.from);
     }
     return null;
   }, [selection, domainSnapshot, xData]);
+
+  const openEditor = (cfg: {
+    step: MatrixEditorStep;
+    tab?: 'editor' | 'catchball';
+    goalId?: string;
+    seriesId?: string;
+    initiativeId?: string;
+  }) => {
+    setEditorConfig({
+      step: cfg.step,
+      tab: cfg.tab || 'editor',
+      goalId: cfg.goalId,
+      seriesId: cfg.seriesId,
+      initiativeId: cfg.initiativeId,
+    });
+    setEditorOpen(true);
+  };
+
+  const handleCheckClick = (chk: MatrixCompletenessCheck) => {
+    if (chk.entityType === 'goal') {
+      openEditor({ step: chk.targetStep, goalId: chk.entityId });
+    } else if (chk.entityType === 'kpi') {
+      openEditor({ step: chk.targetStep, seriesId: chk.entityId });
+    } else {
+      openEditor({ step: chk.targetStep, initiativeId: chk.entityId });
+    }
+  };
 
   const dotClass = (strength: number, variant: '' | 'blue' | 'owner' = '') => {
     const level = strength >= 2 ? 'strong' : strength >= 1 ? 'medium' : strength > 0 ? 'weak' : 'none';
@@ -84,8 +250,14 @@ export const XMatrixPage: React.FC = () => {
     '--xm-right': `${Math.max(260, xData.kpis.length * 56)}px`,
   } as React.CSSProperties;
 
-  const canEditCell = (from: string, to: string) => roleCan(activeRole, 'matrixEdit', { from, to }, { goals, initiatives });
-  const canEditOwner = activeRole === 'Administratör' || activeRole === 'General director' || activeRole === 'QMS auditor' || activeRole === 'Department director';
+  const canEditCell = (from: string, to: string) =>
+    canPlan && roleCan(activeRole, 'matrixEdit', { from, to }, { goals, initiatives });
+  const canEditOwner =
+    canPlan &&
+    (activeRole === 'Administratör' ||
+      activeRole === 'General director' ||
+      activeRole === 'QMS auditor' ||
+      activeRole === 'Department director');
 
   const resolveEntityTitle = (id: string) => {
     const g = goalById(goals, id);
@@ -97,345 +269,590 @@ export const XMatrixPage: React.FC = () => {
     return id;
   };
 
+  const activePeriodText = formatPeriodLabel(year, reportingMonth, lang, false);
+  const unitBreadcrumbText = hierarchyData
+    ? hierarchyData.assignedUnitIds.length > 0
+      ? hierarchyData.assignedUnitIds.map((uid) => getUnitBreadcrumb(unitIndex, uid)).join(' · ')
+      : getUnitBreadcrumb(unitIndex, units[0]?.id || '')
+    : tScope(scope);
+
+  // Readable chains for mobile / accessible view
+  const chainGoals = useMemo(() => {
+    const list = [...xData.annual, ...xData.org];
+    const seen = new Set<string>();
+    return list.filter((g) => {
+      if (seen.has(g.id)) return false;
+      seen.add(g.id);
+      return visibleToRole(g, activeRole);
+    });
+  }, [xData.annual, xData.org, activeRole]);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5" data-testid="xmatrix-page">
       <SectionHeader
-        title="Hoshin Kanri 360° X-Matrix"
+        title={t('X-Matrix · Goal planning', 'X-matris · Målsättning')}
         subtitle={t(
-          'Connect Multi-Year Pillars (Bottom) → Annual Goals (Left) → Initiatives (Top) → KPIs (Right) → Cross-Functional Owners (SE Wing).',
-          'Koppla fleråriga pelare (Nederst) → Årsmål (Vänster) → Initiativ (Överst) → KPI:er (Höger) → Tvärfunktionella ägare (Sydost).'
+          'Plan and trace Strategy → Annual Goals → Initiatives → Unit KPIs → Accountable Owners.',
+          'Planera och spåra Strategi → Årsmål → Initiativ → Enhets-KPI → Ansvariga ägare.'
         )}
         actions={
           <div className="flex flex-wrap items-center gap-2 no-print">
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={strongOnly}
-                onChange={(e) => setStrongOnly(e.target.checked)}
-              />
-              {t('Strong / Primary Only', 'Endast starka / primära')}
-            </label>
+            {canPlan && (
+              <button
+                ref={addButtonRef}
+                type="button"
+                data-testid="xmatrix-open-editor-btn"
+                onClick={() => openEditor({ step: 2, tab: 'editor' })}
+                className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('Add / Edit Plan', 'Lägg till / redigera')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('goalskpis')}
+              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>{t('Log KPI Result', 'Rapportera KPI')}</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowTables((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
             >
               <Table2 className="w-3.5 h-3.5" />
-              {showTables ? t('Hide Tables', 'Dölj tabeller') : t('Relationship Tables', 'Relationstabeller')}
+              <span>{showTables ? t('Hide Tables', 'Dölj tabeller') : t('Tables', 'Tabeller')}</span>
             </button>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              {t('Print Matrix', 'Skriv ut matris')}
+              <span>{t('Print', 'Skriv ut')}</span>
             </button>
           </div>
         }
       />
 
-      <ScopeBar
-        rightContent={
-          selection.kind !== 'none' && (
-            <button
-              type="button"
-              onClick={() => setSelection({ kind: 'none' })}
-              className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+      {/* Context strip: Unit path, Year, Shared Reporting Period, Role, Scenario */}
+      <Card className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print" data-testid="xmatrix-context-bar">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
+          <div className="min-w-0">
+            <span className="text-[var(--muted)]">{t('Scope', 'Omfattning')}: </span>
+            <strong className="text-[var(--ink)]">{unitBreadcrumbText}</strong>
+          </div>
+          <div>
+            <span className="text-[var(--muted)]">{t('Role', 'Roll')}: </span>
+            <strong className="text-[var(--ink)]">{tRole(activeRole)}</strong>
+          </div>
+          <div>
+            <span className="text-[var(--muted)]">{t('Year', 'Planår')}: </span>
+            <strong className="font-mono text-[var(--ink)]">{year}</strong>
+          </div>
+          {isLocalExampleWorkspace && (
+            <div className="text-teal-800 dark:text-teal-300 font-semibold">
+              {localExampleScenario === 'oee_smed'
+                ? t('Scenario: OEE & SMED', 'Scenario: OEE & SMED')
+                : t('Scenario: 9-goal example', 'Scenario: 9-målsexempel')}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+            <span className="text-[var(--muted)]">{t('Reporting period', 'Rapportperiod')}:</span>
+            <select
+              data-testid="xmatrix-period-select"
+              aria-label={t('Reporting period', 'Rapportperiod')}
+              value={reportingMonth}
+              onChange={(e) => setReportingMonth?.(Number(e.target.value))}
+              className="min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs font-semibold text-[var(--ink)]"
             >
-              {t('Clear X-Matrix Highlight', 'Rensa markering')}
-            </button>
-          )
-        }
-      />
-
-      {/* Interactive 360° Board */}
-      <div data-tour="xmatrix-board" className="xm3-scroller">
-        <div className="xm3-board" style={boardStyle}>
-          {/* NW: Annual Goals x Initiatives */}
-          <div className="xm3-grid xm3-tl">
-            {xData.initiatives.map((init) =>
-              xData.annual.map((g) => {
-                const s = xm3Impact(relations, g.id, init.id);
-                const shown = strongOnly && s < 2 ? 0 : s;
-                const isChosen = selection.kind === 'cell' && selection.sector === 'tl' && selection.from === g.id && selection.to === init.id;
-                const isRelated = Boolean(activeInfluence && activeInfluence.annual.has(g.id) && activeInfluence.initiative.has(init.id));
-                const isMuted = Boolean(activeInfluence && !isRelated);
-                return (
-                  <button
-                    key={`${g.id}-${init.id}`}
-                    type="button"
-                    onClick={() => setSelection({ kind: 'cell', sector: 'tl', from: g.id, to: init.id })}
-                    onDoubleClick={() => cycleMatrixRelation(g.id, init.id)}
-                    title={`${g.id} → ${init.id} (${s === 2 ? 'Strong' : s === 1 ? 'Medium' : s === 0.5 ? 'Weak' : 'None'}). Click to inspect, double-click to cycle.`}
-                    className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
-                  >
-                    <span className={dotClass(shown)} />
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* N: Initiatives List */}
-          <div className="xm3-toplist">
-            {xData.initiatives.map((init) => (
+              {Array.from({ length: 12 }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  {formatMonthName(idx, lang, false)} {year}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div
+            role="group"
+            aria-label={t('Display mode', 'Visningsläge')}
+            className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 font-semibold"
+          >
+            {(
+              [
+                { id: 'both', label: t('Both', 'Båda') },
+                { id: 'matrix', label: t('Matrix', 'Matris') },
+                { id: 'chain', label: t('Chain list', 'Kedjelista') },
+              ] as const
+            ).map((opt) => (
               <button
-                key={init.id}
+                key={opt.id}
                 type="button"
-                onClick={() => setSelection({ kind: 'node', type: 'initiative', id: init.id })}
-                className={labelClass('initiative', init.id, 'xm3-label')}
+                onClick={() => setViewMode(opt.id)}
+                className={`min-h-[32px] rounded-md px-2.5 text-[11px] cursor-pointer ${
+                  viewMode === opt.id ? 'bg-teal-700 text-white dark:bg-teal-600' : 'text-[var(--muted)]'
+                }`}
               >
-                <span className="xm3-id">{init.id}</span>
-                <span className="xm3-name">{init.title}</span>
-                <span className="xm3-person">{init.owner}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* NE: Initiatives x KPIs */}
-          <div className="xm3-grid xm3-tr">
-            {xData.initiatives.map((init) =>
-              xData.kpis.map((k) => {
-                const s = xm3Impact(relations, init.id, k.id);
-                const shown = strongOnly && s < 2 ? 0 : s;
-                const isChosen = selection.kind === 'cell' && selection.sector === 'tr' && selection.from === init.id && selection.to === k.id;
-                const isRelated = Boolean(activeInfluence && activeInfluence.initiative.has(init.id) && activeInfluence.kpi.has(k.id));
-                const isMuted = Boolean(activeInfluence && !isRelated);
-                return (
-                  <button
-                    key={`${init.id}-${k.id}`}
-                    type="button"
-                    onClick={() => setSelection({ kind: 'cell', sector: 'tr', from: init.id, to: k.id })}
-                    onDoubleClick={() => cycleMatrixRelation(init.id, k.id)}
-                    title={`${init.id} → ${k.id}. Click to inspect, double-click to cycle.`}
-                    className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
-                  >
-                    <span className={dotClass(shown)} />
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* Top-right Legend */}
-          <div className="xm3-legendpanel text-[11px]">
-            <div className="flex items-center gap-1.5 font-bold text-[var(--ink)] mb-1">
-              <span>{t('Matrix Legend', 'Teckenförklaring')}</span>
-              <HelpTip
-                title="Så läser och redigerar du X-Matrix"
-                body="Klicka på valfri nod eller cell för att lysa upp hela kedjan av mål, initiativ, KPI:er och ägare. Behöriga roller kan dubbelklicka på en cell (eller ändra i sidopanelen) för att växla mellan ● Strong, ◐ Medium, ○ Weak och – Ingen relation."
-                note="Sydvästra kvadranten (SW, blå symboler) hämtas direkt från Goal Cascade-hierarkin, medan NW/NE visar taktisk påverkansstyrka."
-                chapterId={4}
-                align="right"
-              />
-            </div>
-            <div className="flex items-center gap-2"><span className="xm3-dot strong" /> <span>{t('Strong / Primary Owner (●)', 'Stark / Primär ägare (●)')}</span></div>
-            <div className="flex items-center gap-2"><span className="xm3-dot medium" /> <span>{t('Medium / Support (◐)', 'Medel / Stöd (◐)')}</span></div>
-            <div className="flex items-center gap-2"><span className="xm3-dot weak" /> <span>{t('Weak link (○)', 'Svag koppling (○)')}</span></div>
-            <div className="flex items-center gap-2"><span className="xm3-dot blue strong" /> <span>{t('Hierarchy parent (SW)', 'Hierarkiskt föräldramål (SW)')}</span></div>
-            <div className="flex items-center gap-2"><span className="xm3-dot owner strong" /> <span>{t('SE Cross-Functional Owner', 'SE Tvärfunktionell ägare')}</span></div>
-          </div>
-
-          {/* W: Annual Goals Axis */}
-          <div className="xm3-leftaxis">
-            {xData.annual.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => setSelection({ kind: 'node', type: 'annual', id: g.id })}
-                className={labelClass('annual', g.id, 'xm3-axis')}
-              >
-                <span className="xm3-verticalid">{g.id}</span>
-                <span className="xm3-vertical">{g.title}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Core Compass */}
-          <div className="xm3-core">
-            <div className="xm3-quadrant xm3-qtop"><span>{t('Initiatives (How)', 'Initiativ (Hur)')}</span></div>
-            <div className="xm3-quadrant xm3-qleft"><span>{t('Annual Goals', 'Årsmål')}</span></div>
-            <div className="xm3-quadrant xm3-qright"><span>{t('KPIs (Metrics)', 'KPI:er (Mätetal)')}</span></div>
-            <div className="xm3-quadrant xm3-qbottom"><span>{t('Breakthrough Pillars', 'Strategiska pelare')}</span></div>
-            <div className="xm3-inner">
-              <div className="text-[10px] font-mono font-bold uppercase text-teal-600 dark:text-teal-400">Hoshin 360°</div>
-              <div className="text-xs font-bold leading-tight mt-0.5">{tScope(scope)}</div>
-              <div className="text-[11px] text-[var(--muted)] tabular-nums">{year}</div>
-            </div>
-          </div>
-
-          {/* E: KPI Axis */}
-          <div className="xm3-rightaxis">
-            {xData.kpis.map((k) => {
-              const st = computeKpiStatus(k);
-              return (
-                <button
-                  key={k.id}
-                  type="button"
-                  onClick={() => setSelection({ kind: 'node', type: 'kpi', id: k.id })}
-                  className={labelClass('kpi', k.id, 'xm3-axis')}
-                >
-                  <span className="xm3-verticalid">{k.id}</span>
-                  <span className="xm3-vertical">{k.name}</span>
-                  <span className={`text-[10px] font-bold font-mono ${st.label === 'On track' ? 'text-emerald-600' : st.label === 'At risk' ? 'text-amber-600' : 'text-rose-600'}`}>
-                    {st.actual ?? '—'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* SE Header */}
-          <div className="xm3-ownerwinghead">
-            <div className="text-xs font-bold text-[var(--owner)]">{t('Cross-Functional Ownership', 'Tvärfunktionellt ägarskap')}</div>
-            <div className="text-[11px] text-[var(--muted)]">{t('Accountable KPI Leaders & Support', 'Ansvariga KPI-ledare & stöd')}</div>
-          </div>
-
-          {/* SW: Annual Goals x Multi-Year Pillars */}
-          <div className="xm3-grid xm3-bl">
-            {xData.org.map((pillar) =>
-              xData.annual.map((g) => {
-                const hs = xm4HierarchyStrength(goals, g.id, pillar.id);
-                const shown = strongOnly && hs < 2 ? 0 : hs;
-                const isChosen = selection.kind === 'cell' && selection.sector === 'bl' && selection.from === g.id && selection.to === pillar.id;
-                const isRelated = Boolean(activeInfluence && activeInfluence.annual.has(g.id) && activeInfluence.corp.has(pillar.id));
-                const isMuted = Boolean(activeInfluence && !isRelated);
-                return (
-                  <button
-                    key={`${pillar.id}-${g.id}`}
-                    type="button"
-                    onClick={() => setSelection({ kind: 'cell', sector: 'bl', from: g.id, to: pillar.id })}
-                    className={`xm3-cell ${hs === 1 ? 'xm4-indirect' : ''} ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
-                    title={`${g.id} → ${pillar.id} hierarchy link`}
-                  >
-                    <span className={dotClass(shown, 'blue')} />
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* S: Strategic Pillars List */}
-          <div className="xm3-bottomlist">
-            {xData.org.map((pillar) => (
-              <button
-                key={pillar.id}
-                type="button"
-                onClick={() => setSelection({ kind: 'node', type: 'corp', id: pillar.id })}
-                className={labelClass('corp', pillar.id, 'xm3-label')}
-              >
-                <span className="xm3-id">{pillar.id}</span>
-                <span className="xm3-name">{pillar.title}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* SE: KPIs x Accountable Owners */}
-          <div className="xm3-br-grid">
-            {xData.owners.map((owner) =>
-              xData.kpis.map((k) => {
-                const os = xm3OwnerImpact(kpiOwners, k.id, owner.id);
-                const shown = strongOnly && os < 2 ? 0 : os;
-                const isChosen = selection.kind === 'cell' && selection.sector === 'br' && selection.from === k.id && selection.to === owner.id;
-                const isRelated = Boolean(activeInfluence && activeInfluence.kpi.has(k.id) && activeInfluence.owner.has(owner.id));
-                const isMuted = Boolean(activeInfluence && !isRelated);
-                return (
-                  <button
-                    key={`${owner.id}-${k.id}`}
-                    type="button"
-                    onClick={() => setSelection({ kind: 'cell', sector: 'br', from: k.id, to: owner.id })}
-                    onDoubleClick={() => cycleKpiOwner(k.id, owner.id)}
-                    title={`${owner.id} accountability on ${k.id}. Click to inspect, double-click to cycle.`}
-                    className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
-                  >
-                    <span className={dotClass(shown, 'owner')} />
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* Far Right: Owners List */}
-          <div className="xm3-ownerslist">
-            {xData.owners.map((owner) => (
-              <button
-                key={owner.id}
-                type="button"
-                onClick={() => setSelection({ kind: 'node', type: 'owner', id: owner.id })}
-                className={labelClass('owner', owner.id, 'xm3-label')}
-              >
-                <span className="xm3-name">{owner.name}</span>
+                {opt.label}
               </button>
             ))}
           </div>
         </div>
+      </Card>
+
+      {/* Honest read-only banner for shared workspaces or Auditor */}
+      {!matrixPlanningWriteEnabled && !isBasic && (
+        <div
+          data-testid="xmatrix-readonly-notice"
+          className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-4 py-2.5 text-xs text-[var(--muted)] flex items-center gap-2 no-print"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
+          <span>
+            {isAuditor
+              ? t('Auditor read-only mode. No edits can be made here.', 'Revisor · strikt läsläge. Inga ändringar kan göras.')
+              : t(
+                  'Viewing shared workspace in read-only mode for new X-Matrix planning writes. Open the local example workspace to test full planning, linking, and Catchball.',
+                  'Delad arbetsyta är skrivskyddad för nya planeringsändringar i X-matrisen. Öppna den lokala exempelarbetsytan för att testa full planering, koppling och Catchball.'
+                )}
+          </span>
+        </div>
+      )}
+
+      {/* Completeness Checks Strip (strictly over visible records) */}
+      {completenessChecks.length > 0 && !isBasic && (
+        <Card className="p-4 space-y-2.5 no-print" data-testid="xmatrix-checks-strip">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink)] flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                {t('Completeness & Exception Checks', 'Kontroller & avvikelser')} ({completenessChecks.length})
+              </span>
+            </h2>
+            <span className="text-[11px] text-[var(--muted)]">
+              {t('Period', 'Period')}: {activePeriodText}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {completenessChecks.slice(0, 6).map((chk) => (
+              <button
+                key={chk.id}
+                type="button"
+                disabled={isAuditor}
+                data-testid={`xmatrix-check-${chk.code}-${chk.entityId}`}
+                onClick={() => !isAuditor && handleCheckClick(chk)}
+                className={`text-left rounded-lg border px-3 py-2 text-xs flex items-start gap-2 transition-colors ${
+                  isAuditor
+                    ? 'border-[var(--border)] bg-[var(--surface-subtle)]/30 cursor-default'
+                    : 'border-[var(--border)] bg-[var(--surface-subtle)]/40 hover:border-teal-600/50 cursor-pointer'
+                }`}
+              >
+                <span
+                  className={`mt-0.5 shrink-0 font-bold ${
+                    chk.severity === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {chk.severity === 'error' ? '!' : '▲'}
+                </span>
+                <span className="text-[var(--ink)]">{lang === 'en' ? chk.messageEn : chk.messageSv}</span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {!hierarchyData && (
+        <ScopeBar
+          rightContent={
+            selection.kind !== 'none' && (
+              <button
+                type="button"
+                onClick={() => setSelection({ kind: 'none' })}
+                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {t('Clear X-Matrix Highlight', 'Rensa markering')}
+              </button>
+            )
+          }
+        />
+      )}
+
+      {/* Filter Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+        <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 font-semibold cursor-pointer min-h-[40px]">
+          <input
+            type="checkbox"
+            checked={strongOnly}
+            onChange={(e) => setStrongOnly(e.target.checked)}
+          />
+          <span>{t('Strong / Primary Only', 'Endast starka / primära')}</span>
+        </label>
+        {selection.kind !== 'none' && (
+          <button
+            type="button"
+            data-testid="xmatrix-clear-selection"
+            onClick={() => setSelection({ kind: 'none' })}
+            className="min-h-[40px] px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] font-semibold text-teal-700 dark:text-teal-400 hover:bg-[var(--surface-subtle)] cursor-pointer"
+          >
+            {t('Clear Highlight', 'Rensa markering')}
+          </button>
+        )}
       </div>
 
-      {/* Rich Selection Inspector */}
-      <Card className="p-5 space-y-3">
+      {/* Interactive 360° Board */}
+      {viewMode !== 'chain' && (
+        <div data-tour="xmatrix-board" className={`xm3-scroller ${viewMode === 'both' ? 'hidden md:block' : 'block'}`}>
+          <div className="xm3-board" style={boardStyle}>
+            {/* NW: Annual Goals x Initiatives */}
+            <div className="xm3-grid xm3-tl">
+              {xData.initiatives.map((init) =>
+                xData.annual.map((g) => {
+                  const s = xm3Impact(relations, g.id, init.id);
+                  const shown = strongOnly && s < 2 ? 0 : s;
+                  const isChosen =
+                    selection.kind === 'cell' && selection.sector === 'tl' && selection.from === g.id && selection.to === init.id;
+                  const isRelated = Boolean(
+                    activeInfluence && activeInfluence.annual.has(g.id) && activeInfluence.initiative.has(init.id)
+                  );
+                  const isMuted = Boolean(activeInfluence && !isRelated);
+                  return (
+                    <button
+                      key={`${g.id}-${init.id}`}
+                      type="button"
+                      data-testid={`xm-cell-tl-${g.id}-${init.id}`}
+                      aria-label={`${g.title} → ${init.title}: ${s === 2 ? 'Strong' : s === 1 ? 'Medium' : s === 0.5 ? 'Weak' : 'None'}`}
+                      onClick={() => setSelection({ kind: 'cell', sector: 'tl', from: g.id, to: init.id })}
+                      onDoubleClick={() => canEditCell(g.id, init.id) && cycleMatrixRelation(g.id, init.id)}
+                      className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
+                    >
+                      <span className={dotClass(shown)} />
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* N: Initiatives List */}
+            <div className="xm3-toplist">
+              {xData.initiatives.map((init) => (
+                <button
+                  key={init.id}
+                  type="button"
+                  onClick={() => setSelection({ kind: 'node', type: 'initiative', id: init.id })}
+                  className={labelClass('initiative', init.id, 'xm3-label')}
+                >
+                  <span className="xm3-id">{init.id}</span>
+                  <span className="xm3-name">{init.title}</span>
+                  <span className="xm3-person">{init.owner}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* NE: Initiatives x KPIs */}
+            <div className="xm3-grid xm3-tr">
+              {xData.initiatives.map((init) =>
+                xData.kpis.map((k) => {
+                  const s = xm3Impact(relations, init.id, k.id);
+                  const shown = strongOnly && s < 2 ? 0 : s;
+                  const isChosen =
+                    selection.kind === 'cell' && selection.sector === 'tr' && selection.from === init.id && selection.to === k.id;
+                  const isRelated = Boolean(
+                    activeInfluence && activeInfluence.initiative.has(init.id) && activeInfluence.kpi.has(k.id)
+                  );
+                  const isMuted = Boolean(activeInfluence && !isRelated);
+                  return (
+                    <button
+                      key={`${init.id}-${k.id}`}
+                      type="button"
+                      data-testid={`xm-cell-tr-${init.id}-${k.id}`}
+                      aria-label={`${init.title} → ${k.name}: ${s === 2 ? 'Strong' : s === 1 ? 'Medium' : s === 0.5 ? 'Weak' : 'None'}`}
+                      onClick={() => setSelection({ kind: 'cell', sector: 'tr', from: init.id, to: k.id })}
+                      onDoubleClick={() => canEditCell(init.id, k.id) && cycleMatrixRelation(init.id, k.id)}
+                      className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
+                    >
+                      <span className={dotClass(shown)} />
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Top-right Legend */}
+            <div className="xm3-legendpanel text-[11px]">
+              <div className="flex items-center gap-1.5 font-bold text-[var(--ink)] mb-1">
+                <span>{t('Matrix Legend', 'Teckenförklaring')}</span>
+                <HelpTip
+                  title={t('How to use X-Matrix', 'Så använder du X-matrisen')}
+                  body={t(
+                    'Click any node or cell to highlight the entire chain. Authorized roles can change strength in one click inside the inspector panel below.',
+                    'Klicka på en nod eller ruta för att lysa upp hela kedjan. Behöriga roller ändrar styrkan med ett klick i panelen under matrisen.'
+                  )}
+                  note={t(
+                    'SW blue marks come from goal cascade & strategic alignment links.',
+                    'Blå symboler i sydväst (SW) visar hierarki och strategisk koppling.'
+                  )}
+                  chapterId={4}
+                  align="right"
+                />
+              </div>
+              <div className="flex items-center gap-2"><span className="xm3-dot strong" /> <span>{t('Strong / Primary (●)', 'Stark / Primär (●)')}</span></div>
+              <div className="flex items-center gap-2"><span className="xm3-dot medium" /> <span>{t('Medium / Support (◐)', 'Medel / Stöd (◐)')}</span></div>
+              <div className="flex items-center gap-2"><span className="xm3-dot weak" /> <span>{t('Weak link (○)', 'Svag koppling (○)')}</span></div>
+              <div className="flex items-center gap-2"><span className="xm3-dot blue strong" /> <span>{t('Hierarchy / strategy (SW)', 'Hierarki / strategi (SW)')}</span></div>
+              <div className="flex items-center gap-2"><span className="xm3-dot owner strong" /> <span>{t('SE KPI Owner', 'SE KPI-ägare')}</span></div>
+            </div>
+
+            {/* W: Annual Goals Axis */}
+            <div className="xm3-leftaxis">
+              {xData.annual.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  data-testid={`xm-node-annual-${g.id}`}
+                  onClick={() => setSelection({ kind: 'node', type: 'annual', id: g.id })}
+                  className={labelClass('annual', g.id, 'xm3-axis')}
+                >
+                  <span className="xm3-verticalid">{g.id}</span>
+                  <span className="xm3-vertical">{g.title}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Core Compass */}
+            <div className="xm3-core">
+              <div className="xm3-quadrant xm3-qtop"><span>{t('Initiatives (How)', 'Initiativ (Hur)')}</span></div>
+              <div className="xm3-quadrant xm3-qleft"><span>{t('Annual Goals', 'Årsmål')}</span></div>
+              <div className="xm3-quadrant xm3-qright"><span>{t('KPIs (Metrics)', 'KPI:er (Mätetal)')}</span></div>
+              <div className="xm3-quadrant xm3-qbottom"><span>{t('Strategic Goals', 'Strategiska mål')}</span></div>
+              <div className="xm3-inner">
+                <div className="text-[10px] font-mono font-bold uppercase text-teal-600 dark:text-teal-400">Hoshin 360°</div>
+                <div className="text-xs font-bold leading-tight mt-0.5">{tScope(scope)}</div>
+                <div className="text-[11px] text-[var(--muted)] tabular-nums">{activePeriodText}</div>
+              </div>
+            </div>
+
+            {/* E: KPI Axis */}
+            <div className="xm3-rightaxis">
+              {xData.kpis.map((k) => {
+                const st = evaluateKpiAtMonth(k, reportingMonth);
+                return (
+                  <button
+                    key={k.id}
+                    type="button"
+                    data-testid={`xm-node-kpi-${k.id}`}
+                    onClick={() => setSelection({ kind: 'node', type: 'kpi', id: k.id })}
+                    className={labelClass('kpi', k.id, 'xm3-axis')}
+                  >
+                    <span className="xm3-verticalid">{k.id}</span>
+                    <span className="xm3-vertical">{k.name}</span>
+                    <span
+                      className={`text-[10px] font-bold font-mono tabular-nums ${
+                        st.label === 'On track'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : st.label === 'At risk'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : st.label === 'Off track'
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {st.actual ?? '—'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* SE Header */}
+            <div className="xm3-ownerwinghead">
+              <div className="text-xs font-bold text-[var(--owner)]">{t('Accountable Owners', 'Ansvariga ägare')}</div>
+              <div className="text-[11px] text-[var(--muted)]">{t('Primary ● & Support ◐', 'Primär ● & Stöd ◐')}</div>
+            </div>
+
+            {/* SW: Annual Goals x Multi-Year Pillars */}
+            <div className="xm3-grid xm3-bl">
+              {xData.org.map((pillar) =>
+                xData.annual.map((g) => {
+                  const hs = xm4HierarchyStrength(goals, g.id, pillar.id);
+                  const shown = strongOnly && hs < 2 ? 0 : hs;
+                  const isChosen =
+                    selection.kind === 'cell' && selection.sector === 'bl' && selection.from === g.id && selection.to === pillar.id;
+                  const isRelated = Boolean(
+                    activeInfluence && activeInfluence.annual.has(g.id) && activeInfluence.corp.has(pillar.id)
+                  );
+                  const isMuted = Boolean(activeInfluence && !isRelated);
+                  return (
+                    <button
+                      key={`${pillar.id}-${g.id}`}
+                      type="button"
+                      onClick={() => setSelection({ kind: 'cell', sector: 'bl', from: g.id, to: pillar.id })}
+                      className={`xm3-cell ${hs === 1 ? 'xm4-indirect' : ''} ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
+                      aria-label={`${g.title} → ${pillar.title}`}
+                    >
+                      <span className={dotClass(shown, 'blue')} />
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* S: Strategic Pillars List */}
+            <div className="xm3-bottomlist">
+              {xData.org.map((pillar) => (
+                <button
+                  key={pillar.id}
+                  type="button"
+                  data-testid={`xm-node-corp-${pillar.id}`}
+                  onClick={() => setSelection({ kind: 'node', type: 'corp', id: pillar.id })}
+                  className={labelClass('corp', pillar.id, 'xm3-label')}
+                >
+                  <span className="xm3-id">{pillar.id}</span>
+                  <span className="xm3-name">{pillar.title}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* SE: KPIs x Accountable Owners */}
+            <div className="xm3-br-grid">
+              {xData.owners.map((owner) =>
+                xData.kpis.map((k) => {
+                  const os = xm3OwnerImpact(kpiOwners, k.id, owner.id);
+                  const shown = strongOnly && os < 2 ? 0 : os;
+                  const isChosen =
+                    selection.kind === 'cell' && selection.sector === 'br' && selection.from === k.id && selection.to === owner.id;
+                  const isRelated = Boolean(
+                    activeInfluence && activeInfluence.kpi.has(k.id) && activeInfluence.owner.has(owner.id)
+                  );
+                  const isMuted = Boolean(activeInfluence && !isRelated);
+                  return (
+                    <button
+                      key={`${owner.id}-${k.id}`}
+                      type="button"
+                      onClick={() => setSelection({ kind: 'cell', sector: 'br', from: k.id, to: owner.id })}
+                      onDoubleClick={() => canEditOwner && cycleKpiOwner(k.id, owner.id)}
+                      aria-label={`${owner.name} → ${k.name}`}
+                      className={`xm3-cell ${isChosen ? 'xm3-chosen' : isRelated ? 'xm3-related' : isMuted ? 'xm3-muted' : ''}`}
+                    >
+                      <span className={dotClass(shown, 'owner')} />
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Far Right: Owners List */}
+            <div className="xm3-ownerslist">
+              {xData.owners.map((owner) => (
+                <button
+                  key={owner.id}
+                  type="button"
+                  onClick={() => setSelection({ kind: 'node', type: 'owner', id: owner.id })}
+                  className={labelClass('owner', owner.id, 'xm3-label')}
+                >
+                  <span className="xm3-name">{owner.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rich Selection Inspector with single-click strength controls */}
+      <Card className="p-5 space-y-3" data-testid="xmatrix-inspector">
         {selection.kind === 'none' && (
           <div className="text-xs text-[var(--muted)]">
             <strong className="text-[var(--ink)]">{t('Interactive Inspector:', 'Interaktiv inspektör:')}</strong>{' '}
             {t(
-              'Click any Goal, Initiative, KPI, Pillar, Owner, or matrix intersection cell to trace causality and set connection strength in one click (or double-click any NW, NE, or SE cell to cycle).',
-              'Klicka på valfritt mål, initiativ, KPI, pelare, ägare eller matrisruta för att spåra samband och sätta relationsstyrka med ett klick (eller dubbelklicka på NW-, NE- eller SE-rutor).'
+              'Select any goal, initiative, KPI, owner, or matrix cell to trace its chain and adjust strength with one click.',
+              'Välj ett mål, initiativ, KPI, ägare eller matrisruta för att spåra kedjan och ändra styrka med ett klick.'
             )}
           </div>
         )}
 
-        {selection.kind === 'node' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-mono font-bold uppercase text-teal-600 dark:text-teal-400">
-                {t('Highlighted', 'Markerad')} {selection.type} · {selection.id}
-              </div>
-              <div className="text-sm font-bold text-[var(--ink)] mt-0.5">
-                {selection.type === 'corp' || selection.type === 'annual'
-                  ? goalById(goals, selection.id)?.title
-                  : selection.type === 'initiative'
-                    ? initById(initiatives, selection.id)?.title
-                    : selection.type === 'kpi'
-                      ? kpiById(domainSnapshot.kpis, selection.id)?.name
-                      : selection.id}
-              </div>
-              {activeInfluence && (
-                <div className="text-xs text-[var(--muted)] mt-1">
-                  {t('Trace:', 'Kedja:')} {activeInfluence.corp.size} {t('pillars', 'pelare')} · {activeInfluence.annual.size} {t('goals', 'mål')} · {activeInfluence.initiative.size} {t('initiatives', 'initiativ')} · {activeInfluence.kpi.size} KPI · {activeInfluence.owner.size} {t('owners', 'ägare')}
+        {selection.kind === 'node' && (() => {
+          const isGoalNode = selection.type === 'corp' || selection.type === 'annual';
+          const selectedKpi = selection.type === 'kpi' ? kpiById(domainSnapshot.kpis, selection.id) : undefined;
+          const periodSummary = selectedKpi ? getKpiPeriodSummary(selectedKpi, reportingMonth) : null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-mono font-bold uppercase text-teal-700 dark:text-teal-400">
+                  {selection.type} · {selection.id}
                 </div>
-              )}
+                <div className="text-sm font-bold text-[var(--ink)]">
+                  {isGoalNode
+                    ? goalById(goals, selection.id)?.title
+                    : selection.type === 'initiative'
+                      ? initById(initiatives, selection.id)?.title
+                      : selection.type === 'kpi'
+                        ? selectedKpi?.name
+                        : selection.id}
+                </div>
+                {periodSummary && selectedKpi && (
+                  <div className="text-xs tabular-nums text-[var(--muted)]">
+                    {activePeriodText}:{' '}
+                    <strong className="text-[var(--ink)]">
+                      {periodSummary.selectedActual ?? '—'} {selectedKpi.unit}
+                    </strong>{' '}
+                    / {t('Target', 'Mål')} {periodSummary.selectedTarget ?? '—'} {selectedKpi.unit} ·{' '}
+                    {t('Year target', 'Årsmål')}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
+                  </div>
+                )}
+                {activeInfluence && (
+                  <div className="text-xs text-[var(--muted)]">
+                    {t('Trace:', 'Kedja:')} {activeInfluence.corp.size} {t('strategic', 'strategiska')} · {activeInfluence.annual.size} {t('annual', 'årsmål')} · {activeInfluence.initiative.size} {t('initiatives', 'initiativ')} · {activeInfluence.kpi.size} KPI · {activeInfluence.owner.size} {t('owners', 'ägare')}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {canPlan && isGoalNode && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="inspector-edit-goal-btn"
+                      onClick={() => openEditor({ step: 2, tab: 'editor', goalId: selection.id })}
+                      className="min-h-[40px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                    >
+                      {t('Edit in Panel', 'Redigera i panel')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-catchball-btn"
+                      onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: selection.id })}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                    >
+                      <MessageSquareMore className="w-3.5 h-3.5" />
+                      <span>Catchball</span>
+                    </button>
+                  </>
+                )}
+                {selection.type === 'kpi' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('goalskpis')}
+                    className="min-h-[40px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {t('Log KPI Result', 'Rapportera utfall')}
+                  </button>
+                )}
+                {selection.type === 'initiative' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('projects')}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>{t('Open A3 / PDCA', 'Öppna A3 / PDCA')}</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex gap-2">
-              {(selection.type === 'corp' || selection.type === 'annual') && (
-                <button
-                  type="button"
-                  onClick={() => navigate('goal', selection.id)}
-                  className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
-                >
-                  {t('Open Goal ↗', 'Öppna mål ↗')}
-                </button>
-              )}
-              {selection.type === 'initiative' && (
-                <button
-                  type="button"
-                  onClick={() => navigate('initiative', selection.id)}
-                  className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
-                >
-                  {t('Open Initiative ↗', 'Öppna initiativ ↗')}
-                </button>
-              )}
-              {selection.type === 'kpi' && (
-                <button
-                  type="button"
-                  onClick={() => navigate('kpis', selection.id)}
-                  className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
-                >
-                  {t('Open KPI Chart ↗', 'Öppna KPI-diagram ↗')}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {selection.kind === 'cell' && (() => {
           const isOwnerSector = selection.sector === 'br';
@@ -459,43 +876,39 @@ export const XMatrixPage: React.FC = () => {
                 </div>
                 {isHierarchySector ? (
                   <div className="text-xs text-[var(--ink)]">
-                    {t('Hierarchical parent-child cascade link', 'Hierarkisk kaskadkoppling')} (
+                    {t('Hierarchy / strategic link', 'Hierarki / strategisk koppling')} (
                     {xm4HierarchyStrength(goals, selection.from, selection.to) === 2
-                      ? t('Direct parent', 'Direkt överordnat mål')
+                      ? t('Direct parent or aligned strategy', 'Direkt överordnat / strategiskt mål')
                       : xm4HierarchyStrength(goals, selection.from, selection.to) === 1
-                        ? t('Organization root ancestor', 'Övergripande organisationsmål')
-                        : t('No hierarchy link', 'Ingen hierarkikoppling')}
-                    ). {t('Manage parent in Goal detail.', 'Hantera överordnat mål i måldetaljen.')}
+                        ? t('Ancestor context', 'Övergripande mål')
+                        : t('No link', 'Ingen koppling')}
+                    ).
                   </div>
                 ) : isOwnerSector ? (
                   <div className="text-xs text-[var(--ink)]">
-                    {t('Accountability level:', 'Ansvarsnivå:')}{' '}
+                    {t('Accountability:', 'Ansvar:')}{' '}
                     <strong>
                       {currentOwnerStrength === 2
-                        ? t('Primary Owner', 'Primär ägare')
+                        ? t('Primary Owner ●', 'Primär ägare ●')
                         : currentOwnerStrength === 1
-                          ? t('Cross-Functional Support', 'Tvärfunktionellt stöd')
+                          ? t('Support ◐', 'Stöd ◐')
                           : t('Unassigned', 'Ej tilldelad')}
                     </strong>
-                    {existingOwnerLink?.note && (
-                      <span className="text-[var(--muted)]"> — {existingOwnerLink.note}</span>
-                    )}
+                    {existingOwnerLink?.note && <span className="text-[var(--muted)]"> — {existingOwnerLink.note}</span>}
                   </div>
                 ) : (
                   <div className="text-xs text-[var(--ink)]">
-                    {t('Relationship strength:', 'Relationsstyrka:')}{' '}
+                    {t('Strength:', 'Styrka:')}{' '}
                     <strong>
                       {currentRelStrength === 2
-                        ? t('Strong', 'Stark')
+                        ? t('Strong ●', 'Stark ●')
                         : currentRelStrength === 1
-                          ? t('Medium', 'Medel')
+                          ? t('Medium ◐', 'Medel ◐')
                           : currentRelStrength === 0.5
-                            ? t('Weak', 'Svag')
+                            ? t('Weak ○', 'Svag ○')
                             : t('None', 'Ingen')}
                     </strong>
-                    {existingRelLink?.note && (
-                      <span className="text-[var(--muted)]"> — {existingRelLink.note}</span>
-                    )}
+                    {existingRelLink?.note && <span className="text-[var(--muted)]"> — {existingRelLink.note}</span>}
                   </div>
                 )}
               </div>
@@ -508,7 +921,7 @@ export const XMatrixPage: React.FC = () => {
                         <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5">
                           {(
                             [
-                              { value: 0, label: t('Unassigned', 'Ingen') },
+                              { value: 0, label: t('None', 'Ingen') },
                               { value: 1, label: t('Support ◐', 'Stöd ◐') },
                               { value: 2, label: t('Primary ●', 'Primär ●') },
                             ] as const
@@ -516,8 +929,8 @@ export const XMatrixPage: React.FC = () => {
                             <button
                               key={opt.value}
                               type="button"
-                              onClick={() => setKpiOwnerStrength(selection.from, selection.to, opt.value)}
-                              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                              onClick={() => void setKpiOwnerStrength(selection.from, selection.to, opt.value)}
+                              className={`min-h-[36px] rounded-md px-2.5 text-xs font-semibold cursor-pointer ${
                                 currentOwnerStrength === opt.value
                                   ? 'bg-teal-700 text-white dark:bg-teal-600'
                                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -529,10 +942,10 @@ export const XMatrixPage: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          onClick={() => editKpiOwnerNote(selection.from, selection.to)}
-                          className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          onClick={() => void editKpiOwnerNote(selection.from, selection.to)}
+                          className="min-h-[36px] rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                         >
-                          {existingOwnerLink?.note ? t('Edit Note', 'Redigera anteckning') : t('Add Note', 'Lägg till anteckning')}
+                          {t('Note', 'Anteckning')}
                         </button>
                       </>
                     )
@@ -551,8 +964,9 @@ export const XMatrixPage: React.FC = () => {
                             <button
                               key={opt.value}
                               type="button"
-                              onClick={() => setMatrixRelationStrength(selection.from, selection.to, opt.value)}
-                              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                              data-testid={`inspector-strength-${opt.value}`}
+                              onClick={() => void setMatrixRelationStrength(selection.from, selection.to, opt.value)}
+                              className={`min-h-[36px] rounded-md px-2.5 text-xs font-semibold cursor-pointer ${
                                 currentRelStrength === opt.value
                                   ? 'bg-teal-700 text-white dark:bg-teal-600'
                                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -564,10 +978,10 @@ export const XMatrixPage: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          onClick={() => editMatrixNote(selection.from, selection.to)}
-                          className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          onClick={() => void editMatrixNote(selection.from, selection.to)}
+                          className="min-h-[36px] rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                         >
-                          {existingRelLink?.note ? t('Edit Rationale', 'Redigera motivering') : t('Add Rationale', 'Lägg till motivering')}
+                          {t('Rationale', 'Motivering')}
                         </button>
                       </>
                     )
@@ -578,6 +992,95 @@ export const XMatrixPage: React.FC = () => {
           );
         })()}
       </Card>
+
+      {/* Readable Chain View (always visible on mobile in 'both' mode, toggleable on desktop) */}
+      {viewMode !== 'matrix' && (
+        <Card
+          className={`p-5 space-y-3 ${viewMode === 'both' ? 'md:hidden lg:block' : 'block'}`}
+          data-testid="xmatrix-chain-view"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[var(--ink)]">
+                {t('Readable Goal-to-KPI Chains', 'Läsbar målkedja (Strategi → KPI)')}
+              </h2>
+              <p className="text-[11px] text-[var(--muted)]">
+                {t(
+                  'Accessible list view showing every visible goal, linked initiatives, unit KPI results, and status.',
+                  'Lättläst listvy med synliga mål, kopplade initiativ, enhetsbundna KPI-utfall och status.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          {chainGoals.length === 0 ? (
+            <p className="text-xs text-[var(--muted)]">
+              {t('No visible goals in this scope.', 'Inga synliga mål i denna omfattning.')}
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {chainGoals.map((g) => {
+                const linkedInits = initiatives.filter(
+                  (i) => i.goal === g.id || relations.some((r) => r.from === g.id && r.to === i.id && r.strength > 0)
+                );
+                const kpi = g.kpi ? kpiById(domainSnapshot.kpis, g.kpi) : undefined;
+                const kpiSum = kpi ? getKpiPeriodSummary(kpi, reportingMonth) : null;
+                return (
+                  <div key={g.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] font-bold text-teal-700 dark:text-teal-400">{g.id}</span>
+                        <span className="text-xs font-bold text-[var(--ink)]">{g.title}</span>
+                        <StatusBadge label={tStatus(g.approval)} />
+                      </div>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        {g.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual', 'Årsmål')} ·{' '}
+                        {t('Initiatives', 'Initiativ')}: {linkedInits.length > 0 ? linkedInits.map((i) => i.title).join(', ') : t('None yet', 'Inga ännu')}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[var(--ink)]">
+                        {kpi && kpiSum ? (
+                          <>
+                            <strong>{kpi.name}</strong> ({activePeriodText}):{' '}
+                            <span className="font-mono font-bold">{kpiSum.selectedActual ?? '—'} {kpi.unit}</span> /{' '}
+                            {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
+                            <span className="text-[var(--muted)]">
+                              {t('Year target', 'Årsmål')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {t('Missing unit-bound KPI', 'Saknar kopplad enhets-KPI')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {canPlan && (
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditor({ step: 2, tab: 'editor', goalId: g.id })}
+                          className="min-h-[40px] sm:min-h-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                        >
+                          {t('Edit', 'Redigera')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: g.id })}
+                          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                        >
+                          <MessageSquareMore className="w-3.5 h-3.5" />
+                          <span>Catchball</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Optional Relationship Tables */}
       {showTables && (
@@ -613,6 +1116,57 @@ export const XMatrixPage: React.FC = () => {
           </div>
         </Card>
       )}
+
+      {/* Local-only Audit Logs: KPI Corrections & Notification Intents */}
+      {isLocalExampleWorkspace && (kpiCorrectionHistory.length > 0 || localNotificationIntents.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 no-print" data-testid="xmatrix-local-logs">
+          {kpiCorrectionHistory.length > 0 && (
+            <Card className="p-4 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)] flex items-center gap-1.5">
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{t('KPI Correction History (local)', 'KPI-ändringshistorik (lokal)')} ({kpiCorrectionHistory.length})</span>
+              </h3>
+              <ul className="space-y-1.5 text-[11px]">
+                {kpiCorrectionHistory.slice(0, 5).map((entry) => (
+                  <li key={entry.id} className="tabular-nums text-[var(--ink)]">
+                    <span className="font-mono font-bold">{entry.seriesId}</span> ·{' '}
+                    {formatPeriodLabel(entry.year, entry.monthIndex, lang, true)}:{' '}
+                    {entry.previousActual ?? '—'} → <strong>{entry.newActual ?? '—'}</strong>{' '}
+                    <span className="text-[var(--muted)]">({entry.changedByName})</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+          {localNotificationIntents.length > 0 && (
+            <Card className="p-4 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)] flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{t('Notification Intents (local only, nothing sent)', 'Notifieringar (endast lokalt, inget skickas)')} ({localNotificationIntents.length})</span>
+              </h3>
+              <ul className="space-y-1.5 text-[11px]">
+                {localNotificationIntents.slice(0, 5).map((n) => (
+                  <li key={n.id} className="text-[var(--ink)]">
+                    <strong>{n.recipient}:</strong> {n.summary}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </div>
+      )}
+
+      <XMatrixEditorPanel
+        open={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        initialStep={editorConfig.step}
+        initialTab={editorConfig.tab}
+        initialGoalId={editorConfig.goalId}
+        initialSeriesId={editorConfig.seriesId}
+        initialInitiativeId={editorConfig.initiativeId}
+        activeChecks={completenessChecks}
+        returnFocusRef={addButtonRef}
+      />
     </div>
   );
 };

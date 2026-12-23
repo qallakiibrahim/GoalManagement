@@ -33,6 +33,13 @@ import {
   xm3Data,
   xm3Influence,
 } from '../../domain/syncEngine';
+import {
+  formatMonthName,
+  formatPeriodLabel,
+  getKpiPeriodSummary,
+  makeKpiDraftKey,
+  parseDecimalInput,
+} from '../../domain/reportingPeriod';
 import { Card, SectionHeader, SqdcStrip, StatusBadge } from '../ui/Badge';
 import { BlockerBox } from '../ui/BlockerPanel';
 import { BasicWorkPage } from './BasicWorkPage';
@@ -59,8 +66,16 @@ export const MyFocusPage: React.FC = () => {
 };
 
 const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = ({ data }) => {
-  const { t, tStatus } = useLanguage();
-  const { activeRole, navigate, resolveBlocker, reopenBlocker } = useWorkspace();
+  const { lang, t, tStatus } = useLanguage();
+  const {
+    activeRole,
+    enabledModules,
+    navigate,
+    resolveBlocker,
+    reopenBlocker,
+    reportingMonth = 1,
+    setReportingMonth,
+  } = useWorkspace();
   const [kpiDrafts, setKpiDrafts] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [feedbackState, setFeedbackState] = useState<{
@@ -119,10 +134,20 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
     if (!ser) return;
     const def = defById.get(ser.definitionId);
     const crumb = getUnitBreadcrumb(index, ser.unitId);
-    const draftKey = `${data.memberUid}:${seriesId}`;
-    const raw = (kpiDrafts[draftKey] ?? (ser.values[1] === null || ser.values[1] === undefined ? '' : String(ser.values[1]))).trim().replace(',', '.');
-    const num = Number(raw);
-    if (raw === '' || !Number.isFinite(num)) {
+    const draftKey = makeKpiDraftKey({
+      workspaceId: data.workspaceId,
+      principalUid: data.memberUid,
+      unitId: ser.unitId,
+      seriesId: ser.id,
+      year: ser.year,
+      monthIndex: reportingMonth,
+    });
+    const currentActual = ser.values[reportingMonth];
+    const rawStr =
+      kpiDrafts[draftKey] ??
+      (currentActual === null || currentActual === undefined ? '' : String(currentActual));
+    const parsed = parseDecimalInput(rawStr);
+    if (!parsed.ok) {
       setFeedbackState({
         uid: data.memberUid,
         kind: 'err',
@@ -130,17 +155,24 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
       });
       return;
     }
+    const num = parsed.value;
+    const monthName = formatMonthName(reportingMonth, lang, false);
     setSavingId(seriesId);
     setFeedbackState(null);
     try {
       const nextValues = [...ser.values];
-      nextValues[1] = num;
+      nextValues[reportingMonth] = num;
       const ok = await data.saveUnitKpiActual(seriesId, nextValues);
       if (ok) {
+        setKpiDrafts((prev) => {
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
         setFeedbackState({
           uid: data.memberUid,
           kind: 'ok',
-          text: `${t('Actual saved', 'Utfall sparat')}: ${num}${def?.unit ? ` ${def.unit}` : ''} ${t('for February', 'för februari')} ${ser.year} (${crumb}).`,
+          text: `${t('Actual saved', 'Utfall sparat')}: ${num}${def?.unit ? ` ${def.unit}` : ''} ${t('for', 'för')} ${monthName} ${ser.year} (${crumb}).`,
         });
       } else {
         setFeedbackState({
@@ -214,6 +246,31 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
         subtitle={assignedBreadcrumbs.join(' · ')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {setReportingMonth && (
+              <select
+                data-testid="dept-period-select"
+                aria-label={t('Reporting period', 'Rapportperiod')}
+                value={reportingMonth}
+                onChange={(e) => setReportingMonth(Number(e.target.value))}
+                className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink)]"
+              >
+                {Array.from({ length: 12 }, (_, idx) => (
+                  <option key={idx} value={idx}>
+                    {formatMonthName(idx, lang, true)} {deptSeries[0]?.year || '2027'}
+                  </option>
+                ))}
+              </select>
+            )}
+            {enabledModules.xMatrix && (
+              <button
+                type="button"
+                onClick={() => navigate('matrix')}
+                className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
+              >
+                <Compass className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>{t('X-Matrix', 'X-matris')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigate('goalskpis')}
@@ -282,10 +339,30 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                 {deptSeries.map((ser) => {
                   const def = defById.get(ser.definitionId);
                   const crumb = getUnitBreadcrumb(index, ser.unitId);
-                  const febVal = ser.values[1];
-                  const febTarget = ser.targets[1];
-                  const draftKey = `${data.memberUid}:${ser.id}`;
-                  const draft = kpiDrafts[draftKey] ?? (febVal === null || febVal === undefined ? '' : String(febVal));
+                  const monthName = formatMonthName(reportingMonth, lang, false);
+                  const capMonthName = monthName ? `${monthName[0].toUpperCase()}${monthName.slice(1)}` : '';
+                  const periodLabel = `${capMonthName} ${ser.year}`;
+                  const summary = getKpiPeriodSummary(
+                    {
+                      values: ser.values,
+                      targets: ser.targets,
+                      direction: def?.direction || 'higher',
+                      tolerance: def?.tolerance || 0,
+                      unit: def?.unit || '',
+                    },
+                    reportingMonth
+                  );
+                  const mVal = summary.selectedActual;
+                  const mTarget = summary.selectedTarget;
+                  const draftKey = makeKpiDraftKey({
+                    workspaceId: data.workspaceId,
+                    principalUid: data.memberUid,
+                    unitId: ser.unitId,
+                    seriesId: ser.id,
+                    year: ser.year,
+                    monthIndex: reportingMonth,
+                  });
+                  const draft = kpiDrafts[draftKey] ?? (mVal === null || mVal === undefined ? '' : String(mVal));
                   const isSaving = savingId === ser.id;
                   return (
                     <div
@@ -301,7 +378,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                           className="text-[11px] font-semibold text-teal-800 dark:text-teal-300"
                           data-testid={`dept-kpi-period-${ser.id}`}
                         >
-                          {t('Period', 'Period')}: {t('February', 'Februari')} {ser.year}
+                          {t('Period', 'Period')}: {periodLabel}
                         </div>
                         <div className="text-[11px] text-[var(--muted)]" data-testid={`dept-kpi-crumb-${ser.id}`}>
                           {crumb}
@@ -309,12 +386,20 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                         <div className="text-xs font-mono tabular-nums text-[var(--ink)] pt-0.5">
                           {t('Saved actual', 'Sparat utfall')}:{' '}
                           <strong data-testid={`dept-kpi-actual-${ser.id}`}>
-                            {febVal ?? '—'} {def?.unit || ''}
+                            {mVal ?? '—'} {def?.unit || ''}
                           </strong>{' '}
                           <span className="text-[var(--muted)]">
-                            / {t('Target', 'Mål')} {febTarget ?? '—'} {def?.unit || ''}
+                            / {t('Target', 'Mål')} {mTarget ?? '—'} {def?.unit || ''}
                           </span>
                         </div>
+                        {summary.annualTarget !== null && (
+                          <div className="text-[11px] text-[var(--muted)] tabular-nums">
+                            {t('Year target', 'Årsmål')}: {summary.annualTarget} {def?.unit || ''}
+                            {summary.latestMeasuredMonthIndex !== null && summary.latestMeasuredMonthIndex !== reportingMonth
+                              ? ` · ${t('Latest', 'Senast')} (${formatPeriodLabel(ser.year, summary.latestMeasuredMonthIndex, lang, true)}): ${summary.latestMeasuredActual} ${def?.unit || ''}`
+                              : ''}
+                          </div>
+                        )}
                       </div>
                       <form
                         noValidate
@@ -328,14 +413,14 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                           htmlFor={`dept-kpi-input-${ser.id}`}
                           className="block text-[11px] font-semibold text-[var(--ink)]"
                         >
-                          {t('Actual for February', 'Utfall för februari')} {ser.year} ({def?.unit || '%'})
+                          {t('Actual for', 'Utfall för')} {monthName} {ser.year} ({def?.unit || '%'})
                         </label>
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <input
                             id={`dept-kpi-input-${ser.id}`}
-                            type="number"
-                            step="any"
-                            aria-label={`${def?.code || ser.id} ${t('February', 'februari')} ${ser.year} ${crumb}`}
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`${def?.code || ser.id} ${monthName} ${ser.year} ${crumb}`}
                             data-testid={`dept-kpi-input-${ser.id}`}
                             value={draft}
                             onChange={(e) =>
@@ -584,6 +669,7 @@ const LeadershipFocusPage: React.FC = () => {
     pulseCards,
     myFocusOwner,
     setMyFocusOwner,
+    reportingMonth,
     navigate,
     toggleTaskStatus,
     togglePulseCardDone,
@@ -592,7 +678,8 @@ const LeadershipFocusPage: React.FC = () => {
     toast,
   } = useWorkspace();
 
-  const currentMonthIdx = useMemo(() => new Date().getMonth(), []);
+  const fallbackMonthIdx = useMemo(() => new Date().getMonth(), []);
+  const currentMonthIdx = reportingMonth ?? fallbackMonthIdx;
   const [kpiDrafts, setKpiDrafts] = useState<Record<string, string>>({});
   const [savingKpiId, setSavingKpiId] = useState<string | null>(null);
 

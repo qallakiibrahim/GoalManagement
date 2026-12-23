@@ -266,7 +266,8 @@ export function roleCan(
   if (verb === 'matrixEdit') {
     if (isAdmin || isLeadership) return true;
     if (!isDirector) return false;
-    const gid = obj?.from?.startsWith('G-') ? obj.from : initById(ctx.initiatives, obj?.from)?.goal;
+    const fromGoal = goalById(ctx.goals, obj?.from);
+    const gid = fromGoal ? fromGoal.id : initById(ctx.initiatives, obj?.from)?.goal;
     return Boolean(gid) && goalById(ctx.goals, gid)?.level === ASSIGNED_DEPARTMENT;
   }
   if (verb === 'initiativeWrite') {
@@ -331,14 +332,21 @@ export function xm3OwnerImpact(kpiOwners: KpiOwnerLink[], kpiId: string, ownerNa
 }
 
 export function xm3Data(snap: DomainSnapshot) {
+  const kpiIdsSet = new Set(snap.kpis.map((k) => k.id));
+  const isStrategicGoal = (g: StrategicGoal) =>
+    g.horizon === 'strategic' || (!g.horizon && g.level === 'Organization' && !g.parent);
   const annual = snap.goals.filter(
-    (g) => g.level !== 'Organization' && visibleToRole(g, snap.activeRole) && xm4ScopeIncludes(snap.goals, g, snap.scope, snap.activeRole)
+    (g) =>
+      !isStrategicGoal(g) &&
+      visibleToRole(g, snap.activeRole) &&
+      xm4ScopeIncludes(snap.goals, g, snap.scope, snap.activeRole)
   );
-  const representedRoots = new Set(annual.map((g) => xm4OrgParent(snap.goals, g)?.id).filter(Boolean));
+  const representedRoots = new Set(
+    annual.flatMap((g) => [xm4OrgParent(snap.goals, g)?.id, g.alignedStrategyGoalId].filter(Boolean))
+  );
   const org = snap.goals.filter(
     (g) =>
-      g.level === 'Organization' &&
-      !g.parent &&
+      isStrategicGoal(g) &&
       visibleToRole(g, snap.activeRole) &&
       (snap.scope === 'Organization' || representedRoots.has(g.id))
   );
@@ -349,8 +357,9 @@ export function xm3Data(snap: DomainSnapshot) {
   );
   const linkedKpiIds = new Set([
     ...annual.map((g) => g.kpi).filter(Boolean),
+    ...org.map((g) => g.kpi).filter(Boolean),
     ...snap.relations
-      .filter((r) => initiatives.some((i) => i.id === r.from) && r.to.startsWith('K-'))
+      .filter((r) => initiatives.some((i) => i.id === r.from) && (r.to.startsWith('K-') || kpiIdsSet.has(r.to)))
       .map((r) => r.to),
   ]);
   const kpis = snap.kpis.filter(

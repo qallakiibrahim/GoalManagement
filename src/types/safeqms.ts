@@ -164,11 +164,18 @@ export interface StrategyPlan extends BaseWorkspaceDoc {
   owner: string;
 }
 
+export type GoalHorizon = 'strategic' | 'annual';
+
+export type LocalExampleScenario = 'default_9' | 'oee_smed';
+
 export interface StrategicGoal extends BaseWorkspaceDoc {
   id: string;
   title: string;
   level: string;
   parent?: string;
+  horizon?: GoalHorizon;
+  alignedStrategyGoalId?: string;
+  endYear?: string;
   owner: string;
   year: string;
   kpi?: string;
@@ -384,6 +391,9 @@ export interface CatchballThread extends BaseWorkspaceDoc {
   recipientScope?: string;
   recipientRole?: string;
   origin: string;
+  originUnitId?: string;
+  recipientUnitId?: string;
+  revision?: number;
   turn?: string;
   proposal: CatchballProposal;
   messages: CatchballMessage[];
@@ -404,6 +414,14 @@ export interface GoalApproval extends BaseWorkspaceDoc {
   resolvedAt?: string;
   proposedTarget?: number;
   proposedResources?: string;
+  revision?: number;
+  approvedSnapshot?: {
+    title: string;
+    target?: number;
+    baseline?: number;
+    resources?: string;
+    approvedAt: string;
+  };
 }
 
 export type ActivityKind =

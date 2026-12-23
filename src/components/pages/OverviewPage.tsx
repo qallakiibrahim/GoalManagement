@@ -43,6 +43,8 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
 
+import { formatMonthName } from '../../domain/reportingPeriod';
+
 export const OverviewPage: React.FC = () => {
   const { hierarchyData } = useWorkspace();
   if (hierarchyData && isInjectedHierarchyDataActive(hierarchyData)) {
@@ -52,8 +54,8 @@ export const OverviewPage: React.FC = () => {
 };
 
 const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data }) => {
-  const { t, tStatus } = useLanguage();
-  const { activeRole, navigate } = useWorkspace();
+  const { lang, t, tStatus } = useLanguage();
+  const { activeRole, enabledModules, reportingMonth = 1, navigate } = useWorkspace();
   const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
   const isOrgWide = isOrgWideRole(activeRole);
   const isAuditor = activeRole === 'Auditor';
@@ -194,14 +196,27 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
               <span>{t('Auditor · read-only', 'Revisor · endast läsläge')}</span>
             </span>
           ) : (
-            <button
-              type="button"
-              onClick={() => navigate('goalskpis')}
-              className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
-            >
-              <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-              <span>{t('Goals & KPIs', 'Mål & KPI')}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {enabledModules.xMatrix && (
+                <button
+                  type="button"
+                  data-testid="vd-open-xmatrix-btn"
+                  onClick={() => navigate('matrix')}
+                  className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  <span>{t('X-Matrix · Goal planning', 'X-matris · Målsättning')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('goalskpis')}
+                className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>{t('Goals & KPIs', 'Mål & KPI')}</span>
+              </button>
+            </div>
           )
         }
       />
@@ -593,8 +608,8 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
                 <tr>
                   <th className="px-3 py-2 font-semibold">{t('KPI', 'Nyckeltal')}</th>
                   <th className="px-3 py-2 font-semibold">{t('Plant / department', 'Anläggning / avdelning')}</th>
-                  <th className="px-3 py-2 font-semibold">{t('Actual Feb 2027', 'Utfall feb 2027')}</th>
-                  <th className="px-3 py-2 font-semibold">{t('Target Feb 2027', 'Mål feb 2027')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Actual', 'Utfall')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || '2027'}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Target', 'Mål')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || '2027'}</th>
                   <th className="px-3 py-2 font-semibold">{t('Reporting', 'Rapportering')}</th>
                 </tr>
               </thead>
@@ -613,10 +628,10 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
                         className="px-3 py-2.5 font-mono font-bold tabular-nums text-[var(--ink)]"
                         data-testid={`vd-kpi-actual-${ser.id}`}
                       >
-                        {ser.values[1] ?? '—'} {def?.unit || ''}
+                        {ser.values[reportingMonth] ?? '—'} {def?.unit || ''}
                       </td>
                       <td className="px-3 py-2.5 font-mono tabular-nums text-[var(--muted)]">
-                        {ser.targets[1] ?? '—'} {def?.unit || ''}
+                        {ser.targets[reportingMonth] ?? '—'} {def?.unit || ''}
                       </td>
                       <td className="px-3 py-2.5 text-[11px] text-[var(--muted)]">
                         {t('Reported per department (no auto-average)', 'Eget utfall per avdelning')}

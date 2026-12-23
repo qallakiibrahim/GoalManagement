@@ -1,0 +1,154 @@
+SAFEQMS GOAL MANAGEMENT
+Implementation assignment for Gemini in Google AI Studio
+Revision 1 | 23 December 2026 | Existing project only
+
+START HERE
+
+Implement this assignment in the CURRENT SafeQMS Goal Management project. Begin with Phase 0 now. Work through Phases 1–8 in order, editing the application and running tests. A plan or a mockup alone does not complete this assignment. Keep the existing React, TypeScript, Vite and Firebase application, visual identity, routes, translations, business logic and working integrations. Do not create a replacement application, sandbox page, separate dashboard or parallel data model.
+
+Write code and technical notes in English. Provide all visible strings, accessibility labels, validation and confirmations in Swedish and English. Respond to me in Swedish. Keep messages short. Use the existing Swedish terminology.
+
+Continue automatically after each successful phase without asking for routine confirmation. Fix failures introduced by your changes before proceeding. When an external dependency blocks a check, isolate it, record what remains unverified, and continue independent work. Never count a skipped check as a pass. If a session ends, leave a precise checkpoint and resume from the first unfinished item next time. Never claim background execution you cannot perform.
+
+PRODUCT OUTCOME
+
+Make the existing X-Matrix the main workspace for Hoshin Kanri goal setting whenever the module is enabled. A manager should be able to choose a unit and planning year, create a strategy, connect an annual goal, add an initiative, assign a measurable KPI and an accountable person, negotiate the target, and review results without losing context. Keep daily work simple for employees. Preserve the CEO's Group Overview for monitoring and the department director's operational home. The matrix is the primary entry for planning. It does not have to replace every role's landing page.
+
+Use this end-to-end example throughout development. In a separate synthetic test fixture, a group strategy aims for 85% OEE over three years. Uppsala sets an annual target of 75% from a baseline of 65%. Production proposes a SMED initiative to reduce changeover time from 45 to 30 minutes. Track OEE as the outcome and changeover minutes as a driver. Assign one accountable person to each KPI and allow supporting contributors. Test a counterproposal, a decision, a missed target, a corrective action and verification of its effect. Preserve the existing nine-goal fixture and its expected counts.
+
+BOUNDARIES
+
+• Work only in the open project and its development preview. Use local synthetic data and the isolated demo Firestore emulator for writes. Do not read or modify live customer records for this assignment.
+• No GitHub push, merge, Vercel deployment, production migration, Firebase deployment, external messages or real notifications. Do not change live Firebase configuration, firestore.rules, firebase-blueprint.json, credentials or workspace membership. If additional backend rules are needed, document them and test only in isolated emulator files. Keep writes requiring unverified rules disabled for shared workspaces.
+• Treat current AI Studio files, including unpushed work, as the source of truth. The last independently reviewed GitHub reference was qallakiibrahim/GoalManagement at e9db5cf0f553c41e01df83b06d5aca11533ab0ad. This is a comparison point, never a reset target. Do not use the similarly named repository with a hyphen.
+• Do not import an older patch or overwrite whole files. The earlier SafeQMS-Xmatris.patch was based on 538fc2b. Direct application failed in AppShell.tsx, BasicWorkPage.tsx, MyFocusPage.tsx and localHierarchyWorkspace.ts. Reimplement useful behavior against the current source, preserving newer work. Check all other overlapping changes too.
+• Keep source changes focused. No unrelated cleanup, dependency upgrades, auth changes or new permissions. Never weaken a test to obtain a green result. Keep test fixtures and emulator utilities out of real workspace data flows.
+
+PHASE 0 — Establish a recoverable baseline
+
+1. Inspect project instructions, current files, package scripts, existing tests, saved changes and untracked files. Use Git status and diff when available. Create a recoverable local checkpoint of the current code using available version history or a private source-only backup outside the build. Exclude credentials, live data, node_modules and generated builds. Never reset, replace or discard existing work.
+2. Trace the actual flow through App.tsx, AppShell.tsx, WorkspaceContext.tsx, WorkspaceDataContext.tsx, LanguageContext.tsx, orgHierarchy.ts, localHierarchyWorkspace.ts, syncEngine.ts, moduleConfig.ts, types/safeqms.ts, XMatrixPage.tsx and the existing pages for goals, strategy, execution, alignment, reporting and daily management. Locate equivalent files if renamed.
+3. Identify which features use the ID-based projection, legacy shared data or local no-op handlers. Record where a control appears to save without changing state. Separate code findings from tested behavior.
+4. Verify the nine-file usability update. Protect all seven bilingual sample personas, the Swedish route labels, skip link, focus restoration, Escape behavior, touch targets, reset confirmation, task completion shortcut, pulse details, KPI forms and Enter submission, validation, blocker feedback, empty states, clickable plant cards, auditor read-only view, MA-12 and MA-13.
+5. Run the baseline checks listed below. Save a concise baseline and progress log in docs/XMATRIX-IMPLEMENTATION.md. Include existing issues separately. If files already implement a requirement, verify and retain them.
+
+PHASE 1 — Make the existing example workspace demonstrate Hoshin
+
+Use the normal application shell, existing local hierarchy session and projection. Extend local state with realistic initiatives, links, ownership, a project A3, actions and example review records. Reference existing visible goal IDs and valid unit-specific KPI series. Avoid adding goals to the nine-goal baseline. Keep a deliberate incomplete chain for testing.
+
+Replace the relevant local no-op handlers with real local operations for goals, initiatives, KPI links, ownership, relation strength, comments and subsequent workflow steps. Reuse shared domain validation. Keep synthetic records separate from Firestore. Persist changes within the existing example session across page navigation and reload. Reset must restore every collection and clear drafts, selections and feedback. Safely handle old sessions missing new fields.
+
+Test one complete and one incomplete chain, ID-based access, refresh, persona switching and reset. Confirm that no example action makes a live write. A disabled feature must not display false success.
+
+PHASE 2 — Separate organizational ownership, time horizon and influence
+
+Extend existing types and selectors with stable references. Keep the organization → site → department hierarchy. Each goal has one owning unit, its own ID, one time horizon (strategic or annual), planning year or date range, responsible owner and applicable KPI links. Allow both horizons at all three levels.
+
+Keep these relationships distinct
+• Organizational parent or source goal used for cascading.
+• Strategic alignment, including a strategy and an annual goal in the same unit.
+• Contribution strength between objectives, initiatives and indicators.
+• Accountability and supporting roles.
+
+Reuse current parent and KPI fields where compatible. A child should reference the upstream goal ID. Create a separate local goal only when the receiving unit owns its own commitment. Never duplicate inherited records. Prevent cycles, self-links, duplicates, dangling references and unauthorized links. Count goals once by ID. Display inherited context separately. Do not use a department label, ID prefix or fixed default department as proof of permission.
+
+Map KPI definition, unit, year and series explicitly. Never attach the first KPI in a department automatically. Keep missing values distinct from zero. Do not infer success from absent data. Preserve historical snapshots. Provide a read-only legacy mapping report for missing or ambiguous mappings. No automatic migration or writes on page load.
+
+Test two departments both named Produktion, same-level strategy links, cross-level cascading, missing assignments, scoped private records, dual assignments, cycles and incomplete legacy records. Preserve 9 distinct example goals, 2 owned by the group, 4 in Uppsala and 3 in Falkenberg.
+
+PHASE 3 — Put X-Matrix at the center of planning
+
+Add a prominent X-matris · Målsättning / X-Matrix · Goal planning entry for authorized planning roles in both navigation modes. Route planning actions from Goals & KPIs and Overview into the same existing matrix. Preserve operational shortcuts, previous deep links, browser Back, direct reporting, existing overview and disabled-module fallbacks.
+
+Retain the familiar matrix layout
+South — multi-year strategic goals, WHY.
+West — annual goals, WHAT.
+North — improvement initiatives, HOW.
+East — indicators, actuals and targets, HOW MUCH.
+Southeast — accountable owners and supporting contributors, WHO.
+
+Preserve strength semantics ● strong, ◐ medium, ○ weak, – none. Keep computed hierarchy separate from influence. Ownership has primary, support and unassigned states. Do not treat influence as proof of causation. Preserve notes, filters, printing and relation tables. Provide a single-click and keyboard alternative to double-click.
+
+Show the active organization path, planning year, units and role. A selection highlights only its real connections. Offer a readable chain for mobile and keyboard users alongside the matrix. Retain the selected goal, filters and scroll position after editing or returning from another view. Clear inaccessible selections immediately on role, workspace or scope changes.
+
+Test scope changes, long names, active highlighting, empty matrices, links, keyboard controls, print and package settings.
+
+PHASE 4 — Plan and edit from the matrix
+
+Open existing forms in a reusable side panel or accessible dialog. On small screens use a full-width panel. Reuse existing save functions and validation. Provide a short guided flow for new users and direct editing for experienced users.
+
+1. Choose or create a strategic goal and time horizon.
+2. Add an annual goal with baseline, target, year, unit, owner and upstream link.
+3. Create or link an initiative and connect it to the relevant goals.
+4. Choose or create an eligible KPI and define direction, unit, monthly targets, tolerance and reporting responsibility.
+5. Assign primary ownership and support, review gaps, then open Catchball or submission when enabled.
+
+Give each step a clear next action. Allow incomplete drafts. Preserve revisions, approvals and audit history. Prevent double submission, accidental overwrites and silent loss of unsaved changes. Show a useful save result or actionable error.
+
+Add clickable checks for missing strategy, absent or disconnected initiatives, missing KPI, missing targets, invalid owner, multiple primary owners and risk or deviation. Explain exactly which link is missing and open the correct editor. Avoid exposing restricted records through counts or names. A KPI in a different unit cannot satisfy a missing link by matching its label.
+
+Test creation, editing, unbinding, cancellation, reload, duplicate submissions and denied saves. A completed chain must pass, and removing one required link must make the right warning appear.
+
+PHASE 5 — Integrate Catchball and approval
+
+Open the correct thread from its goal, or prefill the selected goal in a new proposal. Display originating unit, recipient, requested target, resources, date, revision, conversation, current status and whose turn it is. Support top-down proposals and bottom-up counterproposals. Reuse cbTurn, cbCanRead, cbCanWrite and cbCanAct or their current equivalents.
+
+Test the exact case where General director proposes a target, Department director responds with a different value and a reason, then leadership accepts or requests changes. Keep negotiation separate from formal approval. A proposed target must not silently overwrite an approved target. Preserve approved snapshots and revision history. Revalidate on decision and reject stale updates.
+
+Preserve existing goalPlanCheck and applicable ISO planning requirements. Present new matrix completeness checks as visible guidance before submission. Do not silently introduce new mandatory approval rules. Document any proposed new blocking criteria separately for the product owner. Never require features that a package disables. Preserve General director and QMS auditor permissions and notification policy. Test notification intent locally without sending messages.
+
+PHASE 6 — Connect results, Bowling Chart, PDCA and A3
+
+Create one period-selection and reporting service shared by MyFocusPage, GoalsKpisHubPage, XMatrixPage and KPI reporting. Remove the hardcoded February index and the conflicting automatic next-empty-month behavior. Use the same explicit active period across views. Keep February 2027 as the initial example fixture period so existing tests remain meaningful. For shared workspaces use the configured reporting period or require explicit selection. Never overwrite the last month when all months are filled.
+
+Always display the unit path, KPI, reporting month, year, measurement unit, target and actual before saving. Isolate drafts by workspace, person, unit, series, year and month. Support Enter, decimal comma and decimal point, zero, validation, loading and retry. Preserve correction history and avoid overwriting unrelated months.
+
+Reuse computeKpiStatus and existing business rules. Test higher-is-better, lower-is-better, range, tolerances, no measurement and zero. Distinguish the selected month's result, latest measured result and annual target. Reuse the same figures in the matrix, Bowling Chart, department home and management review. Do not average percentages across sites without an explicit aggregation rule.
+
+Connect actual performance signals to the existing PDCA queue, daily management, blocker handling, initiative, project A3, 5 Why and management review. Preserve thresholds and severity rules. Avoid duplicate cases. Follow a missed KPI through cause, action, owner, due date, verification of effect and closure. Return to the originating matrix selection.
+
+Test Uppsala February 71%, enter March 73%, verify February remains 71% and Falkenberg February remains 76%. Check all relevant views. Test changeover time 28 minutes against a maximum of 30 and 35 against the same target.
+
+PHASE 7 — Simplify by role and verify usability
+
+Basic user — keep Mitt arbete, Mina mål and Hjälp. Preserve the shared task and pulse list, completed tasks and read-only colleague tasks. Opening a pulse card alone must not change its status. No planning or approval controls.
+
+Department director — retain Min avdelning and show reporting, proposals and blockers requiring attention. Allow planning only in assigned units. Distinguish reported results from missing measurements and performance issues.
+
+General director — keep Koncernöversikt and clickable plant cards. Give a clear route to strategic planning, cross-unit alignment, decisions and exceptions.
+
+QMS auditor — preserve authorized planning, review and approval functions. Auditor — retain strict read-only behavior, including zero inputs and buttons inside the existing auditor KPI content area. Administratör — preserve configuration and existing authorized operations. Do not add a new Site Manager role. Separate role permission from unit assignment.
+
+Respect Base, Hoshin, Enterprise and custom settings. Base must still work without X-Matrix. Preserve route guards and existing controls for disabled modules. Check permission at the action and persistence boundaries, including direct routes. UI visibility alone is insufficient.
+
+Fix the measured 414 px header overflow at 360 and 390 px, especially the user menu and right-hand controls. Test 320, 360, 390, 768 and 1366 px. The document must not scroll horizontally. The matrix itself may scroll in its own labeled container. Provide a usable mobile chain view. Check Swedish and English, light and dark themes, long names, 44 px mobile targets, visible focus, Tab order, Escape, focus return, accessible feedback and labels that do not depend on color. Keep all seven personas and localize interface strings without translating user-entered records.
+
+PHASE 8 — Regression, evidence and handoff
+
+Run existing tests first, then add automated coverage for each new flow above using real components and the existing example workspace. Do not change default routes solely to make new tests pass. Keep the intent of all 13 main-app and 3 domain tests. Add focused matrix tests covering links, validation, role isolation, reporting periods, Catchball, approval history, reset and package behavior.
+
+Use the current project's actual scripts. Known commands from the reviewed version, run from the project root where applicable
+
+npm run lint
+npm run build
+node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs
+node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx
+
+Inspect tests/hierarchy-emulator/package.json. Install missing declared test dependencies in the isolated test directory as needed. Use its test:emulator, test:integration and test:realviews scripts only after confirming the isolated demo project and emulator configuration. Never target live Firebase. If the environment lacks Java, emulator tools, browser access or packages, report the exact limitation. Separate source type errors from test dependency errors. Do not suppress errors by weakening TypeScript or excluding tests.
+
+Verify manually in Preview using the existing local example workspace. Test employee, department director, CEO and auditor personas, plus automated coverage of all six roles. Check browser errors and widths. Include evidence for both allowed and denied behavior. If a test fails, reproduce, identify the cause, fix and rerun. A successful Vite build alone is insufficient.
+
+DELIVERY
+
+At the end of each phase update the implementation log with changed files, tests run, outcomes and remaining work. Continue automatically whenever safe. If interrupted, record the exact next step.
+
+When finished, provide in Swedish
+1. A concise summary of implemented, partially implemented and blocked work.
+2. A file-by-file change list distinguishing pre-existing AI Studio changes from your edits.
+3. Test commands, passed/failed/skipped counts and any unverified areas.
+4. A five-minute walkthrough using the existing local example workspace, beginning with CEO and ending with Basic user.
+5. Screenshots from the running app if available, including desktop matrix, a selected chain, mobile view and a corrected KPI.
+6. A reviewable source diff or changed-file export if supported, with required documentation and tests. Exclude generated files, secrets, live configuration, dependencies and unrelated changes.
+7. Remaining backend, Firestore rules, migration and release decisions. State explicitly whether anything reached GitHub, Vercel or live data.
+
+Do not publish. Begin Phase 0 now and proceed through the complete assignment.

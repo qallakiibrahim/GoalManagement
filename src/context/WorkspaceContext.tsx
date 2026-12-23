@@ -35,11 +35,13 @@ import {
   EscalationTier,
   FiveWhyStep,
   GoalApproval,
+  GoalHorizon,
   IndustryTemplateId,
   Initiative,
   IsoStandard,
   KpiMetric,
   KpiOwnerLink,
+  LocalExampleScenario,
   MatrixRelation,
   PackageTier,
   PdcaReview,
@@ -112,6 +114,13 @@ import {
   LOCAL_HIERARCHY_WORKSPACE_ID,
   LOCAL_ORG_UNITS,
   LocalHierarchySessionState,
+  applyLocalCatchballUpdate,
+  applyLocalCreateUnitKpi,
+  applyLocalDecideApproval,
+  applyLocalSaveGoal,
+  applyLocalSaveInitiative,
+  applyLocalSubmitApproval,
+  applyLocalUpdateKpiMonth,
   buildScopedLocalWorkspaceProjection,
   clearLocalHierarchySessionState,
   createInitialLocalHierarchyState,
@@ -120,6 +129,8 @@ import {
   loadLocalHierarchySessionState,
   saveLocalHierarchySessionState,
 } from '../domain/localHierarchyWorkspace';
+import { resolveSharedReportingPeriod } from '../domain/reportingPeriod';
+import { upsertKpiOwnerLink, upsertMatrixRelation } from '../domain/planningModel';
 
 export { useWorkspace };
 export type { ModalConfig, ToastMessage, WorkspaceContextValue };
@@ -296,6 +307,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [localSessionState, setLocalSessionState] = useState<LocalHierarchySessionState>(
     loadLocalHierarchySessionState
+  );
+  const [sharedReportingMonth, setSharedReportingMonth] = useState<number>(
+    () => resolveSharedReportingPeriod().monthIndex
   );
 
   useEffect(() => {
@@ -891,11 +905,45 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [navigate]
   );
 
+  const clearLocalMatrixTransientState = useCallback(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const toRemove: string[] = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && (k.startsWith('safeqms_xmatrix_ui_') || k.startsWith('safeqms_kpi_draft_'))) {
+            toRemove.push(k);
+          }
+        }
+        for (const k of toRemove) sessionStorage.removeItem(k);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const resetLocalExampleWorkspace = useCallback(() => {
     clearLocalHierarchySessionState();
-    setLocalSessionState(createInitialLocalHierarchyState());
+    clearLocalMatrixTransientState();
+    setLocalSessionState((prev) => createInitialLocalHierarchyState(prev.scenario));
     toast('Exempeldata återställda till ursprungligt läge.', 'info');
-  }, [toast]);
+  }, [clearLocalMatrixTransientState, toast]);
+
+  const switchLocalExampleScenario = useCallback(
+    (scenario: LocalExampleScenario) => {
+      clearLocalMatrixTransientState();
+      const next = createInitialLocalHierarchyState(scenario);
+      setLocalSessionState(next);
+      saveLocalHierarchySessionState(next);
+      toast(
+        scenario === 'oee_smed'
+          ? 'Bytte till scenariot OEE 85 % & SMED (lokal exempeldata).'
+          : 'Bytte till standardexemplet med 9 unika mål (lokal exempeldata).',
+        'info'
+      );
+    },
+    [clearLocalMatrixTransientState, toast]
+  );
 
   const switchWorkspace = useCallback(
     async (wsId: string) => {
@@ -3987,6 +4035,215 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [localProjection, activeLocalPersona.displayName, today, toast]
   );
 
+  const localSetReportingMonth = useCallback((monthIndex: number) => {
+    const clamped = Math.max(0, Math.min(11, Math.trunc(monthIndex)));
+    setLocalSessionState((prev) => ({
+      ...prev,
+      reportingMonth: clamped,
+    }));
+  }, []);
+
+  const localSaveHierarchyGoal = useCallback(
+    async (input: Parameters<NonNullable<WorkspaceContextValue['saveLocalHierarchyGoal']>>[0]) => {
+      const res = applyLocalSaveGoal(localSessionState, activeLocalPersona, input);
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return { ok: false, error: res.error };
+      }
+      setLocalSessionState(res.next);
+      toast('Mål sparat i lokal exempelarbetsyta.', 'success');
+      return { ok: true, id: res.id };
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localSaveInitiative = useCallback(
+    async (input: Parameters<NonNullable<WorkspaceContextValue['saveLocalInitiative']>>[0]) => {
+      const res = applyLocalSaveInitiative(localSessionState, activeLocalPersona, input);
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return { ok: false, error: res.error };
+      }
+      setLocalSessionState(res.next);
+      toast('Initiativ sparat i lokal exempelarbetsyta.', 'success');
+      return { ok: true, id: res.id };
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localCreateUnitKpi = useCallback(
+    async (input: Parameters<NonNullable<WorkspaceContextValue['createLocalUnitKpi']>>[0]) => {
+      const res = applyLocalCreateUnitKpi(localSessionState, activeLocalPersona, input);
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return null;
+      }
+      setLocalSessionState(res.next);
+      toast('Ny enhetsbunden KPI skapad i lokal exempelarbetsyta.', 'success');
+      return res.seriesId;
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localBindGoalKpi = useCallback(
+    async (goalId: string, seriesId: string): Promise<boolean> => {
+      const goal = localSessionState.goals.find((g) => g.id === goalId);
+      if (!goal) return false;
+      const res = applyLocalSaveGoal(localSessionState, activeLocalPersona, {
+        id: goal.id,
+        unitId: goal.unitId,
+        title: goal.title,
+        horizon: goal.horizon || 'annual',
+        year: goal.year,
+        endYear: goal.endYear,
+        parentGoalId: goal.parentGoalId,
+        alignedStrategyGoalId: goal.alignedStrategyGoalId,
+        baseline: goal.baseline,
+        target: goal.target,
+        unit: goal.unit,
+        ownerName: goal.ownerName,
+        kpiSeriesId: seriesId || undefined,
+      });
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return false;
+      }
+      setLocalSessionState(res.next);
+      toast('KPI-koppling uppdaterad i lokal exempelarbetsyta.', 'success');
+      return true;
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localUpdateKpiMonth = useCallback(
+    async (kpiId: string, monthIndex: number, actual: number | null, target: number | null) => {
+      const res = applyLocalUpdateKpiMonth(
+        localSessionState,
+        activeLocalPersona,
+        kpiId,
+        monthIndex,
+        actual,
+        target
+      );
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return;
+      }
+      setLocalSessionState(res.next);
+      toast('KPI-utfall sparat i lokal exempelarbetsyta.', 'success');
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localSetMatrixRelation = useCallback(
+    async (from: string, to: string, strength: 0 | 0.5 | 1 | 2, note?: string) => {
+      if (activeLocalPersona.safeqmsRole === 'Basic user' || activeLocalPersona.safeqmsRole === 'Auditor') {
+        toast('Saknar behörighet att ändra matrisrelationer.', 'error');
+        return;
+      }
+      setLocalSessionState((prev) => {
+        const existing = prev.relations.find((r) => r.from === from && r.to === to);
+        const nextRelations = upsertMatrixRelation(prev.relations, {
+          id: existing?.id || `REL_${from}_${to}`,
+          workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+          ownerUid: activeLocalPersona.uid,
+          memberUids: [activeLocalPersona.uid],
+          from,
+          to,
+          strength,
+          note: note !== undefined ? note : existing?.note,
+        });
+        return { ...prev, relations: nextRelations, changeCount: prev.changeCount + 1 };
+      });
+      toast('Relationsstyrka uppdaterad i lokal exempelarbetsyta.', 'success');
+    },
+    [activeLocalPersona, toast]
+  );
+
+  const localSetKpiOwner = useCallback(
+    async (kpiId: string, ownerName: string, strength: 0 | 1 | 2, note?: string) => {
+      if (activeLocalPersona.safeqmsRole === 'Basic user' || activeLocalPersona.safeqmsRole === 'Auditor') {
+        toast('Saknar behörighet att ändra KPI-ägarskap.', 'error');
+        return;
+      }
+      setLocalSessionState((prev) => {
+        const existing = prev.kpiOwners.find((o) => o.kpi === kpiId && o.owner === ownerName);
+        const nextOwners = upsertKpiOwnerLink(prev.kpiOwners, {
+          id: existing?.id || `KO_${kpiId}_${ownerName.replace(/\W+/g, '_')}`,
+          workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+          ownerUid: activeLocalPersona.uid,
+          memberUids: [activeLocalPersona.uid],
+          kpi: kpiId,
+          owner: ownerName,
+          strength,
+          note: note !== undefined ? note : existing?.note,
+        });
+        return { ...prev, kpiOwners: nextOwners, changeCount: prev.changeCount + 1 };
+      });
+      toast('KPI-ägarskap uppdaterat i lokal exempelarbetsyta.', 'success');
+    },
+    [activeLocalPersona, toast]
+  );
+
+  const localCounterCatchballWithValues = useCallback(
+    async (
+      id: string,
+      input: { target: number; resources: string; reason: string; expectedRevision?: number }
+    ) => {
+      const nextStatus: CatchballThread['status'] =
+        activeLocalPersona.safeqmsRole === 'Department director'
+          ? 'Awaiting director'
+          : 'Awaiting department';
+      const res = applyLocalCatchballUpdate(localSessionState, activeLocalPersona, id, {
+        status: nextStatus,
+        kind: 'Counterproposal',
+        text: input.reason || 'Motförslag skickat',
+        target: input.target,
+        resources: input.resources,
+        expectedRevision: input.expectedRevision,
+      });
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return { ok: false, error: res.error };
+      }
+      setLocalSessionState(res.next);
+      toast('Motförslag sparat i lokal exempelarbetsyta.', 'success');
+      return { ok: true };
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
+  const localDecideApprovalWithRevision = useCallback(
+    async (
+      approvalId: string,
+      decision: 'Approved' | 'Changes requested',
+      expectedRevision?: number,
+      comment?: string
+    ) => {
+      const res = applyLocalDecideApproval(
+        localSessionState,
+        activeLocalPersona,
+        approvalId,
+        decision,
+        expectedRevision,
+        comment
+      );
+      if (!res.ok) {
+        toast(res.error, 'error');
+        return { ok: false, error: res.error };
+      }
+      setLocalSessionState(res.next);
+      toast(
+        decision === 'Approved'
+          ? 'Målet formellt godkänt i lokal exempelarbetsyta.'
+          : 'Ändring begärd i lokal exempelarbetsyta.',
+        'success'
+      );
+      return { ok: true };
+    },
+    [localSessionState, activeLocalPersona, toast]
+  );
+
   const localNoopAsync = useCallback(async () => {}, []);
   const localNoopNullAsync = useCallback(async () => null, []);
   const localNoopFalseAsync = useCallback(async () => false, []);
@@ -4009,7 +4266,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       allGoals: localProjection.allGoals,
       tasks: localProjection.tasks,
       pulseCards: localProjection.pulseCards,
-      kpiDefinitions: LOCAL_HIERARCHY_KPI_DEFINITIONS,
+      kpiDefinitions: localProjection.kpiDefinitions,
       kpiSeries: localProjection.kpiSeries,
       catchballs: localProjection.hierarchyCatchballs,
       blockers: localProjection.hierarchyBlockers,
@@ -4029,6 +4286,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return {
       hierarchyData,
       isLocalExampleWorkspace: true,
+      localExampleScenario: localSessionState.scenario,
+      switchLocalExampleScenario,
       localExampleChangeCount: localSessionState.changeCount,
       localExamplePersonas: LOCAL_HIERARCHY_PERSONAS,
       activeLocalPersonaUid: activeLocalPersona.uid,
@@ -4036,6 +4295,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       exitLocalExampleWorkspace,
       resetLocalExampleWorkspace,
       selectLocalExamplePersona,
+      reportingMonth: localSessionState.reportingMonth,
+      setReportingMonth: localSetReportingMonth,
+      matrixPlanningWriteEnabled: role !== 'Basic user' && role !== 'Auditor',
+      kpiCorrectionHistory: localSessionState.kpiCorrectionHistory,
+      localNotificationIntents: localSessionState.notificationIntents,
+      bindLocalGoalKpi: localBindGoalKpi,
+      createLocalUnitKpi: localCreateUnitKpi,
+      saveLocalHierarchyGoal: localSaveHierarchyGoal,
+      saveLocalInitiative: localSaveInitiative,
+      counterCatchballWithValues: localCounterCatchballWithValues,
+      decideApprovalWithRevision: localDecideApprovalWithRevision,
       authReady: true,
       user: syntheticUser,
       userProfile: {
@@ -4055,7 +4325,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         exitLocalExampleWorkspace();
       },
       workspaces: combinedWorkspaces,
-      activeWorkspace: LOCAL_HIERARCHY_WORKSPACE_DOC,
+      activeWorkspace: {
+        ...LOCAL_HIERARCHY_WORKSPACE_DOC,
+        year: localSessionState.reportingYear,
+      },
       enabledModules: LOCAL_HIERARCHY_ENABLED_MODULES,
       packageTier: 'enterprise',
       isModuleEnabled: () => true,
@@ -4086,7 +4359,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         navigate(nextRoute, nextId);
       },
       scope: 'Organization',
-      year: '2027',
+      year: localSessionState.reportingYear,
       setScope: localNoopAsync,
       setYear: localNoopAsync,
       actualRole: role,
@@ -4102,8 +4375,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       initiatives: localProjection.legacyInitiatives,
       projects: localProjection.legacyProjects,
       tasks: localProjection.legacyTasks,
-      relations: [],
-      kpiOwners: [],
+      relations: localProjection.legacyRelations,
+      kpiOwners: localProjection.legacyKpiOwners,
       pulseCards: localProjection.legacyPulseCards,
       safetyCross: [],
       blockers: localProjection.legacyBlockers,
@@ -4115,15 +4388,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isoCatalogSource: 'SafeQMS Synthetic ISO Catalog (local)',
       domainSnapshot: {
         scope: 'Organization',
-        year: '2027',
+        year: localSessionState.reportingYear,
         activeRole: role,
         goals: localProjection.legacyGoals,
         kpis: localProjection.legacyKpis,
         initiatives: localProjection.legacyInitiatives,
         projects: localProjection.legacyProjects,
         tasks: localProjection.legacyTasks,
-        relations: [],
-        kpiOwners: [],
+        relations: localProjection.legacyRelations,
+        kpiOwners: localProjection.legacyKpiOwners,
         blockers: localProjection.legacyBlockers,
         reviews: localProjection.legacyReviews,
         catchballs: localProjection.legacyCatchballs,
@@ -4141,25 +4414,207 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       modal,
       showModal,
       closeModal,
-      saveGoal: localNoopNullAsync,
-      submitGoal: localNoopAsync,
-      decideApproval: localNoopAsync,
+      saveGoal: async (id, data) => {
+        const gUnitId = data.level?.startsWith('Site: Falkenberg')
+          ? 'site_falkenberg'
+          : data.level?.startsWith('Site: Uppsala')
+            ? 'site_uppsala'
+            : data.level === 'Organization'
+              ? 'org_koncern'
+              : activeLocalPersona.assignedUnitIds[0] || 'org_koncern';
+        const res = await localSaveHierarchyGoal({
+          id,
+          unitId: gUnitId,
+          title: data.title || 'Nytt mål',
+          horizon: (data.horizon as GoalHorizon) || 'annual',
+          year: data.year || localSessionState.reportingYear,
+          endYear: data.endYear,
+          parentGoalId: data.parent || undefined,
+          alignedStrategyGoalId: data.alignedStrategyGoalId,
+          baseline: data.baseline,
+          target: data.target,
+          unit: data.unit,
+          ownerName: data.owner,
+          kpiSeriesId: data.kpi || undefined,
+          planWhat: data.planWhat,
+          resources: data.resources,
+          planDue: data.planDue,
+          evaluation: data.evaluation,
+        });
+        return res.ok ? res.id || null : null;
+      },
+      submitGoal: async (id) => {
+        const res = applyLocalSubmitApproval(localSessionState, activeLocalPersona, id);
+        if (!res.ok) {
+          toast(res.error, 'error');
+          return;
+        }
+        setLocalSessionState(res.next);
+        toast('Målet har skickats för godkännande i lokal exempelarbetsyta.', 'success');
+      },
+      decideApproval: async (approvalId, status) => {
+        await localDecideApprovalWithRevision(approvalId, status);
+      },
       revisePlan: localNoopAsync,
-      recordKpiActual: localNoopAsync,
-      updateKpiMonth: localNoopAsync,
-      createKpi: localNoopNullAsync,
+      recordKpiActual: async (kpiId) => {
+        const ser = localSessionState.kpiSeries.find((s) => s.id === kpiId);
+        if (!ser) return;
+        const currVal = ser.values[localSessionState.reportingMonth];
+        const raw = await showModal({
+          type: 'prompt',
+          title: 'Rapportera KPI-utfall',
+          message: `Ange utfall för vald månad (${ser.year})`,
+          defaultValue: currVal !== null && currVal !== undefined ? String(currVal) : '',
+          isNumber: true,
+          required: true,
+        });
+        if (raw === null || raw === undefined || raw === '') return;
+        const num = Number(String(raw).replace(',', '.'));
+        if (!Number.isFinite(num)) {
+          toast('Ange ett giltigt tal.', 'error');
+          return;
+        }
+        await localUpdateKpiMonth(kpiId, localSessionState.reportingMonth, num, ser.targets[localSessionState.reportingMonth] ?? null);
+      },
+      updateKpiMonth: localUpdateKpiMonth,
+      createKpi: async (input) =>
+        localCreateUnitKpi({
+          unitId: activeLocalPersona.assignedUnitIds[0] || 'org_koncern',
+          name: input.name,
+          unit: input.unit,
+          direction: input.direction,
+          tolerance: input.tolerance,
+          monthlyTarget: input.monthlyTarget,
+          initialActual: input.initialActual,
+        }),
       commitCsvImport: localNoopFalseAsync,
-      cycleMatrixRelation: localNoopAsync,
-      setMatrixRelationStrength: localNoopAsync,
-      editMatrixNote: localNoopAsync,
-      cycleKpiOwner: localNoopAsync,
-      setKpiOwnerStrength: localNoopAsync,
-      editKpiOwnerNote: localNoopAsync,
-      createInitiative: localNoopNullAsync,
-      updateInitiativeFocus: localNoopAsync,
-      createProjectA3: localNoopNullAsync,
-      saveProjectA3: localNoopAsync,
-      addProjectTask: localNoopAsync,
+      cycleMatrixRelation: async (from, to) => {
+        const curr = localSessionState.relations.find((r) => r.from === from && r.to === to)?.strength || 0;
+        const next: 0 | 0.5 | 1 | 2 = curr === 0 ? 0.5 : curr === 0.5 ? 1 : curr === 1 ? 2 : 0;
+        await localSetMatrixRelation(from, to, next);
+      },
+      setMatrixRelationStrength: localSetMatrixRelation,
+      editMatrixNote: async (from, to) => {
+        const existing = localSessionState.relations.find((r) => r.from === from && r.to === to);
+        const note = await showModal({
+          type: 'prompt',
+          title: 'Motivering för koppling',
+          message: `Beskriv sambandet mellan ${from} och ${to}.`,
+          defaultValue: existing?.note || '',
+        });
+        if (note === null || note === undefined) return;
+        await localSetMatrixRelation(from, to, ((existing?.strength || 1) as 0 | 0.5 | 1 | 2), String(note));
+      },
+      cycleKpiOwner: async (kpiId, ownerName) => {
+        const curr = localSessionState.kpiOwners.find((o) => o.kpi === kpiId && o.owner === ownerName)?.strength || 0;
+        const next: 0 | 1 | 2 = curr === 0 ? 2 : curr === 2 ? 1 : 0;
+        await localSetKpiOwner(kpiId, ownerName, next);
+      },
+      setKpiOwnerStrength: localSetKpiOwner,
+      editKpiOwnerNote: async (kpiId, ownerName) => {
+        const existing = localSessionState.kpiOwners.find((o) => o.kpi === kpiId && o.owner === ownerName);
+        const note = await showModal({
+          type: 'prompt',
+          title: 'Anteckning om KPI-ägarskap',
+          message: `${ownerName} · ${kpiId}`,
+          defaultValue: existing?.note || '',
+        });
+        if (note === null || note === undefined) return;
+        await localSetKpiOwner(kpiId, ownerName, ((existing?.strength || 1) as 0 | 1 | 2), String(note));
+      },
+      createInitiative: async (data) => {
+        const goal = localSessionState.goals.find((g) => g.id === data.goal);
+        const res = await localSaveInitiative({
+          title: data.title,
+          goalId: data.goal,
+          unitId: goal?.unitId || activeLocalPersona.assignedUnitIds[0] || 'org_koncern',
+          owner: data.owner,
+          status: data.status,
+          progress: data.progress,
+          description: data.description,
+        });
+        return res.ok ? res.id || null : null;
+      },
+      updateInitiativeFocus: async (id, patch) => {
+        setLocalSessionState((prev) => ({
+          ...prev,
+          initiatives: prev.initiatives.map((item) =>
+            item.initiative.id === id
+              ? { ...item, initiative: { ...item.initiative, ...patch } }
+              : item
+          ),
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Initiativ uppdaterat i lokal exempelarbetsyta.', 'success');
+      },
+      createProjectA3: async (input) => {
+        const id = `PRJ_LOC_${Date.now().toString(36).toUpperCase()}`;
+        const init = localSessionState.initiatives.find((x) => x.initiative.id === input.initiative);
+        const unitId = init?.unitId || activeLocalPersona.assignedUnitIds[0] || 'org_koncern';
+        setLocalSessionState((prev) => ({
+          ...prev,
+          projects: [
+            ...prev.projects,
+            {
+              unitId,
+              project: {
+                id,
+                workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+                ownerUid: activeLocalPersona.uid,
+                memberUids: [activeLocalPersona.uid],
+                title: input.title,
+                initiative: input.initiative,
+                owner: input.owner,
+                status: 'Planned',
+                progress: 0,
+                escalationTier: input.escalationTier || '5-Why',
+                problem: input.problem || '',
+                current: input.current || '',
+                target: input.target || '',
+                root: input.root || '',
+                fiveWhys: input.fiveWhys || [],
+                counter: input.counter || '',
+                learning: input.learning || '',
+              },
+            },
+          ],
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Projekt-A3 skapad i lokal exempelarbetsyta.', 'success');
+        return id;
+      },
+      saveProjectA3: async (id, patch) => {
+        setLocalSessionState((prev) => ({
+          ...prev,
+          projects: prev.projects.map((item) =>
+            item.project.id === id ? { ...item, project: { ...item.project, ...patch } } : item
+          ),
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Projekt-A3 sparad i lokal exempelarbetsyta.', 'success');
+      },
+      addProjectTask: async (projectId, title, owner, due) => {
+        if (!title?.trim()) return;
+        const proj = localSessionState.projects.find((p) => p.project.id === projectId);
+        const unitId = proj?.unitId || activeLocalPersona.assignedUnitIds[0] || 'dept_uppsala_prod';
+        setLocalSessionState((prev) => ({
+          ...prev,
+          tasks: [
+            ...prev.tasks,
+            {
+              id: `T_LOC_${Date.now().toString(36).toUpperCase()}`,
+              unitId,
+              assigneeUid: owner || activeLocalPersona.uid,
+              title: title.trim(),
+              status: 'Open',
+              due: due || today,
+              updatedAt: today,
+            },
+          ],
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Uppgift tillagd i lokal exempelarbetsyta.', 'success');
+      },
       toggleTaskStatus: async (taskId) => localCompleteOwnTask(taskId),
       createPulseCard: localNoopAsync,
       savePulseCardDetails: localNoopAsync,
@@ -4169,21 +4624,149 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       delegatePulseCard: localNoopAsync,
       addPulseCardComment: localNoopAsync,
       toggleSafetyDay: localNoopAsync,
-      escalateBlocker: localNoopAsync,
+      escalateBlocker: async (targetType, targetId) => {
+        const id = `BLK_LOC_${Date.now().toString(36).toUpperCase()}`;
+        const goal = targetType === 'goal' ? localSessionState.goals.find((g) => g.id === targetId) : undefined;
+        const ser = targetType === 'kpi' ? localSessionState.kpiSeries.find((s) => s.id === targetId) : undefined;
+        const unitId = goal?.unitId || ser?.unitId || activeLocalPersona.assignedUnitIds[0] || 'org_koncern';
+        setLocalSessionState((prev) => ({
+          ...prev,
+          blockers: [
+            ...prev.blockers,
+            {
+              unitId,
+              blocker: {
+                id,
+                workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+                ownerUid: activeLocalPersona.uid,
+                memberUids: [activeLocalPersona.uid],
+                targetType,
+                targetId,
+                scope: 'Department: Production',
+                category: targetType === 'kpi' ? 'Off-track KPI' : 'Technical',
+                severity: 'High',
+                status: 'Open',
+                owner: activeLocalPersona.displayName,
+                summary: `Eskalerad avvikelse för ${targetId}`,
+                neededAction: 'Analysera grundorsak och besluta åtgärd i PDCA-genomgång.',
+                createdAt: today,
+              },
+            },
+          ],
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Hinder eskalerat till PDCA i lokal exempelarbetsyta.', 'success');
+      },
       resolveBlocker: localResolveBlocker,
       reopenBlocker: localReopenBlocker,
       convertToPdcaDecision: localNoopNullAsync,
       createReview: localNoopNullAsync,
-      toggleDecision: localNoopAsync,
-      addDecision: localNoopAsync,
+      toggleDecision: async (reviewId, idx) => {
+        setLocalSessionState((prev) => ({
+          ...prev,
+          reviews: prev.reviews.map((r) =>
+            r.id !== reviewId
+              ? r
+              : {
+                  ...r,
+                  decisions: r.decisions.map((d, i) =>
+                    i === idx ? { ...d, status: d.status === 'Done' ? 'Open' : 'Done' } : d
+                  ),
+                }
+          ),
+          changeCount: prev.changeCount + 1,
+        }));
+      },
+      addDecision: async (reviewId, decision) => {
+        setLocalSessionState((prev) => ({
+          ...prev,
+          reviews: prev.reviews.map((r) =>
+            r.id !== reviewId
+              ? r
+              : { ...r, decisions: [...r.decisions, { ...decision, status: 'Open' }] }
+          ),
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Beslut tillagt i PDCA-genomgång.', 'success');
+      },
       prepareManagementReview: localNoopNullAsync,
-      createCatchball: localNoopNullAsync,
+      createCatchball: async (input) => {
+        if (role === 'Basic user' || role === 'Auditor') return null;
+        const goal = localSessionState.goals.find((g) => g.id === input.goalId);
+        if (!goal) {
+          toast('Valt mål hittades inte.', 'error');
+          return null;
+        }
+        const cbId = `CB_LOC_${Date.now().toString(36).toUpperCase()}`;
+        const isLeader = role === 'General director' || role === 'QMS auditor';
+        const status: CatchballThread['status'] = isLeader ? 'Awaiting department' : 'Awaiting director';
+        const turn = isLeader ? 'Department director' : 'General director';
+        setLocalSessionState((prev) => ({
+          ...prev,
+          catchballs: [
+            ...prev.catchballs,
+            {
+              unitId: goal.unitId,
+              promptLabel: `${goal.title} · Förslag ${input.target} ${goal.unit || ''}`,
+              thread: {
+                id: cbId,
+                workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+                ownerUid: activeLocalPersona.uid,
+                memberUids: [activeLocalPersona.uid, 'uid_ceo', 'uid_upp_dir'],
+                goal: goal.id,
+                origin: role,
+                recipientScope: input.recipientScope || 'Department: Production',
+                recipientRole: turn,
+                status,
+                revision: 1,
+                turn,
+                proposal: {
+                  target: input.target,
+                  resources: input.resources,
+                  due: input.due,
+                  reason: input.reason,
+                },
+                messages: [
+                  {
+                    id: `MSG_${Date.now().toString(36)}`,
+                    by: role,
+                    at: today,
+                    kind: 'Proposal',
+                    target: input.target,
+                    resources: input.resources,
+                    text: input.reason || `Förslag på målvärde ${input.target}`,
+                  },
+                ],
+              },
+            },
+          ],
+          notificationIntents: [
+            {
+              id: `NTF_${Date.now().toString(36)}`,
+              at: new Date().toISOString(),
+              channel: 'local-only',
+              recipient: turn,
+              summary: `Ny Catchball ${cbId} för ${goal.id}`,
+            },
+            ...prev.notificationIntents,
+          ],
+          changeCount: prev.changeCount + 1,
+        }));
+        toast('Catchball-förslag skapat i lokal exempelarbetsyta.', 'success');
+        return cbId;
+      },
       commentCatchball: async (id, message) => {
         const current = localSessionState.catchballs.find((c) => c.thread.id === id);
         if (!current) return;
         await localUpdateCatchball(id, current.thread.status, 'Comment', message);
       },
-      sendCatchball: localNoopAsync,
+      sendCatchball: async (id) => {
+        const current = localSessionState.catchballs.find((c) => c.thread.id === id);
+        if (!current) return;
+        const nextStatus: CatchballThread['status'] =
+          role === 'Department director' ? 'Awaiting director' : 'Awaiting department';
+        await localUpdateCatchball(id, nextStatus, 'Comment', 'Förslag skickat för återkoppling.');
+      },
       counterCatchball: async (id) => {
         const current = localSessionState.catchballs.find((c) => c.thread.id === id);
         if (!current) return;
@@ -4195,14 +4778,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           counterResources: current.thread.proposal.resources,
         });
         if (!res) return;
-        await localUpdateCatchball(
-          id,
-          'Awaiting director',
-          'Counterproposal',
-          res.reason || 'Motförslag skickat',
-          Number(res.target),
-          res.resources
-        );
+        await localCounterCatchballWithValues(id, {
+          target: Number(res.target),
+          resources: res.resources || current.thread.proposal.resources,
+          reason: res.reason || 'Motförslag skickat',
+          expectedRevision: current.thread.revision,
+        });
       },
       alignCatchball: async (id) => {
         await localUpdateCatchball(id, 'Aligned', 'Alignment', 'Enades om föreslaget målvärde.');
@@ -4217,8 +4798,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!reason) return;
         await localUpdateCatchball(id, 'Changes requested', 'Changes requested', String(reason));
       },
-      submitCatchballForApproval: localNoopAsync,
-      decideCatchballApproval: localNoopAsync,
+      submitCatchballForApproval: async (id) => {
+        const cb = localSessionState.catchballs.find((c) => c.thread.id === id);
+        if (!cb) return;
+        const res = applyLocalSubmitApproval(localSessionState, activeLocalPersona, cb.thread.goal, id);
+        if (!res.ok) {
+          toast(res.error, 'error');
+          return;
+        }
+        setLocalSessionState(res.next);
+        toast('Skickat till formellt godkännande (förhandlingsmål ändras ej automatiskt).', 'success');
+      },
+      decideCatchballApproval: async (approvalId, decision) => {
+        await localDecideApprovalWithRevision(approvalId, decision);
+      },
       markActivityRead: localNoopAsync,
       importIsoCatalog: localNoopAsync,
       restoreDemoIso: localNoopAsync,
@@ -4230,12 +4823,22 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     localExampleActive,
     localProjection,
     activeLocalPersona,
-    localSessionState.changeCount,
-    localSessionState.catchballs,
+    localSessionState,
     openLocalExampleWorkspace,
     exitLocalExampleWorkspace,
     resetLocalExampleWorkspace,
+    switchLocalExampleScenario,
     selectLocalExamplePersona,
+    localSetReportingMonth,
+    localBindGoalKpi,
+    localCreateUnitKpi,
+    localSaveHierarchyGoal,
+    localSaveInitiative,
+    localUpdateKpiMonth,
+    localSetMatrixRelation,
+    localSetKpiOwner,
+    localCounterCatchballWithValues,
+    localDecideApprovalWithRevision,
     user,
     signInWithGoogle,
     signOutUser,
@@ -4266,10 +4869,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     localNoopAsync,
     localNoopNullAsync,
     localNoopFalseAsync,
+    today,
   ]);
 
   const value: WorkspaceContextValue = localWorkspaceValue || {
     isLocalExampleWorkspace: false,
+    localExampleScenario: localSessionState.scenario,
+    switchLocalExampleScenario,
     localExampleChangeCount: localSessionState.changeCount,
     localExamplePersonas: LOCAL_HIERARCHY_PERSONAS,
     activeLocalPersonaUid: activeLocalPersona.uid,
@@ -4342,6 +4948,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDailyTier,
     safetyMonth,
     setSafetyMonth,
+    reportingMonth: sharedReportingMonth,
+    setReportingMonth: setSharedReportingMonth,
+    matrixPlanningWriteEnabled: false,
     toasts,
     toast,
     modal,

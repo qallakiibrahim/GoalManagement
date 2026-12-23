@@ -99,6 +99,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     markActivityRead,
     hierarchyData,
     isLocalExampleWorkspace,
+    localExampleScenario,
+    switchLocalExampleScenario,
     localExampleChangeCount,
     localExamplePersonas,
     activeLocalPersonaUid,
@@ -253,7 +255,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       items: [
         { route: 'pillars', label: t('Strategic Pillars', 'Strategiska pelare'), icon: Layers },
         { route: 'cascade', label: t('Goal Cascade', 'Målkaskad'), icon: GitBranch },
-        { route: 'matrix', label: 'X-Matrix', icon: Grid3X3, hidden: !enabledModules.xMatrix },
+        { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: isBasic || !enabledModules.xMatrix },
         { route: 'a3', label: t('Strategy A3', 'Strategi-A3'), icon: Target, hidden: !enabledModules.strategyA3 },
       ],
     },
@@ -294,10 +296,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         icon: Compass,
       },
       { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
+      { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: isBasic || !enabledModules.xMatrix },
       { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
       { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
       { route: 'reviews', label: t('PDCA & Exceptions', 'PDCA & Avvikelser'), icon: RefreshCw, hidden: !enabledModules.pdca },
-      { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: Grid3X3, hidden: !hasGovernance },
+      { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: ShieldCheck, hidden: !hasGovernance },
     ] as NavItem[]
   ).filter((item) => !item.hidden);
 
@@ -617,7 +620,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const isNavItemActive = (itemRoute: AppRoute) =>
     route === itemRoute ||
     (itemRoute === 'goalskpis' && ['kpis', 'import', 'cascade', 'pillars', 'goal', 'newgoal'].includes(route)) ||
-    (itemRoute === 'governance' && ['matrix', 'a3', 'catchball', 'catchballnew', 'catchballitem', 'approvals', 'iso', 'evidence', 'management'].includes(route)) ||
+    (itemRoute === 'governance' && ['a3', 'catchball', 'catchballnew', 'catchballitem', 'approvals', 'iso', 'evidence', 'management'].includes(route)) ||
     (itemRoute === 'cascade' && (route === 'goal' || route === 'newgoal')) ||
     (itemRoute === 'projects' && (route === 'initiative' || route === 'newinitiative' || route === 'project')) ||
     (itemRoute === 'catchball' && (route === 'catchballnew' || route === 'catchballitem')) ||
@@ -935,9 +938,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {t('Skip to main content', 'Hoppa till innehåll')}
       </a>
       {/* Top Header */}
-      <header className="sticky top-0 z-30 h-14 border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md px-4 flex items-center justify-between gap-4 no-print">
+      <header className="sticky top-0 z-30 h-14 border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-4 no-print overflow-x-clip">
         {/* Left: Navigation Toggle + Brand */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink">
           <button
             ref={mobileMenuBtnRef}
             type="button"
@@ -992,7 +995,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
 
         {/* Right: Quick Search, Primary Action, Language Switcher, Theme & Account */}
-        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 whitespace-nowrap shrink-0">
           <button
             type="button"
             data-tour="global-search"
@@ -1001,7 +1004,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               setQuickSearchIdx(0);
               setQuickSearchOpen(true);
             }}
-            className="h-8 inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
+            className="h-9 sm:h-8 min-w-[36px] inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2 sm:px-2.5 text-xs text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
             aria-label={t('Quick search', 'Snabbsök')}
             title={t('Quick search (Ctrl+K / ⌘K)', 'Snabbsök (Ctrl+K / ⌘K)')}
           >
@@ -1022,14 +1025,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div
             role="group"
             aria-label={t('Interface language', 'Gränssnittsspråk')}
-            className="inline-flex h-8 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 text-[11px] font-bold"
+            className="inline-flex h-9 sm:h-8 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 text-[11px] font-bold"
           >
             <button
               type="button"
               onClick={() => setLang('sv')}
               aria-pressed={lang === 'sv'}
               title="Byt språk till svenska"
-              className={`h-full rounded-md px-2 transition-colors cursor-pointer ${
+              className={`h-full rounded-md px-1.5 sm:px-2 transition-colors cursor-pointer ${
                 lang === 'sv'
                   ? 'bg-teal-700 text-white dark:bg-teal-600'
                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -1042,7 +1045,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               onClick={() => setLang('en')}
               aria-pressed={lang === 'en'}
               title="Switch language to English"
-              className={`h-full rounded-md px-2 transition-colors cursor-pointer ${
+              className={`h-full rounded-md px-1.5 sm:px-2 transition-colors cursor-pointer ${
                 lang === 'en'
                   ? 'bg-teal-700 text-white dark:bg-teal-600'
                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -1054,7 +1057,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={toggleTheme}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
+            className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
             aria-label={t('Toggle color theme', 'Växla färgtema')}
             title={
               theme === 'dark'
@@ -1064,13 +1067,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
-          <div ref={userMenuRef} className="relative pl-2 border-l border-[var(--border)]">
+          <div ref={userMenuRef} className="relative sm:pl-2 sm:border-l sm:border-[var(--border)]">
             <button
               type="button"
               onClick={() => setUserMenuOpen((prev) => !prev)}
               aria-expanded={userMenuOpen}
               aria-haspopup="menu"
-              className="h-8 flex items-center gap-2 rounded-lg px-2 text-left hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+              className="h-9 sm:h-8 flex items-center gap-1.5 sm:gap-2 rounded-lg px-1.5 sm:px-2 text-left hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
               title={t('Account & Administration', 'Konto & Administration')}
             >
               <div className="w-6 h-6 rounded-md bg-teal-700/12 text-teal-800 ring-1 ring-inset ring-teal-700/20 dark:bg-teal-400/12 dark:text-teal-300 dark:ring-teal-400/20 flex items-center justify-center text-[11px] font-bold shrink-0">
@@ -1178,6 +1181,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     </button>
                   </div>
                 )}
+
+                <div className="sm:hidden py-1.5 border-b border-[var(--border)]">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      toggleTheme();
+                      setUserMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    {theme === 'dark' ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
+                    <span>{theme === 'dark' ? t('Light theme', 'Ljust tema') : t('Dark theme', 'Mörkt tema')}</span>
+                  </button>
+                </div>
 
                 <div className="pt-1">
                   <button
@@ -1313,6 +1331,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  {switchLocalExampleScenario && (
+                    <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto">
+                      <span className="text-[var(--muted)] shrink-0">{t('Scenario', 'Scenario')}:</span>
+                      <select
+                        id="local-scenario-select"
+                        data-testid="local-scenario-select"
+                        aria-label={t('Example scenario', 'Exempelscenario')}
+                        value={localExampleScenario || 'default_9'}
+                        onChange={(e) => {
+                          setLocalResetNotice(false);
+                          switchLocalExampleScenario(e.target.value as 'default_9' | 'oee_smed');
+                        }}
+                        className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                      >
+                        <option value="default_9">{t('9-goal example', '9-målsexempel')}</option>
+                        <option value="oee_smed">{t('OEE & SMED (85% → 75% → 30 min)', 'OEE & SMED (85% → 75% → 30 min)')}</option>
+                      </select>
+                    </label>
+                  )}
+
                   {localExamplePersonas && localExamplePersonas.length > 0 && selectLocalExamplePersona && (
                     <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink)] w-full sm:w-auto">
                       <span className="text-[var(--muted)] shrink-0">{t('View as', 'Visa som')}:</span>

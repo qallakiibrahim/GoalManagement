@@ -1,7 +1,9 @@
 // Built-in local synthetic ID-hierarchy example workspace adapter for the ordinary SafeQMS app shell.
 // - Pure synthetic data (NEVER clones Nordic Operations or any live workspace).
 // - ZERO Firebase imports and ZERO Firestore writes.
-// - Reuses the exact ID-based domain authorization and rollup logic from src/domain/orgHierarchy.ts.
+// - Supports two selectable scenarios inside the same example workspace:
+//   1. 'default_9' (default): exact 9-goal hierarchy fixture (2 group, 4 Uppsala, 3 Falkenberg).
+//   2. 'oee_smed': end-to-end OEE/SMED Hoshin chain (85% -> 75% -> 45->30 min changeover).
 // - Session changes stay in browser sessionStorage until reset via "Återställ exempeldata".
 
 import type {
@@ -11,11 +13,13 @@ import type {
   GoalApproval,
   Initiative,
   KpiMetric,
+  KpiOwnerLink,
+  LocalExampleScenario,
+  MatrixRelation,
   PdcaReview,
   ProjectA3,
   ProjectTask,
   PulseCard,
-  SafeQmsRole,
   StrategicGoal,
   StrategyPlan,
   WorkspaceActivity,
@@ -44,6 +48,20 @@ import {
   isOrgWideRole,
   resolvePrincipalUnitAccess,
 } from './orgHierarchy';
+import {
+  DEFAULT_EXAMPLE_PERIOD,
+  type KpiCorrectionEntry,
+  evaluateKpiAtMonth,
+  getKpiPeriodSummary,
+} from './reportingPeriod';
+import {
+  canRolePlanInUnit,
+  upsertKpiOwnerLink,
+  upsertMatrixRelation,
+  validateExplicitKpiBinding,
+  validateGoalParentLink,
+  validateStrategicAlignmentLink,
+} from './planningModel';
 import { ISO_EXAMPLE_CATALOG } from './seedData';
 
 export const LOCAL_HIERARCHY_WORKSPACE_ID = 'ws_local_id_hierarchy';
@@ -168,79 +186,230 @@ export const LOCAL_HIERARCHY_PERSONAS: LocalHierarchyPersonaOption[] = [
 
 export const DEFAULT_LOCAL_PERSONA_UID = 'uid_upp_basic';
 
+// Exact 9-goal default fixture (2 group, 4 Uppsala, 3 Falkenberg) — NEVER add goals here!
 export const LOCAL_HIERARCHY_GOALS: InjectedHierarchyGoal[] = [
   {
     id: 'G_ORG_01',
     unitId: 'org_koncern',
+    horizon: 'strategic',
+    year: '2027',
+    endYear: '2029',
+    ownerName: 'Henrik (VD · Koncern)',
     title: 'Koncernmål OEE 80 %',
     approval: 'Approved',
     isPrivate: false,
     kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_oee_koncern_2027',
+    baseline: 72,
+    target: 80,
+    unit: '%',
+    revision: 1,
   },
   {
     id: 'G_ORG_02',
     unitId: 'org_koncern',
+    horizon: 'strategic',
+    year: '2027',
+    endYear: '2029',
+    ownerName: 'Henrik (VD · Koncern)',
     title: 'Koncernmål Noll arbetsplatsolyckor',
     approval: 'Approved',
     isPrivate: false,
+    revision: 1,
   },
   {
     id: 'G_UPP_SITE',
     unitId: 'site_uppsala',
     parentGoalId: 'G_ORG_01',
+    alignedStrategyGoalId: 'G_ORG_01',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Henrik (VD · Koncern)',
     title: 'Uppsala anläggningsmål OEE 75 %',
     approval: 'Approved',
     isPrivate: false,
+    baseline: 68,
+    target: 75,
+    unit: '%',
+    revision: 1,
   },
   {
     id: 'G_UPP_PROD_APP',
     unitId: 'dept_uppsala_prod',
     parentGoalId: 'G_UPP_SITE',
+    alignedStrategyGoalId: 'G_ORG_01',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Karin (Avdelningschef · Uppsala)',
     title: 'Uppsala Produktion · Minska ställtid',
     approval: 'Approved',
     isPrivate: false,
     kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_oee_uppsala_prod_2027',
+    baseline: 69,
+    target: 75,
+    unit: '%',
+    planWhat: 'Korta omställningar med SMED på Linje 1',
+    resources: '4 h/vecka SMED-team + verktygsvagn',
+    planDue: '2027-06-30',
+    evaluation: 'Månadsvis OEE-uppföljning i X-Matrix och PDCA',
+    revision: 1,
   },
   {
     id: 'G_UPP_PROD_DRAFT',
     unitId: 'dept_uppsala_prod',
     parentGoalId: 'G_UPP_SITE',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Karin (Avdelningschef · Uppsala)',
     title: 'Uppsala Produktion · Internt utkast',
     approval: 'Draft',
     isPrivate: true,
+    revision: 1,
   },
   {
+    // Deliberate incomplete chain: no KPI, no initiative, no owner link — useful for completeness checks
     id: 'G_UPP_MAINT',
     unitId: 'dept_uppsala_maint',
     parentGoalId: 'G_UPP_SITE',
+    horizon: 'annual',
+    year: '2027',
     title: 'Uppsala Underhåll · Förebyggande tillsyn',
     approval: 'Approved',
     isPrivate: false,
+    revision: 1,
   },
   {
     id: 'G_FAL_SITE',
     unitId: 'site_falkenberg',
     parentGoalId: 'G_ORG_01',
+    alignedStrategyGoalId: 'G_ORG_01',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Henrik (VD · Koncern)',
     title: 'Falkenberg anläggningsmål OEE 74 %',
     approval: 'Approved',
     isPrivate: false,
+    baseline: 72,
+    target: 74,
+    unit: '%',
+    revision: 1,
   },
   {
     id: 'G_FAL_PROD_PRIV',
     unitId: 'dept_falkenberg_prod',
     parentGoalId: 'G_FAL_SITE',
+    alignedStrategyGoalId: 'G_ORG_01',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Avdelningschef Falkenberg',
     title: 'Falkenberg Produktion · Privat effektiviseringsmål',
     approval: 'Approved',
     isPrivate: true,
     kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_oee_falkenberg_prod_2027',
+    baseline: 72,
+    target: 74,
+    unit: '%',
+    revision: 1,
   },
   {
     id: 'G_FAL_MAINT',
     unitId: 'dept_falkenberg_maint',
     parentGoalId: 'G_FAL_SITE',
+    horizon: 'annual',
+    year: '2027',
     title: 'Falkenberg Underhåll · Maskintillgänglighet',
     approval: 'Approved',
     isPrivate: false,
+    revision: 1,
+  },
+];
+
+// Separate selectable OEE/SMED scenario inside the same local example workspace
+const OEE_SMED_GOALS: InjectedHierarchyGoal[] = [
+  {
+    id: 'G_SMED_ORG',
+    unitId: 'org_koncern',
+    horizon: 'strategic',
+    year: '2027',
+    endYear: '2029',
+    ownerName: 'Henrik (VD · Koncern)',
+    title: 'Koncernstrategi · 85 % OEE på 3 år',
+    approval: 'Approved',
+    isPrivate: false,
+    kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_smed_oee_koncern_2027',
+    baseline: 65,
+    target: 85,
+    unit: '%',
+    planWhat: 'Lyfta koncernens OEE från 65 % till 85 % via standardiserade ställtider och stabil drift.',
+    resources: 'Koncerngemensamt SMED-stöd och investeringsram',
+    planDue: '2029-12-31',
+    evaluation: 'Kvartalsvis ledningsgenomgång av anläggningsserier (ingen auto-snittning)',
+    revision: 1,
+  },
+  {
+    id: 'G_SMED_UPP',
+    unitId: 'site_uppsala',
+    parentGoalId: 'G_SMED_ORG',
+    alignedStrategyGoalId: 'G_SMED_ORG',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Henrik (VD · Koncern)',
+    title: 'Uppsala · Årsmål OEE 75 % (från 65 %)',
+    approval: 'Approved',
+    isPrivate: false,
+    kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_smed_oee_uppsala_2027',
+    baseline: 65,
+    target: 75,
+    unit: '%',
+    planWhat: 'Öka OEE i Uppsala från baslinje 65 % till 75 % under 2027.',
+    resources: 'SMED-utbildning och underhållsfönster',
+    planDue: '2027-12-31',
+    evaluation: 'Månadsuppföljning OEE i Bowling Chart',
+    revision: 1,
+  },
+  {
+    id: 'G_SMED_PROD',
+    unitId: 'dept_uppsala_prod',
+    parentGoalId: 'G_SMED_UPP',
+    alignedStrategyGoalId: 'G_SMED_ORG',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Karin (Avdelningschef · Uppsala)',
+    title: 'Uppsala Produktion · Ställtid 45 → 30 min med SMED',
+    approval: 'Approved',
+    isPrivate: false,
+    kpiDefinitionId: 'kdef_changeover',
+    kpiSeriesId: 'kser_smed_changeover_upp_prod_2027',
+    baseline: 45,
+    target: 30,
+    unit: 'min',
+    planWhat: 'Korta genomsnittlig ställtid på Linje 1 från 45 till 30 minuter med SMED.',
+    resources: 'Verktygsvagn, förberedelsechecklista och 4 h/vecka för teamet',
+    planDue: '2027-09-30',
+    evaluation: 'Ställtid (drivmått) följs månadsvis; OEE (utfallsmått) följs separat.',
+    revision: 1,
+  },
+  {
+    id: 'G_SMED_FAL_PROD',
+    unitId: 'dept_falkenberg_prod',
+    parentGoalId: 'G_SMED_ORG',
+    alignedStrategyGoalId: 'G_SMED_ORG',
+    horizon: 'annual',
+    year: '2027',
+    ownerName: 'Avdelningschef Falkenberg',
+    title: 'Falkenberg Produktion · Privat OEE-mål 74 %',
+    approval: 'Approved',
+    isPrivate: true,
+    kpiDefinitionId: 'kdef_oee',
+    kpiSeriesId: 'kser_smed_oee_fal_prod_2027',
+    baseline: 72,
+    target: 74,
+    unit: '%',
+    revision: 1,
   },
 ];
 
@@ -309,7 +478,6 @@ export const LOCAL_HIERARCHY_PULSE_CARDS: InjectedHierarchyPulseCard[] = [
   },
 ];
 
-// Single shared KPI definition; aggregation is explicitly manual_only (never auto-averaged across sites)
 export const LOCAL_HIERARCHY_KPI_DEFINITIONS: InjectedHierarchyKpiDefinition[] = [
   {
     id: 'kdef_oee',
@@ -319,9 +487,17 @@ export const LOCAL_HIERARCHY_KPI_DEFINITIONS: InjectedHierarchyKpiDefinition[] =
     direction: 'higher',
     tolerance: 2,
   },
+  {
+    id: 'kdef_changeover',
+    code: 'KPI-SMED',
+    name: 'Ställtid / Changeover time',
+    unit: 'min',
+    direction: 'lower',
+    tolerance: 2,
+  },
 ];
 
-const INITIAL_LOCAL_KPI_SERIES: InjectedHierarchyKpiSeries[] = [
+const INITIAL_DEFAULT_KPI_SERIES: InjectedHierarchyKpiSeries[] = [
   {
     id: 'kser_oee_koncern_2027',
     workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
@@ -354,18 +530,381 @@ const INITIAL_LOCAL_KPI_SERIES: InjectedHierarchyKpiSeries[] = [
   },
 ];
 
-interface LocalCatchballRecord {
+const INITIAL_SMED_KPI_SERIES: InjectedHierarchyKpiSeries[] = [
+  {
+    id: 'kser_smed_oee_koncern_2027',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: 'kdef_oee',
+    unitId: 'org_koncern',
+    year: '2027',
+    isPrivate: false,
+    targets: [67, 69, 71, 73, 75, 76, 77, 78, 79, 80, 81, 82],
+    values: [68, 71, null, null, null, null, null, null, null, null, null, null],
+  },
+  {
+    id: 'kser_smed_oee_uppsala_2027',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: 'kdef_oee',
+    unitId: 'site_uppsala',
+    year: '2027',
+    isPrivate: false,
+    targets: [67, 69, 70, 71, 72, 73, 74, 75, 75, 75, 75, 75],
+    values: [68, 71, null, null, null, null, null, null, null, null, null, null],
+  },
+  {
+    id: 'kser_smed_oee_upp_prod_2027',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: 'kdef_oee',
+    unitId: 'dept_uppsala_prod',
+    year: '2027',
+    isPrivate: false,
+    targets: [68, 70, 71, 72, 73, 74, 75, 75, 75, 75, 75, 75],
+    values: [68, 71, null, null, null, null, null, null, null, null, null, null],
+  },
+  {
+    id: 'kser_smed_changeover_upp_prod_2027',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: 'kdef_changeover',
+    unitId: 'dept_uppsala_prod',
+    year: '2027',
+    isPrivate: false,
+    targets: [40, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    values: [38, 35, null, null, null, null, null, null, null, null, null, null],
+  },
+  {
+    id: 'kser_smed_oee_fal_prod_2027',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: 'kdef_oee',
+    unitId: 'dept_falkenberg_prod',
+    year: '2027',
+    isPrivate: true,
+    targets: [72, 72, 73, 73, 74, 74, 74, 74, 74, 74, 74, 74],
+    values: [75, 76, null, null, null, null, null, null, null, null, null, null],
+  },
+];
+
+export interface LocalInitiativeRecord {
+  unitId: string;
+  initiative: Initiative;
+}
+
+export interface LocalProjectRecord {
+  unitId: string;
+  project: ProjectA3;
+}
+
+export interface LocalCatchballRecord {
   unitId: string;
   promptLabel: string;
   thread: CatchballThread;
 }
 
-interface LocalBlockerRecord {
+export interface LocalBlockerRecord {
   unitId: string;
   blocker: EscalatedBlocker;
 }
 
-const INITIAL_LOCAL_CATCHBALLS: LocalCatchballRecord[] = [
+export interface LocalApprovalRecord {
+  unitId: string;
+  approval: GoalApproval;
+}
+
+export interface LocalNotificationIntent {
+  id: string;
+  at: string;
+  channel: string;
+  recipient: string;
+  summary: string;
+}
+
+export interface LocalGoalRevision {
+  id: string;
+  goalId: string;
+  revision: number;
+  at: string;
+  by: string;
+  summary: string;
+}
+
+const INITIAL_DEFAULT_INITIATIVES: LocalInitiativeRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    initiative: {
+      id: 'INIT_UPP_SMED',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_upp_dir',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      title: 'SMED-arbete Linje 1 (Uppsala Produktion)',
+      owner: 'Karin (Avdelningschef · Uppsala)',
+      goal: 'G_UPP_PROD_APP',
+      status: 'On track',
+      progress: 40,
+      description: 'Minska omställningstid och mikrostopp på Linje 1 för att lyfta OEE.',
+      sqdc: { S: 0, Q: 1, D: 2, C: 1 },
+      valueStream: 'Linje 1',
+      isBottleneck: true,
+    },
+  },
+  {
+    unitId: 'dept_falkenberg_prod',
+    initiative: {
+      id: 'INIT_FAL_CAL',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_ceo',
+      memberUids: ['uid_ceo'],
+      title: 'Kalibreringsstöd Linje 2 (Falkenberg Produktion)',
+      owner: 'Avdelningschef Falkenberg',
+      goal: 'G_FAL_PROD_PRIV',
+      status: 'Planned',
+      progress: 15,
+      description: 'Stabiliserar tryck och temperatur i Falkenberg Produktion.',
+      sqdc: { S: 0, Q: 2, D: 1, C: 0 },
+      valueStream: 'Linje 2',
+      isBottleneck: false,
+    },
+  },
+];
+
+const INITIAL_SMED_INITIATIVES: LocalInitiativeRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    initiative: {
+      id: 'INIT_SMED_01',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_upp_dir',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      title: 'SMED · Sänk ställtid 45 → 30 min',
+      owner: 'Karin (Avdelningschef · Uppsala)',
+      goal: 'G_SMED_PROD',
+      status: 'At risk',
+      progress: 45,
+      description: 'Separera internt och externt ställarbete samt införa standardiserad verktygsvagn.',
+      sqdc: { S: 1, Q: 1, D: 2, C: 2 },
+      valueStream: 'Uppsala Linje 1',
+      isBottleneck: true,
+    },
+  },
+];
+
+const INITIAL_DEFAULT_PROJECTS: LocalProjectRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    project: {
+      id: 'PRJ_LOCAL_01',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_upp_dir',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      title: 'A3 · Minska mikrostopp & ställtid Linje 1',
+      initiative: 'INIT_UPP_SMED',
+      owner: 'Karin (Avdelningschef · Uppsala)',
+      status: 'On track',
+      progress: 40,
+      escalationTier: '5-Why',
+      problem: 'Mikrostopp vid etikettering och långa verktygsbyten sänker OEE under årsmålet.',
+      current: 'OEE jan 69 %, feb 71 % (mål feb 71 %)',
+      target: 'OEE 75 % Q2–Q4 2027',
+      root: 'Verktyg förbereds inne i maskinen under stopptid i stället för externt.',
+      fiveWhys: [
+        { level: 1, question: 'Varför sjunker OEE?', answer: 'Långa ställtider och mikrostopp.' },
+        { level: 2, question: 'Varför tar ställtid lång tid?', answer: 'Operatörer hämtar verktyg under stopp.' },
+        { level: 3, question: 'Varför saknas verktyg vid linjen?', answer: 'Ingen standardiserad ställvagn finns.' },
+      ],
+      counter: 'Inför färdigpackad verktygsvagn och extern förberedelsechecklista.',
+      learning: 'Följ utfall i mars 2027 innan standardisering till Linje 2.',
+    },
+  },
+];
+
+const INITIAL_SMED_PROJECTS: LocalProjectRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    project: {
+      id: 'PRJ_SMED_A3',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_upp_dir',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      title: 'A3 · SMED Linje 1 (45 → 30 min)',
+      initiative: 'INIT_SMED_01',
+      owner: 'Karin (Avdelningschef · Uppsala)',
+      status: 'At risk',
+      progress: 45,
+      escalationTier: 'Full A3',
+      problem: 'Ställtid i februari 2027 ligger på 35 min mot maxmål 30 min.',
+      current: 'Baslinje 45 min → Jan 38 min → Feb 35 min (Avvikelse)',
+      target: '≤ 30 min ställtid och 75 % OEE för Uppsala 2027',
+      root: 'Interna justeringar görs fortfarande manuellt utan snabbfästen.',
+      fiveWhys: [
+        { level: 1, question: 'Varför är ställtiden 35 min?', answer: 'Skruvjustering av etiketteringshuvud tar 9 min.' },
+        { level: 2, question: 'Varför görs det under stopp?', answer: 'Fasta distanser saknas.' },
+        { level: 3, question: 'Varför saknas fasta distanser?', answer: 'Aldrig uppdaterat vid produktbyte.' },
+      ],
+      counter: 'Montera snabbfästen och färgkodade distanser samt verifiera effekt i mars 2027.',
+      learning: 'Verifiera om ställtiden faller under 30 min (t.ex. 28 min = I fas).',
+    },
+  },
+];
+
+const INITIAL_DEFAULT_RELATIONS: MatrixRelation[] = [
+  {
+    id: 'REL_UPP_G_INIT',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    from: 'G_UPP_PROD_APP',
+    to: 'INIT_UPP_SMED',
+    strength: 2,
+    note: 'Primärt initiativ för ställtid och OEE i Uppsala Produktion.',
+  },
+  {
+    id: 'REL_UPP_INIT_KPI',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    from: 'INIT_UPP_SMED',
+    to: 'kser_oee_uppsala_prod_2027',
+    strength: 2,
+    note: 'SMED-åtgärder driver OEE-ökning på Linje 1.',
+  },
+  {
+    id: 'REL_FAL_G_INIT',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_ceo',
+    memberUids: ['uid_ceo'],
+    from: 'G_FAL_PROD_PRIV',
+    to: 'INIT_FAL_CAL',
+    strength: 2,
+    note: 'Stödjer Falkenberg Produktions interna mål.',
+  },
+  {
+    id: 'REL_FAL_INIT_KPI',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_ceo',
+    memberUids: ['uid_ceo'],
+    from: 'INIT_FAL_CAL',
+    to: 'kser_oee_falkenberg_prod_2027',
+    strength: 1,
+    note: 'Indirekt bidrag till OEE Falkenberg.',
+  },
+];
+
+const INITIAL_SMED_RELATIONS: MatrixRelation[] = [
+  {
+    id: 'REL_SMED_G_INIT',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    from: 'G_SMED_PROD',
+    to: 'INIT_SMED_01',
+    strength: 2,
+    note: 'SMED är huvudinitiativ för att nå 30 min ställtid.',
+  },
+  {
+    id: 'REL_SMED_INIT_CHGV',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    from: 'INIT_SMED_01',
+    to: 'kser_smed_changeover_upp_prod_2027',
+    strength: 2,
+    note: 'Drivmått: direkt effekt på ställtid.',
+  },
+  {
+    id: 'REL_SMED_INIT_OEE',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    from: 'INIT_SMED_01',
+    to: 'kser_smed_oee_upp_prod_2027',
+    strength: 1,
+    note: 'Utfallsmått: kortare ställtid höjer OEE över tid.',
+  },
+];
+
+const INITIAL_DEFAULT_KPI_OWNERS: KpiOwnerLink[] = [
+  {
+    id: 'KO_ORG_OEE',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_ceo',
+    memberUids: ['uid_ceo'],
+    kpi: 'kser_oee_koncern_2027',
+    owner: 'Henrik (VD · Koncern)',
+    strength: 2,
+    note: 'Ansvarig för koncernmålet OEE.',
+  },
+  {
+    id: 'KO_UPP_OEE_PRIM',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    kpi: 'kser_oee_uppsala_prod_2027',
+    owner: 'Karin (Avdelningschef · Uppsala)',
+    strength: 2,
+    note: 'Primär ansvarig för Uppsala Produktion OEE.',
+  },
+  {
+    id: 'KO_UPP_OEE_SUP',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    kpi: 'kser_oee_uppsala_prod_2027',
+    owner: 'Maintenance Manager',
+    strength: 1,
+    note: 'Stödjande roll för tillgänglighet och reservdelar.',
+  },
+  {
+    id: 'KO_FAL_OEE_PRIM',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_ceo',
+    memberUids: ['uid_ceo'],
+    kpi: 'kser_oee_falkenberg_prod_2027',
+    owner: 'Avdelningschef Falkenberg',
+    strength: 2,
+    note: 'Primär ansvarig för Falkenberg Produktion OEE.',
+  },
+];
+
+const INITIAL_SMED_KPI_OWNERS: KpiOwnerLink[] = [
+  {
+    id: 'KO_SMED_ORG',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_ceo',
+    memberUids: ['uid_ceo'],
+    kpi: 'kser_smed_oee_koncern_2027',
+    owner: 'Henrik (VD · Koncern)',
+    strength: 2,
+  },
+  {
+    id: 'KO_SMED_UPP_CHGV',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    kpi: 'kser_smed_changeover_upp_prod_2027',
+    owner: 'Karin (Avdelningschef · Uppsala)',
+    strength: 2,
+    note: 'Primär ägare av ställtid.',
+  },
+  {
+    id: 'KO_SMED_UPP_CHGV_SUP',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    kpi: 'kser_smed_changeover_upp_prod_2027',
+    owner: 'Maintenance Manager',
+    strength: 1,
+    note: 'Stöd för snabbfästen och verktygsstandard.',
+  },
+  {
+    id: 'KO_SMED_UPP_OEE',
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_upp_dir',
+    memberUids: ['uid_ceo', 'uid_upp_dir'],
+    kpi: 'kser_smed_oee_upp_prod_2027',
+    owner: 'Karin (Avdelningschef · Uppsala)',
+    strength: 2,
+  },
+];
+
+const INITIAL_DEFAULT_CATCHBALLS: LocalCatchballRecord[] = [
   {
     unitId: 'dept_uppsala_prod',
     promptLabel: 'Svara på förslaget om OEE 75 % (Uppsala Produktion)',
@@ -376,9 +915,13 @@ const INITIAL_LOCAL_CATCHBALLS: LocalCatchballRecord[] = [
       memberUids: ['uid_ceo', 'uid_upp_dir'],
       goal: 'G_UPP_PROD_APP',
       origin: 'General director',
+      originUnitId: 'org_koncern',
+      recipientUnitId: 'dept_uppsala_prod',
       recipientScope: 'Department: Production',
       recipientRole: 'Department director',
       status: 'Awaiting department',
+      revision: 1,
+      turn: 'Department director',
       proposal: {
         target: 75,
         resources: 'Ställtidsverktyg Linje 1 + 4 h/vecka för SMED-arbete',
@@ -408,9 +951,13 @@ const INITIAL_LOCAL_CATCHBALLS: LocalCatchballRecord[] = [
       memberUids: ['uid_ceo'],
       goal: 'G_FAL_PROD_PRIV',
       origin: 'General director',
+      originUnitId: 'org_koncern',
+      recipientUnitId: 'dept_falkenberg_prod',
       recipientScope: 'Department: Production',
       recipientRole: 'Department director',
       status: 'Awaiting department',
+      revision: 1,
+      turn: 'Department director',
       proposal: {
         target: 74,
         resources: 'Kalibreringsstöd Linje 2',
@@ -432,7 +979,46 @@ const INITIAL_LOCAL_CATCHBALLS: LocalCatchballRecord[] = [
   },
 ];
 
-const INITIAL_LOCAL_BLOCKERS: LocalBlockerRecord[] = [
+const INITIAL_SMED_CATCHBALLS: LocalCatchballRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    promptLabel: 'Förhandla SMED-mål: 30 min ställtid / OEE 75 % (Uppsala)',
+    thread: {
+      id: 'CB_SMED_OEE',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_ceo',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      goal: 'G_SMED_PROD',
+      origin: 'General director',
+      originUnitId: 'org_koncern',
+      recipientUnitId: 'dept_uppsala_prod',
+      recipientScope: 'Department: Production',
+      recipientRole: 'Department director',
+      status: 'Awaiting department',
+      revision: 1,
+      turn: 'Department director',
+      proposal: {
+        target: 30,
+        resources: 'Snabbfästen + 4 h/vecka SMED-workshop',
+        due: '2027-09-30',
+        reason: 'Nås 30 min ställtid ger det förutsättningar för Uppsala årsmål 75 % OEE.',
+      },
+      messages: [
+        {
+          id: 'MSG_SMED_1',
+          by: 'General director',
+          at: '2027-02-01',
+          kind: 'Proposal',
+          target: 30,
+          resources: 'Snabbfästen + 4 h/vecka SMED-workshop',
+          text: 'Förslag: sänk ställtid från 45 till 30 min senast september 2027.',
+        },
+      ],
+    },
+  },
+];
+
+const INITIAL_DEFAULT_BLOCKERS: LocalBlockerRecord[] = [
   {
     unitId: 'dept_uppsala_prod',
     blocker: {
@@ -450,7 +1036,7 @@ const INITIAL_LOCAL_BLOCKERS: LocalBlockerRecord[] = [
       summary: 'Återkommande mikrostopp vid etikettering Linje 1 (Uppsala Produktion)',
       neededAction: 'Justera sensorkalibrering och verifiera reservdelsbyte tillsammans med underhåll',
       createdAt: '2027-02-02',
-    },
+    } as EscalatedBlocker,
   },
   {
     unitId: 'dept_falkenberg_prod',
@@ -469,49 +1055,202 @@ const INITIAL_LOCAL_BLOCKERS: LocalBlockerRecord[] = [
       summary: 'Reservdelsleverans försenad till värmerelä (Falkenberg Produktion)',
       neededAction: 'Bekräfta ersättningsleverans från reservdelsleverantör för Linje 2',
       createdAt: '2027-02-02',
-    },
+    } as EscalatedBlocker,
+  },
+];
+
+const INITIAL_SMED_BLOCKERS: LocalBlockerRecord[] = [
+  {
+    unitId: 'dept_uppsala_prod',
+    blocker: {
+      id: 'BLK_SMED_01',
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: 'uid_upp_dir',
+      memberUids: ['uid_ceo', 'uid_upp_dir'],
+      targetType: 'kpi',
+      targetId: 'kser_smed_changeover_upp_prod_2027',
+      scope: 'Department: Production',
+      category: 'Off-track KPI',
+      severity: 'Critical',
+      status: 'Open',
+      owner: 'Karin (Avdelningschef · Uppsala)',
+      summary: 'Ställtid februari 35 min mot maxmål 30 min (avvikelse +5 min)',
+      neededAction: 'Montera snabbfästen på etiketteringshuvud och verifiera effekt i mars 2027',
+      createdAt: '2027-02-20',
+    } as EscalatedBlocker,
   },
 ];
 
 export interface LocalHierarchySessionState {
+  scenario: LocalExampleScenario;
+  goals: InjectedHierarchyGoal[];
+  kpiDefinitions: InjectedHierarchyKpiDefinition[];
   tasks: InjectedHierarchyTask[];
   kpiSeries: InjectedHierarchyKpiSeries[];
+  initiatives: LocalInitiativeRecord[];
+  projects: LocalProjectRecord[];
+  relations: MatrixRelation[];
+  kpiOwners: KpiOwnerLink[];
   catchballs: LocalCatchballRecord[];
+  approvals: LocalApprovalRecord[];
   blockers: LocalBlockerRecord[];
+  reviews: PdcaReview[];
+  kpiCorrectionHistory: KpiCorrectionEntry[];
+  notificationIntents: LocalNotificationIntent[];
+  goalRevisions: LocalGoalRevision[];
+  reportingYear: string;
+  reportingMonth: number;
   changeCount: number;
 }
 
-export function createInitialLocalHierarchyState(): LocalHierarchySessionState {
+function cloneGoals(goals: InjectedHierarchyGoal[]): InjectedHierarchyGoal[] {
+  return goals.map((g) => ({ ...g }));
+}
+
+function cloneSeries(series: InjectedHierarchyKpiSeries[]): InjectedHierarchyKpiSeries[] {
+  return series.map((s) => ({
+    ...s,
+    targets: [...s.targets],
+    values: [...s.values],
+  }));
+}
+
+function cloneCatchballs(cbs: LocalCatchballRecord[]): LocalCatchballRecord[] {
+  return cbs.map((c) => ({
+    unitId: c.unitId,
+    promptLabel: c.promptLabel,
+    thread: {
+      ...c.thread,
+      proposal: { ...c.thread.proposal },
+      messages: c.thread.messages.map((m) => ({ ...m })),
+    },
+  }));
+}
+
+function cloneBlockers(bs: LocalBlockerRecord[]): LocalBlockerRecord[] {
+  return bs.map((b) => ({ unitId: b.unitId, blocker: { ...b.blocker } }));
+}
+
+function cloneInitiatives(inits: LocalInitiativeRecord[]): LocalInitiativeRecord[] {
+  return inits.map((x) => ({
+    unitId: x.unitId,
+    initiative: { ...x.initiative, sqdc: { ...x.initiative.sqdc } },
+  }));
+}
+
+function cloneProjects(projs: LocalProjectRecord[]): LocalProjectRecord[] {
+  return projs.map((x) => ({
+    unitId: x.unitId,
+    project: {
+      ...x.project,
+      fiveWhys: (x.project.fiveWhys || []).map((w) => ({ ...w })),
+    },
+  }));
+}
+
+export function createInitialLocalHierarchyState(
+  scenario: LocalExampleScenario = 'default_9'
+): LocalHierarchySessionState {
+  if (scenario === 'oee_smed') {
+    return {
+      scenario: 'oee_smed',
+      goals: cloneGoals(OEE_SMED_GOALS),
+      kpiDefinitions: LOCAL_HIERARCHY_KPI_DEFINITIONS.map((d) => ({ ...d })),
+      tasks: INITIAL_LOCAL_TASKS.map((t) => ({ ...t })),
+      kpiSeries: cloneSeries(INITIAL_SMED_KPI_SERIES),
+      initiatives: cloneInitiatives(INITIAL_SMED_INITIATIVES),
+      projects: cloneProjects(INITIAL_SMED_PROJECTS),
+      relations: INITIAL_SMED_RELATIONS.map((r) => ({ ...r })),
+      kpiOwners: INITIAL_SMED_KPI_OWNERS.map((o) => ({ ...o })),
+      catchballs: cloneCatchballs(INITIAL_SMED_CATCHBALLS),
+      approvals: [],
+      blockers: cloneBlockers(INITIAL_SMED_BLOCKERS),
+      reviews: [
+        {
+          id: 'REV_SMED_2027_02',
+          workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+          ownerUid: 'uid_upp_dir',
+          memberUids: ['uid_ceo', 'uid_upp_dir'],
+          title: 'PDCA-genomgång SMED & OEE · Feb 2027',
+          date: '2027-02-20',
+          scope: 'Department: Production',
+          notes: 'Ställtid ligger på 35 min (mål ≤ 30 min). Beslutad åtgärd följs upp i mars.',
+          decisions: [
+            {
+              text: 'Montera snabbfästen och mät ny ställtid i mars 2027',
+              owner: 'Karin (Avdelningschef · Uppsala)',
+              due: '2027-03-15',
+              status: 'Open',
+              linkedType: 'kpi',
+              linkedId: 'kser_smed_changeover_upp_prod_2027',
+            },
+          ],
+        },
+      ],
+      kpiCorrectionHistory: [],
+      notificationIntents: [],
+      goalRevisions: [],
+      reportingYear: DEFAULT_EXAMPLE_PERIOD.year,
+      reportingMonth: DEFAULT_EXAMPLE_PERIOD.monthIndex,
+      changeCount: 0,
+    };
+  }
+
   return {
+    scenario: 'default_9',
+    goals: cloneGoals(LOCAL_HIERARCHY_GOALS),
+    kpiDefinitions: LOCAL_HIERARCHY_KPI_DEFINITIONS.map((d) => ({ ...d })),
     tasks: INITIAL_LOCAL_TASKS.map((t) => ({ ...t })),
-    kpiSeries: INITIAL_LOCAL_KPI_SERIES.map((s) => ({
-      ...s,
-      targets: [...s.targets],
-      values: [...s.values],
-    })),
-    catchballs: INITIAL_LOCAL_CATCHBALLS.map((c) => ({
-      unitId: c.unitId,
-      promptLabel: c.promptLabel,
-      thread: {
-        ...c.thread,
-        proposal: { ...c.thread.proposal },
-        messages: c.thread.messages.map((m) => ({ ...m })),
+    kpiSeries: cloneSeries(INITIAL_DEFAULT_KPI_SERIES),
+    initiatives: cloneInitiatives(INITIAL_DEFAULT_INITIATIVES),
+    projects: cloneProjects(INITIAL_DEFAULT_PROJECTS),
+    relations: INITIAL_DEFAULT_RELATIONS.map((r) => ({ ...r })),
+    kpiOwners: INITIAL_DEFAULT_KPI_OWNERS.map((o) => ({ ...o })),
+    catchballs: cloneCatchballs(INITIAL_DEFAULT_CATCHBALLS),
+    approvals: [],
+    blockers: cloneBlockers(INITIAL_DEFAULT_BLOCKERS),
+    reviews: [
+      {
+        id: 'REV_UPP_2027_02',
+        workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+        ownerUid: 'uid_local_admin',
+        memberUids: ['uid_ceo', 'uid_upp_dir'],
+        title: 'Månadsgenomgång PDCA · Produktion',
+        date: '2027-02-15',
+        scope: 'Department: Production',
+        notes: 'Uppföljning av OEE-utfall, ställtidsmål och aktiva avdelningshinder.',
+        decisions: [
+          {
+            text: 'Följ upp mikrostopp etikettering Linje 1 med underhåll',
+            owner: 'Karin (Avdelningschef · Uppsala)',
+            due: '2027-02-20',
+            status: 'Open',
+          },
+        ],
       },
-    })),
-    blockers: INITIAL_LOCAL_BLOCKERS.map((b) => ({
-      unitId: b.unitId,
-      blocker: { ...b.blocker },
-    })),
+    ],
+    kpiCorrectionHistory: [],
+    notificationIntents: [],
+    goalRevisions: [],
+    reportingYear: DEFAULT_EXAMPLE_PERIOD.year,
+    reportingMonth: DEFAULT_EXAMPLE_PERIOD.monthIndex,
     changeCount: 0,
   };
 }
 
+/**
+ * Safely loads persisted session state, migrating older sessions that lack newer fields
+ * without throwing or losing user progress.
+ */
 export function loadLocalHierarchySessionState(): LocalHierarchySessionState {
   try {
     if (typeof sessionStorage !== 'undefined') {
       const raw = sessionStorage.getItem(LOCAL_HIERARCHY_SESSION_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as LocalHierarchySessionState;
+        const parsed = JSON.parse(raw) as Partial<LocalHierarchySessionState>;
+        const scenario: LocalExampleScenario =
+          parsed?.scenario === 'oee_smed' ? 'oee_smed' : 'default_9';
+        const fallback = createInitialLocalHierarchyState(scenario);
         if (
           Array.isArray(parsed?.tasks) &&
           Array.isArray(parsed?.kpiSeries) &&
@@ -519,10 +1258,39 @@ export function loadLocalHierarchySessionState(): LocalHierarchySessionState {
           Array.isArray(parsed?.blockers)
         ) {
           return {
+            scenario,
+            goals: Array.isArray(parsed.goals) && parsed.goals.length > 0 ? parsed.goals : fallback.goals,
+            kpiDefinitions:
+              Array.isArray(parsed.kpiDefinitions) && parsed.kpiDefinitions.length > 0
+                ? parsed.kpiDefinitions
+                : fallback.kpiDefinitions,
             tasks: parsed.tasks,
             kpiSeries: parsed.kpiSeries,
+            initiatives: Array.isArray(parsed.initiatives) ? parsed.initiatives : fallback.initiatives,
+            projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
+            relations: Array.isArray(parsed.relations) ? parsed.relations : fallback.relations,
+            kpiOwners: Array.isArray(parsed.kpiOwners) ? parsed.kpiOwners : fallback.kpiOwners,
             catchballs: parsed.catchballs,
+            approvals: Array.isArray(parsed.approvals) ? parsed.approvals : fallback.approvals,
             blockers: parsed.blockers,
+            reviews: Array.isArray(parsed.reviews) ? parsed.reviews : fallback.reviews,
+            kpiCorrectionHistory: Array.isArray(parsed.kpiCorrectionHistory)
+              ? parsed.kpiCorrectionHistory
+              : [],
+            notificationIntents: Array.isArray(parsed.notificationIntents)
+              ? parsed.notificationIntents
+              : [],
+            goalRevisions: Array.isArray(parsed.goalRevisions) ? parsed.goalRevisions : [],
+            reportingYear:
+              typeof parsed.reportingYear === 'string' && /^\d{4}$/.test(parsed.reportingYear)
+                ? parsed.reportingYear
+                : fallback.reportingYear,
+            reportingMonth:
+              typeof parsed.reportingMonth === 'number' &&
+              parsed.reportingMonth >= 0 &&
+              parsed.reportingMonth <= 11
+                ? parsed.reportingMonth
+                : fallback.reportingMonth,
             changeCount: Number(parsed.changeCount || 0),
           };
         }
@@ -531,7 +1299,7 @@ export function loadLocalHierarchySessionState(): LocalHierarchySessionState {
   } catch {
     // Fallback to clean initial state
   }
-  return createInitialLocalHierarchyState();
+  return createInitialLocalHierarchyState('default_9');
 }
 
 export function saveLocalHierarchySessionState(state: LocalHierarchySessionState): void {
@@ -566,6 +1334,587 @@ function unitToLegacyLevel(unit: OrgUnit | undefined): StrategicGoal['level'] {
   return `Department: ${unit.name}`;
 }
 
+function nowIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+// -----------------------------------------------------------------------------
+// Pure local state mutation helpers (action-boundary ID permission checks)
+// -----------------------------------------------------------------------------
+
+export function applyLocalSaveGoal(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: {
+    id?: string;
+    unitId: string;
+    title: string;
+    horizon: 'strategic' | 'annual';
+    year?: string;
+    endYear?: string;
+    parentGoalId?: string;
+    alignedStrategyGoalId?: string;
+    baseline?: number;
+    target?: number;
+    unit?: string;
+    ownerName?: string;
+    kpiSeriesId?: string;
+    planWhat?: string;
+    resources?: string;
+    planDue?: string;
+    evaluation?: string;
+    isPrivate?: boolean;
+  }
+): { ok: true; next: LocalHierarchySessionState; id: string } | { ok: false; error: string } {
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  if (!canRolePlanInUnit({ role: persona.safeqmsRole, unitId: input.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
+    return { ok: false, error: 'Saknar behörighet att planera i vald enhet.' };
+  }
+  const cleanTitle = input.title.trim();
+  if (!cleanTitle) {
+    return { ok: false, error: 'Ange en tydlig måltitel.' };
+  }
+  const existing = input.id ? state.goals.find((g) => g.id === input.id) : undefined;
+  const goalId = existing ? existing.id : `G_LOC_${Date.now().toString(36).toUpperCase()}`;
+
+  const access = resolvePrincipalUnitAccess(index, {
+    uid: persona.uid,
+    role: persona.safeqmsRole,
+    assignedUnitIds: persona.assignedUnitIds,
+  });
+  const allowedReadable = new Set<string>([
+    ...access.directReadableUnitIds,
+    ...persona.assignedUnitIds.flatMap((uid) => getUnitAncestors(index, uid).map((a) => a.id)),
+  ]);
+
+  const parentCheck = validateGoalParentLink({
+    goalId,
+    parentGoalId: input.parentGoalId,
+    allGoals: state.goals,
+    authorizedReadableUnitIds: allowedReadable,
+    hasOrgWideAccess: access.hasOrgWideAccess,
+  });
+  if (!parentCheck.ok) return { ok: false, error: parentCheck.messageSv || parentCheck.messageEn || 'Ogiltig överordnad länk.' };
+
+  const stratCheck = validateStrategicAlignmentLink({
+    goalId,
+    alignedStrategyGoalId: input.alignedStrategyGoalId,
+    allGoals: state.goals,
+  });
+  if (!stratCheck.ok) return { ok: false, error: stratCheck.messageSv || stratCheck.messageEn || 'Ogiltig strategikoppling.' };
+
+  const year = input.year || state.reportingYear;
+  if (input.kpiSeriesId) {
+    const kpiCheck = validateExplicitKpiBinding({
+      goalUnitId: input.unitId,
+      goalYear: year,
+      kpiSeriesId: input.kpiSeriesId,
+      definitions: state.kpiDefinitions,
+      series: state.kpiSeries,
+    });
+    if (!kpiCheck.ok) return { ok: false, error: kpiCheck.messageSv || kpiCheck.messageEn || 'Ogiltig KPI-koppling.' };
+  }
+
+  const nextRevision = (existing?.revision || 0) + 1;
+  const linkedSer = input.kpiSeriesId ? state.kpiSeries.find((s) => s.id === input.kpiSeriesId) : undefined;
+  const nextGoal: InjectedHierarchyGoal = {
+    id: goalId,
+    unitId: input.unitId,
+    title: cleanTitle,
+    horizon: input.horizon,
+    year,
+    endYear: input.endYear || (input.horizon === 'strategic' ? String(Number(year) + 2) : year),
+    parentGoalId: input.parentGoalId || undefined,
+    alignedStrategyGoalId: input.alignedStrategyGoalId || undefined,
+    baseline: input.baseline,
+    target: input.target,
+    unit: input.unit,
+    ownerName: input.ownerName?.trim() || existing?.ownerName || persona.displayName,
+    kpiSeriesId: input.kpiSeriesId || undefined,
+    kpiDefinitionId: linkedSer?.definitionId || existing?.kpiDefinitionId,
+    planWhat: input.planWhat ?? existing?.planWhat,
+    resources: input.resources ?? existing?.resources,
+    planDue: input.planDue ?? existing?.planDue,
+    evaluation: input.evaluation ?? existing?.evaluation,
+    isPrivate: input.isPrivate ?? existing?.isPrivate ?? false,
+    approval: existing?.approval || 'Draft',
+    revision: nextRevision,
+  };
+
+  const goals = existing
+    ? state.goals.map((g) => (g.id === goalId ? nextGoal : g))
+    : [...state.goals, nextGoal];
+
+  return {
+    ok: true,
+    id: goalId,
+    next: {
+      ...state,
+      goals,
+      goalRevisions: [
+        ...state.goalRevisions,
+        {
+          id: `GREV_${Date.now().toString(36)}`,
+          goalId,
+          revision: nextRevision,
+          at: nowIsoDate(),
+          by: persona.displayName,
+          summary: existing ? `Uppdaterade mål "${cleanTitle}"` : `Skapade mål "${cleanTitle}"`,
+        },
+      ],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalSaveInitiative(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: {
+    id?: string;
+    title: string;
+    goalId: string;
+    unitId: string;
+    owner: string;
+    status?: Initiative['status'];
+    progress?: number;
+    description?: string;
+    strength?: 0 | 0.5 | 1 | 2;
+  }
+): { ok: true; next: LocalHierarchySessionState; id: string } | { ok: false; error: string } {
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  if (!canRolePlanInUnit({ role: persona.safeqmsRole, unitId: input.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
+    return { ok: false, error: 'Saknar behörighet att ändra initiativ i vald enhet.' };
+  }
+  const cleanTitle = input.title.trim();
+  if (!cleanTitle) return { ok: false, error: 'Ange titel för initiativet.' };
+  const goal = state.goals.find((g) => g.id === input.goalId);
+  if (!goal) return { ok: false, error: 'Kopplat mål finns inte.' };
+
+  const existing = input.id ? state.initiatives.find((x) => x.initiative.id === input.id) : undefined;
+  const initId = existing ? existing.initiative.id : `INIT_LOC_${Date.now().toString(36).toUpperCase()}`;
+  const rec: LocalInitiativeRecord = {
+    unitId: input.unitId,
+    initiative: {
+      id: initId,
+      workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+      ownerUid: existing?.initiative.ownerUid || persona.uid,
+      memberUids: [persona.uid],
+      title: cleanTitle,
+      goal: input.goalId,
+      owner: input.owner.trim() || persona.displayName,
+      status: input.status || existing?.initiative.status || 'Planned',
+      progress: Math.max(0, Math.min(100, input.progress ?? existing?.initiative.progress ?? 0)),
+      description: input.description ?? existing?.initiative.description ?? '',
+      sqdc: existing?.initiative.sqdc || { S: 0, Q: 1, D: 1, C: 0 },
+      isBottleneck: existing?.initiative.isBottleneck || false,
+    },
+  };
+  const initiatives = existing
+    ? state.initiatives.map((x) => (x.initiative.id === initId ? rec : x))
+    : [...state.initiatives, rec];
+  const strength = input.strength ?? 2;
+  const relations = upsertMatrixRelation(state.relations, {
+    id: `REL_${input.goalId}_${initId}`,
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: persona.uid,
+    memberUids: [persona.uid],
+    from: input.goalId,
+    to: initId,
+    strength,
+    note: 'Kopplad via X-Matrix',
+  });
+  return {
+    ok: true,
+    id: initId,
+    next: { ...state, initiatives, relations, changeCount: state.changeCount + 1 },
+  };
+}
+
+export function applyLocalCreateUnitKpi(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  input: {
+    goalId?: string;
+    unitId: string;
+    code?: string;
+    name: string;
+    unit: string;
+    direction: 'higher' | 'lower' | 'range';
+    tolerance: number;
+    monthlyTarget: number;
+    baseline?: number | null;
+    initialActual?: number | null;
+    year?: string;
+  }
+): { ok: true; next: LocalHierarchySessionState; seriesId: string } | { ok: false; error: string } {
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  if (!canRolePlanInUnit({ role: persona.safeqmsRole, unitId: input.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
+    return { ok: false, error: 'Saknar behörighet att skapa KPI i vald enhet.' };
+  }
+  const name = input.name.trim();
+  if (!name) return { ok: false, error: 'Ange namn på KPI:n.' };
+  const year = input.year || state.reportingYear;
+  const defId = `kdef_${Date.now().toString(36)}`;
+  const seriesId = `kser_${input.unitId}_${year}_${Date.now().toString(36)}`;
+  const newDef: InjectedHierarchyKpiDefinition = {
+    id: defId,
+    code: input.code?.trim() || `KPI-${state.kpiDefinitions.length + 1}`,
+    name,
+    unit: input.unit.trim() || '%',
+    direction: input.direction,
+    tolerance: Math.max(0, Number(input.tolerance) || 0),
+  };
+  const targets = Array(12).fill(Number(input.monthlyTarget));
+  const values: Array<number | null> = Array(12).fill(null);
+  if (input.initialActual !== null && input.initialActual !== undefined && Number.isFinite(Number(input.initialActual))) {
+    values[state.reportingMonth] = Number(input.initialActual);
+  }
+  const newSeries: InjectedHierarchyKpiSeries = {
+    id: seriesId,
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    definitionId: defId,
+    unitId: input.unitId,
+    year,
+    isPrivate: false,
+    targets,
+    values,
+  };
+  const goals = input.goalId
+    ? state.goals.map((g) =>
+        g.id === input.goalId && g.unitId === input.unitId
+          ? {
+              ...g,
+              kpiDefinitionId: defId,
+              kpiSeriesId: seriesId,
+              baseline: input.baseline ?? g.baseline,
+              target: Number(input.monthlyTarget),
+              unit: newDef.unit,
+              revision: (g.revision || 1) + 1,
+            }
+          : g
+      )
+    : state.goals;
+
+  return {
+    ok: true,
+    seriesId,
+    next: {
+      ...state,
+      goals,
+      kpiDefinitions: [...state.kpiDefinitions, newDef],
+      kpiSeries: [...state.kpiSeries, newSeries],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalUpdateKpiMonth(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  seriesId: string,
+  monthIndex: number,
+  actual: number | null,
+  target: number | null,
+  note?: string
+): { ok: true; next: LocalHierarchySessionState } | { ok: false; error: string } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return { ok: false, error: 'Din roll har läsläge för KPI-utfall.' };
+  }
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  const access = resolvePrincipalUnitAccess(index, {
+    uid: persona.uid,
+    role: persona.safeqmsRole,
+    assignedUnitIds: persona.assignedUnitIds,
+  });
+  const ser = state.kpiSeries.find((s) => s.id === seriesId);
+  if (!ser) return { ok: false, error: 'KPI-serien hittades inte.' };
+  if (!isOrgWideRole(persona.safeqmsRole) && !access.directReadableUnitIds.has(ser.unitId)) {
+    return { ok: false, error: 'Saknar behörighet att rapportera för denna enhet.' };
+  }
+  const idx = Math.max(0, Math.min(11, Math.trunc(monthIndex)));
+  const prevActual = ser.values[idx] ?? null;
+  const prevTarget = ser.targets[idx] ?? null;
+  const nextValues = [...ser.values];
+  const nextTargets = [...ser.targets];
+  nextValues[idx] = actual;
+  if (target !== null && target !== undefined) nextTargets[idx] = target;
+
+  const entry: KpiCorrectionEntry = {
+    id: `KCOR_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    seriesId,
+    unitId: ser.unitId,
+    year: ser.year,
+    monthIndex: idx,
+    previousActual: prevActual,
+    newActual: actual,
+    previousTarget: prevTarget,
+    newTarget: target !== null && target !== undefined ? target : prevTarget,
+    changedByUid: persona.uid,
+    changedByName: persona.displayName,
+    changedAt: new Date().toISOString(),
+    note,
+  };
+
+  return {
+    ok: true,
+    next: {
+      ...state,
+      kpiSeries: state.kpiSeries.map((s) =>
+        s.id === seriesId ? { ...s, values: nextValues, targets: nextTargets } : s
+      ),
+      kpiCorrectionHistory: [entry, ...state.kpiCorrectionHistory],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalCatchballUpdate(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  catchballId: string,
+  input: {
+    status: CatchballThread['status'];
+    kind: string;
+    text: string;
+    target?: number;
+    resources?: string;
+    expectedRevision?: number;
+  }
+): { ok: true; next: LocalHierarchySessionState } | { ok: false; error: string } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return { ok: false, error: 'Saknar behörighet att ändra Catchball-tråd.' };
+  }
+  const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
+  const access = resolvePrincipalUnitAccess(index, {
+    uid: persona.uid,
+    role: persona.safeqmsRole,
+    assignedUnitIds: persona.assignedUnitIds,
+  });
+  const current = state.catchballs.find((c) => c.thread.id === catchballId);
+  if (!current) return { ok: false, error: 'Catchball-tråden hittades inte.' };
+  if (!isOrgWideRole(persona.safeqmsRole) && !access.directReadableUnitIds.has(current.unitId)) {
+    return { ok: false, error: 'Saknar behörighet för denna enhets förhandling.' };
+  }
+  const currRev = current.thread.revision || 1;
+  if (input.expectedRevision !== undefined && input.expectedRevision !== currRev) {
+    return {
+      ok: false,
+      error: `Förhandlingen har uppdaterats (revision ${currRev}). Ladda om innan du svarar.`,
+    };
+  }
+  const nextTurn =
+    input.status === 'Awaiting director'
+      ? 'General director'
+      : input.status === 'Awaiting department'
+        ? 'Department director'
+        : input.status === 'Changes requested'
+          ? 'Department director'
+          : undefined;
+  const nextRev = input.kind === 'Comment' ? currRev : currRev + 1;
+  const nextThread: CatchballThread = {
+    ...current.thread,
+    status: input.status,
+    turn: nextTurn,
+    revision: nextRev,
+    updatedDate: nowIsoDate(),
+    proposal: {
+      ...current.thread.proposal,
+      target: input.target !== undefined && Number.isFinite(input.target) ? input.target : current.thread.proposal.target,
+      resources: input.resources !== undefined ? input.resources : current.thread.proposal.resources,
+    },
+    messages: [
+      ...current.thread.messages,
+      {
+        id: `MSG_${Date.now().toString(36)}`,
+        by: persona.safeqmsRole,
+        at: nowIsoDate(),
+        kind: input.kind,
+        text: input.text,
+        target: input.target ?? null,
+        resources: input.resources,
+      },
+    ],
+  };
+
+  const intent: LocalNotificationIntent = {
+    id: `NTF_${Date.now().toString(36)}`,
+    at: new Date().toISOString(),
+    channel: 'local-only',
+    recipient: nextTurn || 'All participants',
+    summary: `Catchball ${catchballId} → ${input.status} (rev ${nextRev})`,
+  };
+
+  return {
+    ok: true,
+    next: {
+      ...state,
+      catchballs: state.catchballs.map((c) =>
+        c.thread.id === catchballId ? { ...c, thread: nextThread } : c
+      ),
+      notificationIntents: [intent, ...state.notificationIntents],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalSubmitApproval(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  goalId: string,
+  catchballId?: string
+): { ok: true; next: LocalHierarchySessionState; approvalId: string } | { ok: false; error: string } {
+  if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
+    return { ok: false, error: 'Saknar behörighet att skicka till godkännande.' };
+  }
+  const goal = state.goals.find((g) => g.id === goalId);
+  if (!goal) return { ok: false, error: 'Målet hittades inte.' };
+  const cb = catchballId ? state.catchballs.find((c) => c.thread.id === catchballId) : undefined;
+  const approvalId = `APR_LOC_${Date.now().toString(36).toUpperCase()}`;
+  const approval: GoalApproval = {
+    id: approvalId,
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: persona.uid,
+    memberUids: ['uid_ceo', persona.uid],
+    goal: goal.id,
+    catchballId: cb?.thread.id,
+    requester: persona.displayName,
+    approver: 'General director',
+    status: 'Pending',
+    date: nowIsoDate(),
+    proposedTarget: cb?.thread.proposal.target ?? goal.target,
+    proposedResources: cb?.thread.proposal.resources ?? goal.resources,
+    revision: (goal.revision || 1),
+  };
+  return {
+    ok: true,
+    approvalId,
+    next: {
+      ...state,
+      approvals: [
+        ...state.approvals,
+        { unitId: goal.unitId, approval },
+      ],
+      catchballs: cb
+        ? state.catchballs.map((c) =>
+            c.thread.id === cb.thread.id
+              ? { ...c, thread: { ...c.thread, status: 'Pending approval', updatedDate: nowIsoDate() } }
+              : c
+          )
+        : state.catchballs,
+      notificationIntents: [
+        {
+          id: `NTF_${Date.now().toString(36)}`,
+          at: new Date().toISOString(),
+          channel: 'local-only',
+          recipient: 'General director',
+          summary: `Godkännandebegäran för ${goal.id} (${approvalId})`,
+        },
+        ...state.notificationIntents,
+      ],
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+export function applyLocalDecideApproval(
+  state: LocalHierarchySessionState,
+  persona: LocalHierarchyPersonaOption,
+  approvalId: string,
+  decision: 'Approved' | 'Changes requested',
+  expectedRevision?: number,
+  comment?: string
+): { ok: true; next: LocalHierarchySessionState } | { ok: false; error: string } {
+  if (persona.safeqmsRole !== 'General director' && persona.safeqmsRole !== 'QMS auditor' && persona.safeqmsRole !== 'Administratör') {
+    return { ok: false, error: 'Endast ledning/kvalitetschef kan fatta formellt godkännandebeslut.' };
+  }
+  const rec = state.approvals.find((a) => a.approval.id === approvalId);
+  if (!rec) return { ok: false, error: 'Godkännandeposten hittades inte.' };
+  const currRev = rec.approval.revision || 1;
+  if (expectedRevision !== undefined && expectedRevision !== currRev) {
+    return { ok: false, error: 'Godkännandet är baserat på en äldre revision. Ladda om.' };
+  }
+  const goal = state.goals.find((g) => g.id === rec.approval.goal);
+  const resolvedAt = nowIsoDate();
+  const nextApproval: GoalApproval = {
+    ...rec.approval,
+    status: decision,
+    approvedBy: persona.displayName,
+    resolvedAt,
+    comment: comment || rec.approval.comment,
+    approvedSnapshot:
+      decision === 'Approved' && goal
+        ? {
+            title: goal.title,
+            target: rec.approval.proposedTarget ?? goal.target,
+            baseline: goal.baseline,
+            resources: rec.approval.proposedResources ?? goal.resources,
+            approvedAt: resolvedAt,
+          }
+        : undefined,
+  };
+
+  return {
+    ok: true,
+    next: {
+      ...state,
+      approvals: state.approvals.map((a) =>
+        a.approval.id === approvalId ? { ...a, approval: nextApproval } : a
+      ),
+      goals:
+        decision === 'Approved' && goal
+          ? state.goals.map((g) =>
+              g.id === goal.id
+                ? {
+                    ...g,
+                    approval: 'Approved',
+                    target: rec.approval.proposedTarget ?? g.target,
+                    resources: rec.approval.proposedResources ?? g.resources,
+                    revision: (g.revision || 1) + 1,
+                  }
+                : g
+            )
+          : state.goals,
+      catchballs: rec.approval.catchballId
+        ? state.catchballs.map((c) =>
+            c.thread.id === rec.approval.catchballId
+              ? {
+                  ...c,
+                  thread: {
+                    ...c.thread,
+                    status: decision === 'Approved' ? 'Approved' : 'Changes requested',
+                    turn: decision === 'Approved' ? undefined : 'Department director',
+                    updatedDate: resolvedAt,
+                  },
+                }
+              : c
+          )
+        : state.catchballs,
+      goalRevisions: goal
+        ? [
+            ...state.goalRevisions,
+            {
+              id: `GREV_${Date.now().toString(36)}`,
+              goalId: goal.id,
+              revision: (goal.revision || 1) + 1,
+              at: resolvedAt,
+              by: persona.displayName,
+              summary:
+                decision === 'Approved'
+                  ? `Formellt godkänd (${approvalId})`
+                  : `Ändring begärd (${approvalId})`,
+            },
+          ]
+        : state.goalRevisions,
+      changeCount: state.changeCount + 1,
+    },
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Projection builder (strictly ID-scoped per active persona)
+// -----------------------------------------------------------------------------
+
 export interface ScopedLocalWorkspaceProjection {
   contextAncestorUnitIds: string[];
   directGoals: InjectedHierarchyGoal[];
@@ -573,10 +1922,10 @@ export interface ScopedLocalWorkspaceProjection {
   allGoals: InjectedHierarchyGoal[];
   tasks: InjectedHierarchyTask[];
   pulseCards: InjectedHierarchyPulseCard[];
+  kpiDefinitions: InjectedHierarchyKpiDefinition[];
   kpiSeries: InjectedHierarchyKpiSeries[];
   hierarchyCatchballs: InjectedHierarchyCatchball[];
   hierarchyBlockers: InjectedHierarchyBlocker[];
-  // Legacy-shaped projections strictly filtered by the active principal's ID-based access
   legacyMembers: WorkspaceMember[];
   legacyPlans: StrategyPlan[];
   legacyGoals: StrategicGoal[];
@@ -585,6 +1934,8 @@ export interface ScopedLocalWorkspaceProjection {
   legacyProjects: ProjectA3[];
   legacyTasks: ProjectTask[];
   legacyPulseCards: PulseCard[];
+  legacyRelations: MatrixRelation[];
+  legacyKpiOwners: KpiOwnerLink[];
   legacyCatchballs: CatchballThread[];
   legacyBlockers: EscalatedBlocker[];
   legacyReviews: PdcaReview[];
@@ -622,13 +1973,15 @@ export function buildScopedLocalWorkspaceProjection(
   const parentContextGoals: InjectedHierarchyGoal[] = [];
   const allGoals: InjectedHierarchyGoal[] = [];
 
-  for (const g of LOCAL_HIERARCHY_GOALS) {
+  for (const g of state.goals) {
     const perm = canReadUnitGoal(index, principal, g);
     if (!perm.allowed) continue;
     allGoals.push(g);
     if (perm.relation === 'direct') directGoals.push(g);
     else if (perm.relation === 'parent_context') parentContextGoals.push(g);
   }
+
+  const visibleGoalIds = new Set(allGoals.map((g) => g.id));
 
   const tasks = state.tasks.filter((tk) => canReadUnitTask(index, principal, tk));
   const pulseCards = LOCAL_HIERARCHY_PULSE_CARDS.filter((pc) =>
@@ -638,6 +1991,26 @@ export function buildScopedLocalWorkspaceProjection(
     if (access.hasOrgWideAccess) return true;
     return access.directReadableUnitIds.has(ser.unitId);
   });
+  const visibleSeriesIds = new Set(kpiSeries.map((s) => s.id));
+
+  const readableInitiatives = state.initiatives.filter((item) => {
+    if (access.hasOrgWideAccess) return true;
+    return access.directReadableUnitIds.has(item.unitId) || visibleGoalIds.has(item.initiative.goal);
+  });
+  const visibleInitIds = new Set(readableInitiatives.map((i) => i.initiative.id));
+
+  const readableProjects = state.projects.filter((item) => {
+    if (access.hasOrgWideAccess) return true;
+    return access.directReadableUnitIds.has(item.unitId) || visibleInitIds.has(item.project.initiative);
+  });
+
+  const readableRelations = state.relations.filter((r) => {
+    const fromVisible = visibleGoalIds.has(r.from) || visibleInitIds.has(r.from);
+    const toVisible = visibleInitIds.has(r.to) || visibleSeriesIds.has(r.to);
+    return fromVisible && toVisible;
+  });
+
+  const readableKpiOwners = state.kpiOwners.filter((o) => visibleSeriesIds.has(o.kpi));
 
   const readableCatchballs = state.catchballs.filter((c) => {
     if (persona.safeqmsRole === 'Basic user') return false;
@@ -645,15 +2018,24 @@ export function buildScopedLocalWorkspaceProjection(
     return access.directReadableUnitIds.has(c.unitId);
   });
 
+  const readableApprovals = state.approvals.filter((a) => {
+    if (persona.safeqmsRole === 'Basic user') return false;
+    if (access.hasOrgWideAccess) return true;
+    return access.directReadableUnitIds.has(a.unitId);
+  });
+
   const readableBlockers = state.blockers.filter((b) => {
     if (access.hasOrgWideAccess) return true;
     return access.directReadableUnitIds.has(b.unitId);
   });
 
-  const goalMap = new Map(LOCAL_HIERARCHY_GOALS.map((g) => [g.id, g]));
+  const goalMap = new Map(state.goals.map((g) => [g.id, g]));
+  const defMap = new Map(state.kpiDefinitions.map((d) => [d.id, d]));
 
   const hierarchyCatchballs: InjectedHierarchyCatchball[] = readableCatchballs.map((c) => {
     const g = goalMap.get(c.thread.goal);
+    const ser = g?.kpiSeriesId ? state.kpiSeries.find((s) => s.id === g.kpiSeriesId) : undefined;
+    const def = ser ? defMap.get(ser.definitionId) : undefined;
     return {
       id: c.thread.id,
       unitId: c.unitId,
@@ -661,7 +2043,7 @@ export function buildScopedLocalWorkspaceProjection(
       goalTitle: g?.title || c.thread.goal,
       promptLabel: c.promptLabel,
       target: c.thread.proposal.target,
-      unit: '%',
+      unit: g?.unit || def?.unit || '%',
       status: c.thread.status,
       due: c.thread.proposal.due || '2027-06-30',
     };
@@ -677,14 +2059,28 @@ export function buildScopedLocalWorkspaceProjection(
     owner: b.blocker.owner,
   }));
 
-  // Legacy-shaped projections strictly derived from the already-filtered ID-scoped collections
-  // so shared views (CatchballDetailPage, ReviewsPage, DailyBoardPage, etc.) never leak cross-site data.
   const legacyGoals: StrategicGoal[] = allGoals.map((g) => {
     const unit = index.byId.get(g.unitId);
-    const matchingSeries = kpiSeries.find((s) => s.unitId === g.unitId);
-    const targetVal = matchingSeries
-      ? Number(matchingSeries.targets[matchingSeries.targets.length - 1] ?? 75)
-      : 100;
+    const matchingSeries = kpiSeries.find((s) =>
+      g.kpiSeriesId ? s.id === g.kpiSeriesId && s.unitId === g.unitId : s.definitionId === g.kpiDefinitionId && s.unitId === g.unitId
+    );
+    const def = matchingSeries ? defMap.get(matchingSeries.definitionId) : undefined;
+    const periodSummary = matchingSeries && def
+      ? getKpiPeriodSummary(
+          {
+            values: matchingSeries.values,
+            targets: matchingSeries.targets,
+            direction: def.direction,
+            tolerance: def.tolerance,
+            unit: def.unit,
+          },
+          state.reportingMonth
+        )
+      : undefined;
+    const perfStatus = periodSummary
+      ? periodSummary.selectedStatus.label
+      : 'Not measured';
+    const targetVal = g.target ?? periodSummary?.annualTarget ?? undefined;
     return {
       id: g.id,
       workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
@@ -693,21 +2089,40 @@ export function buildScopedLocalWorkspaceProjection(
       title: g.title,
       level: unitToLegacyLevel(unit),
       parent: g.parentGoalId || '',
-      owner: getUnitBreadcrumb(index, g.unitId),
+      horizon: g.horizon || (unit?.kind === 'organization' && !g.parentGoalId ? 'strategic' : 'annual'),
+      alignedStrategyGoalId: g.alignedStrategyGoalId,
+      endYear: g.endYear,
+      owner: g.ownerName || getUnitBreadcrumb(index, g.unitId),
       kpi: matchingSeries?.id || '',
+      baseline: g.baseline,
       target: targetVal,
-      unit: matchingSeries ? '%' : '',
-      performance: 'On track',
+      unit: g.unit || def?.unit || '',
+      performance: perfStatus,
       status: 'Active',
       approval: g.approval,
-      year: '2027',
-      revision: 1,
+      year: g.year || state.reportingYear,
+      planWhat: g.planWhat,
+      resources: g.resources,
+      planDue: g.planDue,
+      evaluation: g.evaluation,
+      revision: g.revision || 1,
     };
   });
 
-  const defMap = new Map(LOCAL_HIERARCHY_KPI_DEFINITIONS.map((d) => [d.id, d]));
   const legacyKpis: KpiMetric[] = kpiSeries.map((ser) => {
-    const def = defMap.get(ser.definitionId)!;
+    const def = defMap.get(ser.definitionId) || {
+      id: ser.definitionId,
+      code: ser.definitionId,
+      name: ser.definitionId,
+      unit: '%',
+      direction: 'higher' as const,
+      tolerance: 0,
+    };
+    const evalSt = evaluateKpiAtMonth(
+      { values: ser.values, targets: ser.targets, direction: def.direction, tolerance: def.tolerance, unit: def.unit },
+      state.reportingMonth
+    );
+    void evalSt;
     return {
       id: ser.id,
       workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
@@ -728,7 +2143,7 @@ export function buildScopedLocalWorkspaceProjection(
     workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
     ownerUid: 'uid_local_admin',
     memberUids: [persona.uid],
-    project: 'PRJ_LOCAL_01',
+    project: state.projects[0]?.project.id || 'PRJ_LOCAL_01',
     title: tk.title,
     owner: tk.assigneeUid,
     due: tk.due || '2027-02-15',
@@ -754,29 +2169,7 @@ export function buildScopedLocalWorkspaceProjection(
     };
   });
 
-  const legacyReviews: PdcaReview[] =
-    readableBlockers.length > 0
-      ? [
-          {
-            id: 'REV_UPP_2027_02',
-            workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
-            ownerUid: 'uid_local_admin',
-            memberUids: [persona.uid],
-            title: 'Månadsgenomgång PDCA · Produktion',
-            date: '2027-02-15',
-            scope: 'Department: Production',
-            notes: 'Uppföljning av OEE-utfall, ställtidsmål och aktiva avdelningshinder.',
-            decisions: [
-              {
-                text: 'Följ upp mikrostopp etikettering Linje 1 med underhåll',
-                owner: 'Karin (Avdelningschef · Uppsala)',
-                due: '2027-02-20',
-                status: 'Open',
-              },
-            ],
-          },
-        ]
-      : [];
+  const legacyReviews: PdcaReview[] = readableBlockers.length > 0 ? state.reviews : [];
 
   const legacyMembers: WorkspaceMember[] = LOCAL_HIERARCHY_PERSONAS.map((p) => {
     const primaryUnit = p.assignedUnitIds[0] ? index.byId.get(p.assignedUnitIds[0]) : undefined;
@@ -797,18 +2190,31 @@ export function buildScopedLocalWorkspaceProjection(
 
   const legacyPlans: StrategyPlan[] = [
     {
-      id: 'PLAN_2027',
+      id: state.scenario === 'oee_smed' ? 'PLAN_SMED_2027' : 'PLAN_2027',
       workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
       ownerUid: 'uid_local_admin',
       memberUids: [persona.uid],
-      name: 'Strategiplan 2027 (ID-hierarki)',
-      period: '2027',
+      name:
+        state.scenario === 'oee_smed'
+          ? 'Hoshin-plan · OEE 85 % & SMED (2027–2029)'
+          : 'Strategiplan 2027 (ID-hierarki)',
+      period: state.reportingYear,
       scope: 'Organization',
       status: 'Approved',
       revision: 1,
       owner: 'Koncernledning',
     },
   ];
+
+  const legacyActivities: WorkspaceActivity[] = state.goalRevisions.map((rev) => ({
+    id: rev.id,
+    workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+    ownerUid: 'uid_local_admin',
+    memberUids: [persona.uid],
+    kind: 'goalRevision',
+    payload: { goalId: rev.goalId, revision: rev.revision, at: rev.at, by: rev.by, summary: rev.summary },
+    read: true,
+  }));
 
   return {
     contextAncestorUnitIds: [...contextAncestorSet],
@@ -817,6 +2223,7 @@ export function buildScopedLocalWorkspaceProjection(
     allGoals,
     tasks,
     pulseCards,
+    kpiDefinitions: state.kpiDefinitions,
     kpiSeries,
     hierarchyCatchballs,
     hierarchyBlockers,
@@ -824,15 +2231,17 @@ export function buildScopedLocalWorkspaceProjection(
     legacyPlans,
     legacyGoals,
     legacyKpis,
-    legacyInitiatives: [],
-    legacyProjects: [],
+    legacyInitiatives: readableInitiatives.map((i) => i.initiative),
+    legacyProjects: readableProjects.map((p) => p.project),
     legacyTasks,
     legacyPulseCards,
+    legacyRelations: readableRelations,
+    legacyKpiOwners: readableKpiOwners,
     legacyCatchballs: readableCatchballs.map((c) => c.thread),
     legacyBlockers: readableBlockers.map((b) => b.blocker),
     legacyReviews,
-    legacyApprovals: [],
-    legacyActivities: [],
+    legacyApprovals: readableApprovals.map((a) => a.approval),
+    legacyActivities,
     canCompleteTask: (taskId: string) => {
       const target = state.tasks.find((tk) => tk.id === taskId);
       if (!target) return false;

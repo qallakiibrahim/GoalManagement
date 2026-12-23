@@ -40,6 +40,11 @@ import {
   selectSeparatedUnitGoals,
 } from '../../domain/orgHierarchy';
 import { BackToBasicWorkLink } from './BasicWorkPage';
+import {
+  formatMonthName,
+  getKpiPeriodSummary,
+  parseDecimalInput,
+} from '../../domain/reportingPeriod';
 
 const BasicGoalsPage: React.FC = () => {
   const { lang, t, tScope } = useLanguage();
@@ -193,6 +198,7 @@ const HierarchyGoalsKpisView: React.FC<{
   activeRole: SafeQmsRole;
 }> = ({ data, activeRole }) => {
   const { lang, t, tStatus } = useLanguage();
+  const { reportingMonth = 1, setReportingMonth, enabledModules, navigate } = useWorkspace();
   const [kpiDrafts, setKpiDrafts] = useState<Record<string, string>>({});
   const [savingSeriesId, setSavingSeriesId] = useState<string | null>(null);
   const [feedbackState, setFeedbackState] = useState<{
@@ -202,7 +208,7 @@ const HierarchyGoalsKpisView: React.FC<{
   } | null>(null);
   const feedback =
     feedbackState && feedbackState.uid === data.memberUid ? feedbackState : null;
-  const draftKey = (seriesId: string) => `${data.memberUid}:${seriesId}`;
+  const draftKey = (seriesId: string) => `${data.memberUid}:${seriesId}:${reportingMonth}`;
 
   const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
   const principal = useMemo(
@@ -268,9 +274,8 @@ const HierarchyGoalsKpisView: React.FC<{
   const handleSaveKpiActual = async (ser: InjectedHierarchyKpiSeries) => {
     if (savingSeriesId) return;
     const key = draftKey(ser.id);
-    const raw = (kpiDrafts[key] || '').trim().replace(',', '.');
-    const numeric = Number(raw);
-    if (!raw || !Number.isFinite(numeric)) {
+    const parsed = parseDecimalInput(kpiDrafts[key] || '');
+    if (!parsed.ok) {
       setFeedbackState({
         uid: data.memberUid,
         tone: 'err',
@@ -278,6 +283,7 @@ const HierarchyGoalsKpisView: React.FC<{
       });
       return;
     }
+    const numeric = parsed.value;
     setSavingSeriesId(ser.id);
     setFeedbackState(null);
     try {
@@ -716,16 +722,44 @@ const HierarchyGoalsKpisView: React.FC<{
 
   return (
     <div className="max-w-5xl space-y-6" data-testid="gk-executive-hierarchy">
-      <div className="border-b border-[var(--border)] pb-5 space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
-          {t('Group Overview · Goals & KPIs', 'Koncernöversikt · Mål & KPI')}
-        </h1>
-        <p className="text-sm text-[var(--muted)]">
-          {t(
-            'Own goals and shared group goals are shown separately — every goal is counted once.',
-            'Egna mål och gemensamma koncernmål visas separat — koncernmål räknas aldrig två gånger.'
+      <div className="border-b border-[var(--border)] pb-5 flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+            {t('Group Overview · Goals & KPIs', 'Koncernöversikt · Mål & KPI')}
+          </h1>
+          <p className="text-sm text-[var(--muted)]">
+            {t(
+              'Own goals and shared group goals are shown separately — every goal is counted once.',
+              'Egna mål och gemensamma koncernmål visas separat — koncernmål räknas aldrig två gånger.'
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {setReportingMonth && (
+            <select
+              data-testid="gk-exec-period-select"
+              aria-label={t('Reporting period', 'Rapportperiod')}
+              value={reportingMonth}
+              onChange={(e) => setReportingMonth(Number(e.target.value))}
+              className="min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink)]"
+            >
+              {Array.from({ length: 12 }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  {formatMonthName(idx, lang, true)} {data.kpiSeries[0]?.year || '2027'}
+                </option>
+              ))}
+            </select>
           )}
-        </p>
+          {enabledModules.xMatrix && (
+            <button
+              type="button"
+              onClick={() => navigate('matrix')}
+              className="min-h-[38px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+            >
+              {t('Open X-Matrix', 'Öppna X-matris')}
+            </button>
+          )}
+        </div>
       </div>
 
       {executiveSummary && (
@@ -837,8 +871,7 @@ const HierarchyGoalsKpisView: React.FC<{
             {data.kpiSeries.map((ser) => {
               const def = defMap.get(ser.definitionId);
               if (!def) return null;
-              const status = computeKpiStatus(seriesToMetric(def, ser));
-              const yearEndTarget = ser.targets[ser.targets.length - 1];
+              const sum = getKpiPeriodSummary(seriesToMetric(def, ser), reportingMonth);
               const crumb = getUnitBreadcrumb(index, ser.unitId);
               return (
                 <li
@@ -850,9 +883,11 @@ const HierarchyGoalsKpisView: React.FC<{
                     {def.code} · {crumb}
                   </span>
                   <span className="tabular-nums text-[var(--muted)]">
-                    {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
-                    {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
-                    {t('Year target', 'Årsmål')}: <strong>{yearEndTarget ?? '-'} {def.unit}</strong>
+                    {formatMonthName(reportingMonth, lang, true)} {ser.year} ·{' '}
+                    {t('Actual', 'Utfall')}:{' '}
+                    <strong>{sum.selectedActual ?? '-'} {def.unit}</strong> ·{' '}
+                    {t('Period target', 'Periodmål')}: <strong>{sum.selectedTarget ?? '-'} {def.unit}</strong> ·{' '}
+                    {t('Year target', 'Årsmål')}: <strong>{sum.annualTarget ?? '-'} {def.unit}</strong>
                   </span>
                 </li>
               );
@@ -889,6 +924,8 @@ const FullGoalsKpisHubPage: React.FC = () => {
     navigate,
     updateKpiMonth,
     openQuickCreate,
+    reportingMonth,
+    setReportingMonth,
     toast,
   } = useWorkspace();
 
@@ -896,8 +933,10 @@ const FullGoalsKpisHubPage: React.FC = () => {
     routeId === 'bowling' || routeId === 'goals' ? routeId : 'quick';
   const [view, setView] = useState<GoalsKpisView>(initialView);
 
-  // Month selector for inline quick-logging (defaults to current calendar month)
-  const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth());
+  // Shared explicit reporting month selector (fallback to local state if context unset)
+  const [fallbackMonth, setFallbackMonth] = useState<number>(() => new Date().getMonth());
+  const selectedMonth = reportingMonth ?? fallbackMonth;
+  const setSelectedMonth = setReportingMonth ?? setFallbackMonth;
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [savingKpiId, setSavingKpiId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');

@@ -1,0 +1,1601 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Lock,
+  MessageSquareMore,
+  Plus,
+  Send,
+  X,
+} from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
+import {
+  InjectedHierarchyGoal,
+  InjectedHierarchyKpiSeries,
+  useWorkspace,
+} from '../../context/WorkspaceDataContext';
+import type { CatchballThread, GoalHorizon, Initiative } from '../../types/safeqms';
+import { buildOrgHierarchyIndex, getUnitBreadcrumb, isOrgWideRole } from '../../domain/orgHierarchy';
+import {
+  type MatrixCompletenessCheck,
+  type MatrixEditorStep,
+  validateExplicitKpiBinding,
+  validateGoalParentLink,
+  validateStrategicAlignmentLink,
+} from '../../domain/planningModel';
+import { formatPeriodLabel, parseDecimalInput } from '../../domain/reportingPeriod';
+import { cbCanAct, cbCanRead, cbTurn } from '../../domain/syncEngine';
+import { StatusBadge } from './Badge';
+
+export type XMatrixEditorMode = 'guided' | 'direct';
+
+export interface XMatrixEditorPanelProps {
+  open: boolean;
+  onClose: () => void;
+  initialStep?: MatrixEditorStep;
+  initialGoalId?: string;
+  initialSeriesId?: string;
+  initialInitiativeId?: string;
+  initialTab?: 'editor' | 'catchball';
+  activeChecks?: MatrixCompletenessCheck[];
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+}
+
+const STEP_LABELS: Record<MatrixEditorStep, { en: string; sv: string }> = {
+  1: { en: 'Strategy', sv: 'Strategi' },
+  2: { en: 'Annual Goal', sv: 'Årsmål' },
+  3: { en: 'Initiative', sv: 'Initiativ' },
+  4: { en: 'KPI', sv: 'KPI' },
+  5: { en: 'Owner & Review', sv: 'Ägare & Granskning' },
+};
+
+export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
+  open,
+  onClose,
+  initialStep = 2,
+  initialGoalId,
+  initialSeriesId,
+  initialInitiativeId,
+  initialTab = 'editor',
+  activeChecks = [],
+  returnFocusRef,
+}) => {
+  const { lang, t, tStatus } = useLanguage();
+  const {
+    activeRole,
+    hierarchyData,
+    matrixPlanningWriteEnabled,
+    year,
+    reportingMonth = 1,
+    goals,
+    initiatives,
+    kpiOwners,
+    catchballs,
+    approvals,
+    saveLocalHierarchyGoal,
+    saveLocalInitiative,
+    createLocalUnitKpi,
+    bindLocalGoalKpi,
+    setKpiOwnerStrength,
+    createCatchball,
+    counterCatchballWithValues,
+    alignCatchball,
+    submitCatchballForApproval,
+    submitGoal,
+    decideApprovalWithRevision,
+    toast,
+  } = useWorkspace();
+
+  const [mode, setMode] = useState<XMatrixEditorMode>('guided');
+  const [tab, setTab] = useState<'editor' | 'catchball'>(initialTab);
+  const [step, setStep] = useState<MatrixEditorStep>(initialStep);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Goal fields
+  const [goalId, setGoalId] = useState<string>('');
+  const [goalTitle, setGoalTitle] = useState('');
+  const [goalUnitId, setGoalUnitId] = useState('org_koncern');
+  const [goalHorizon, setGoalHorizon] = useState<GoalHorizon>('annual');
+  const [goalYear, setGoalYear] = useState(year || '2027');
+  const [goalEndYear, setGoalEndYear] = useState('2029');
+  const [goalParentId, setGoalParentId] = useState('');
+  const [goalAlignedStrategyId, setGoalAlignedStrategyId] = useState('');
+  const [goalBaseline, setGoalBaseline] = useState('');
+  const [goalTarget, setGoalTarget] = useState('');
+  const [goalUnitLabel, setGoalUnitLabel] = useState('%');
+  const [goalOwnerName, setGoalOwnerName] = useState('');
+  const [goalPlanWhat, setGoalPlanWhat] = useState('');
+  const [goalResources, setGoalResources] = useState('');
+  const [goalPlanDue, setGoalPlanDue] = useState('');
+
+  // Initiative fields
+  const [initId, setInitId] = useState('');
+  const [initTitle, setInitTitle] = useState('');
+  const [initOwner, setInitOwner] = useState('');
+  const [initStrength, setInitStrength] = useState<0 | 0.5 | 1 | 2>(2);
+  const [initDesc, setInitDesc] = useState('');
+
+  // KPI fields
+  const [kpiMode, setKpiMode] = useState<'existing' | 'new'>('existing');
+  const [selectedSeriesId, setSelectedSeriesId] = useState('');
+  const [newKpiCode, setNewKpiCode] = useState('');
+  const [newKpiName, setNewKpiName] = useState('');
+  const [newKpiUnit, setNewKpiUnit] = useState('%');
+  const [newKpiDirection, setNewKpiDirection] = useState<'higher' | 'lower' | 'range'>('higher');
+  const [newKpiTarget, setNewKpiTarget] = useState('');
+  const [newKpiTolerance, setNewKpiTolerance] = useState('2');
+  const [newKpiInitialActual, setNewKpiInitialActual] = useState('');
+
+  // Owner fields
+  const [primaryOwnerName, setPrimaryOwnerName] = useState('');
+  const [supportOwnerName, setSupportOwnerName] = useState('');
+
+  // Catchball fields
+  const [cbTarget, setCbTarget] = useState('');
+  const [cbResources, setCbResources] = useState('');
+  const [cbDue, setCbDue] = useState(`${year || '2027'}-03-15`);
+  const [cbReason, setCbReason] = useState('');
+  const [counterTarget, setCounterTarget] = useState('');
+  const [counterResources, setCounterResources] = useState('');
+  const [counterReason, setCounterReason] = useState('');
+
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const units = hierarchyData?.units || [];
+  const index = useMemo(() => buildOrgHierarchyIndex(units), [units]);
+  const allHierarchyGoals: InjectedHierarchyGoal[] = hierarchyData?.allGoals || [];
+  const kpiDefs = hierarchyData?.kpiDefinitions || [];
+  const kpiSeries: InjectedHierarchyKpiSeries[] = hierarchyData?.kpiSeries || [];
+  const canWrite = Boolean(matrixPlanningWriteEnabled) && activeRole !== 'Basic user' && activeRole !== 'Auditor';
+
+  const writableUnits = useMemo(() => {
+    if (!hierarchyData) return [];
+    if (isOrgWideRole(activeRole)) return units;
+    return units.filter((u) => hierarchyData.assignedUnitIds.includes(u.id));
+  }, [hierarchyData, activeRole, units]);
+
+  const knownOwners = useMemo(() => {
+    const names = new Set<string>();
+    for (const g of goals) if (g.owner) names.add(g.owner);
+    for (const i of initiatives) if (i.owner) names.add(i.owner);
+    for (const o of kpiOwners) if (o.owner) names.add(o.owner);
+    if (hierarchyData?.memberDisplayName) names.add(hierarchyData.memberDisplayName);
+    return Array.from(names).sort();
+  }, [goals, initiatives, kpiOwners, hierarchyData?.memberDisplayName]);
+
+  // Hydrate form when opened or target entity changes
+  useEffect(() => {
+    if (!open) return;
+    setStep(initialStep);
+    setTab(initialTab);
+    setDirty(false);
+    setConfirmDiscard(false);
+    setFeedback(null);
+
+    const existingGoal = initialGoalId
+      ? allHierarchyGoals.find((g) => g.id === initialGoalId)
+      : initialSeriesId
+        ? allHierarchyGoals.find((g) => g.kpiSeriesId === initialSeriesId)
+        : undefined;
+
+    if (existingGoal) {
+      setGoalId(existingGoal.id);
+      setGoalTitle(existingGoal.title);
+      setGoalUnitId(existingGoal.unitId);
+      setGoalHorizon(existingGoal.horizon || (existingGoal.unitId === 'org_koncern' && !existingGoal.parentGoalId ? 'strategic' : 'annual'));
+      setGoalYear(existingGoal.year || year || '2027');
+      setGoalEndYear(existingGoal.endYear || '2029');
+      setGoalParentId(existingGoal.parentGoalId || '');
+      setGoalAlignedStrategyId(existingGoal.alignedStrategyGoalId || '');
+      setGoalBaseline(existingGoal.baseline !== undefined ? String(existingGoal.baseline) : '');
+      setGoalTarget(existingGoal.target !== undefined ? String(existingGoal.target) : '');
+      setGoalUnitLabel(existingGoal.unit || '%');
+      setGoalOwnerName(existingGoal.ownerName || hierarchyData?.memberDisplayName || '');
+      setGoalPlanWhat(existingGoal.planWhat || '');
+      setGoalResources(existingGoal.resources || '');
+      setGoalPlanDue(existingGoal.planDue || '');
+      setSelectedSeriesId(initialSeriesId || existingGoal.kpiSeriesId || '');
+      setCbTarget(existingGoal.target !== undefined ? String(existingGoal.target) : '');
+      setCbResources(existingGoal.resources || '');
+    } else {
+      setGoalId('');
+      setGoalTitle('');
+      setGoalUnitId(writableUnits[0]?.id || 'org_koncern');
+      setGoalHorizon(initialStep === 1 ? 'strategic' : 'annual');
+      setGoalYear(year || '2027');
+      setGoalEndYear('2029');
+      setGoalParentId('');
+      setGoalAlignedStrategyId('');
+      setGoalBaseline('');
+      setGoalTarget('');
+      setGoalUnitLabel('%');
+      setGoalOwnerName(hierarchyData?.memberDisplayName || '');
+      setGoalPlanWhat('');
+      setGoalResources('');
+      setGoalPlanDue(`${year || '2027'}-12-31`);
+      setSelectedSeriesId(initialSeriesId || '');
+      setCbTarget('');
+      setCbResources('');
+    }
+
+    const existingInit = initialInitiativeId
+      ? initiatives.find((i) => i.id === initialInitiativeId)
+      : existingGoal
+        ? initiatives.find((i) => i.goal === existingGoal.id)
+        : undefined;
+    if (existingInit) {
+      setInitId(existingInit.id);
+      setInitTitle(existingInit.title);
+      setInitOwner(existingInit.owner);
+      setInitDesc(existingInit.description || '');
+      setInitStrength(2);
+    } else {
+      setInitId('');
+      setInitTitle('');
+      setInitOwner(hierarchyData?.memberDisplayName || '');
+      setInitDesc('');
+      setInitStrength(2);
+    }
+
+    const targetSer = initialSeriesId || existingGoal?.kpiSeriesId || '';
+    if (targetSer) {
+      const prim = kpiOwners.find((o) => o.kpi === targetSer && o.strength === 2);
+      const supp = kpiOwners.find((o) => o.kpi === targetSer && o.strength === 1);
+      setPrimaryOwnerName(prim?.owner || existingGoal?.ownerName || '');
+      setSupportOwnerName(supp?.owner || '');
+    } else {
+      setPrimaryOwnerName(existingGoal?.ownerName || hierarchyData?.memberDisplayName || '');
+      setSupportOwnerName('');
+    }
+    setKpiMode('existing');
+    setNewKpiCode('');
+    setNewKpiName('');
+    setNewKpiUnit('%');
+    setNewKpiDirection('higher');
+    setNewKpiTarget('');
+    setNewKpiTolerance('2');
+    setNewKpiInitialActual('');
+    setCbReason('');
+    setCounterTarget('');
+    setCounterResources('');
+    setCounterReason('');
+
+    setTimeout(() => closeBtnRef.current?.focus(), 0);
+  }, [open, initialStep, initialTab, initialGoalId, initialSeriesId, initialInitiativeId]);
+
+  const requestClose = () => {
+    if (dirty && !confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    setConfirmDiscard(false);
+    setDirty(false);
+    onClose();
+    setTimeout(() => returnFocusRef?.current?.focus(), 0);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        requestClose();
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  });
+
+  if (!open) return null;
+
+  const sameUnitSeries = kpiSeries.filter((s) => s.unitId === goalUnitId);
+  const strategyCandidates = allHierarchyGoals.filter(
+    (g) => g.id !== goalId && (g.horizon === 'strategic' || g.unitId === 'org_koncern' || !g.parentGoalId)
+  );
+  const parentCandidates = allHierarchyGoals.filter((g) => g.id !== goalId);
+
+  const activeGoalCatchballs: CatchballThread[] = goalId
+    ? catchballs.filter((c) => c.goal === goalId && cbCanRead(c, goals, activeRole))
+    : [];
+  const activeGoalApprovals = goalId ? approvals.filter((a) => a.goal === goalId) : [];
+
+  const handleSaveGoal = async (forceHorizon?: GoalHorizon) => {
+    if (!canWrite || saving) return;
+    if (!saveLocalHierarchyGoal) {
+      setFeedback({
+        kind: 'err',
+        text: t(
+          'Planning edits are enabled only in the local example workspace.',
+          'Planeringsändringar är bara aktiverade i den lokala exempelarbetsytan.'
+        ),
+      });
+      return;
+    }
+    const trimmedTitle = goalTitle.trim();
+    if (!trimmedTitle) {
+      setFeedback({ kind: 'err', text: t('Enter a goal title.', 'Ange en måltitel.') });
+      return;
+    }
+
+    const parentCheck = validateGoalParentLink({
+      goalId: goalId || '__new__',
+      parentGoalId: goalParentId || undefined,
+      allGoals: allHierarchyGoals,
+      authorizedReadableUnitIds: hierarchyData ? new Set(hierarchyData.assignedUnitIds) : undefined,
+      hasOrgWideAccess: isOrgWideRole(activeRole),
+    });
+    if (!parentCheck.ok) {
+      setFeedback({ kind: 'err', text: lang === 'en' ? parentCheck.messageEn || 'Invalid parent link' : parentCheck.messageSv || 'Ogiltig överordnad koppling' });
+      return;
+    }
+
+    const stratCheck = validateStrategicAlignmentLink({
+      goalId: goalId || '__new__',
+      alignedStrategyGoalId: goalAlignedStrategyId || undefined,
+      allGoals: allHierarchyGoals,
+    });
+    if (!stratCheck.ok) {
+      setFeedback({ kind: 'err', text: lang === 'en' ? stratCheck.messageEn || 'Invalid strategy link' : stratCheck.messageSv || 'Ogiltig strategikoppling' });
+      return;
+    }
+
+    if (selectedSeriesId) {
+      const kpiCheck = validateExplicitKpiBinding({
+        goalUnitId,
+        goalYear,
+        kpiSeriesId: selectedSeriesId,
+        definitions: kpiDefs,
+        series: kpiSeries,
+      });
+      if (!kpiCheck.ok) {
+        setFeedback({ kind: 'err', text: lang === 'en' ? kpiCheck.messageEn || 'KPI mismatch' : kpiCheck.messageSv || 'KPI matchar inte enheten' });
+        return;
+      }
+    }
+
+    const baselineParsed = goalBaseline.trim() ? parseDecimalInput(goalBaseline) : null;
+    if (baselineParsed && !baselineParsed.ok) {
+      setFeedback({ kind: 'err', text: t('Enter a valid baseline number.', 'Ange ett giltigt baslinjevärde.') });
+      return;
+    }
+    const targetParsed = goalTarget.trim() ? parseDecimalInput(goalTarget) : null;
+    if (targetParsed && !targetParsed.ok) {
+      setFeedback({ kind: 'err', text: t('Enter a valid target number.', 'Ange ett giltigt målvärde.') });
+      return;
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await saveLocalHierarchyGoal({
+        id: goalId || undefined,
+        unitId: goalUnitId,
+        title: trimmedTitle,
+        horizon: forceHorizon || goalHorizon,
+        year: goalYear,
+        endYear: (forceHorizon || goalHorizon) === 'strategic' ? goalEndYear : undefined,
+        parentGoalId: goalParentId || undefined,
+        alignedStrategyGoalId: goalAlignedStrategyId || undefined,
+        baseline: baselineParsed?.ok ? baselineParsed.value : undefined,
+        target: targetParsed?.ok ? targetParsed.value : undefined,
+        unit: goalUnitLabel.trim() || '%',
+        ownerName: goalOwnerName.trim() || undefined,
+        kpiSeriesId: selectedSeriesId || undefined,
+        planWhat: goalPlanWhat.trim() || undefined,
+        resources: goalResources.trim() || undefined,
+        planDue: goalPlanDue || undefined,
+      });
+      if (res.ok && res.id) {
+        setGoalId(res.id);
+        setDirty(false);
+        setFeedback({
+          kind: 'ok',
+          text: `${t('Goal saved in local example workspace', 'Mål sparat i lokal exempelarbetsyta')}: ${res.id}`,
+        });
+      } else {
+        setFeedback({ kind: 'err', text: res.error || t('Could not save goal.', 'Kunde inte spara målet.') });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveInitiative = async () => {
+    if (!canWrite || saving || !saveLocalInitiative) return;
+    if (!goalId) {
+      setFeedback({ kind: 'err', text: t('Save the goal first before adding an initiative.', 'Spara målet först innan du kopplar ett initiativ.') });
+      return;
+    }
+    if (!initTitle.trim()) {
+      setFeedback({ kind: 'err', text: t('Enter an initiative title.', 'Ange en titel för initiativet.') });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await saveLocalInitiative({
+        id: initId || undefined,
+        title: initTitle.trim(),
+        goalId,
+        unitId: goalUnitId,
+        owner: initOwner.trim() || hierarchyData?.memberDisplayName || 'Ansvarig',
+        description: initDesc.trim() || undefined,
+        strength: initStrength,
+      });
+      if (res.ok && res.id) {
+        setInitId(res.id);
+        setDirty(false);
+        setFeedback({ kind: 'ok', text: `${t('Initiative linked', 'Initiativ kopplat')}: ${res.id}` });
+      } else {
+        setFeedback({ kind: 'err', text: res.error || t('Could not save initiative.', 'Kunde inte spara initiativ.') });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveKpiBinding = async () => {
+    if (!canWrite || saving) return;
+    if (!goalId) {
+      setFeedback({ kind: 'err', text: t('Save the goal first before linking a KPI.', 'Spara målet först innan du kopplar en KPI.') });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      if (kpiMode === 'existing') {
+        if (!selectedSeriesId) {
+          setFeedback({ kind: 'err', text: t('Select a KPI series for this unit.', 'Välj en KPI-serie för denna enhet.') });
+          return;
+        }
+        const check = validateExplicitKpiBinding({
+          goalUnitId,
+          goalYear,
+          kpiSeriesId: selectedSeriesId,
+          definitions: kpiDefs,
+          series: kpiSeries,
+        });
+        if (!check.ok) {
+          setFeedback({ kind: 'err', text: lang === 'en' ? check.messageEn || 'KPI mismatch' : check.messageSv || 'KPI matchar inte enheten' });
+          return;
+        }
+        const ok = await bindLocalGoalKpi?.(goalId, selectedSeriesId);
+        if (ok) {
+          setDirty(false);
+          setFeedback({ kind: 'ok', text: t('KPI bound to goal for this unit.', 'KPI kopplad till målet för denna enhet.') });
+        }
+      } else {
+        if (!newKpiName.trim()) {
+          setFeedback({ kind: 'err', text: t('Enter a KPI name.', 'Ange ett KPI-namn.') });
+          return;
+        }
+        const tgt = parseDecimalInput(newKpiTarget);
+        if (!tgt.ok) {
+          setFeedback({ kind: 'err', text: t('Enter a valid monthly target.', 'Ange ett giltigt månadsmål.') });
+          return;
+        }
+        const tol = newKpiTolerance.trim() ? parseDecimalInput(newKpiTolerance) : { ok: true as const, value: 0 };
+        if (!tol.ok || tol.value < 0) {
+          setFeedback({ kind: 'err', text: t('Enter a non-negative tolerance.', 'Ange en giltig tolerans (>= 0).') });
+          return;
+        }
+        const act = newKpiInitialActual.trim() ? parseDecimalInput(newKpiInitialActual) : null;
+        if (act && !act.ok) {
+          setFeedback({ kind: 'err', text: t('Enter a valid initial actual.', 'Ange ett giltigt utfall.') });
+          return;
+        }
+        const created = await createLocalUnitKpi?.({
+          goalId,
+          unitId: goalUnitId,
+          code: newKpiCode.trim() || undefined,
+          name: newKpiName.trim(),
+          unit: newKpiUnit.trim() || '%',
+          direction: newKpiDirection,
+          tolerance: tol.value,
+          monthlyTarget: tgt.value,
+          initialActual: act?.ok ? act.value : null,
+          year: goalYear,
+        });
+        if (created) {
+          setSelectedSeriesId(created);
+          setKpiMode('existing');
+          setDirty(false);
+          setFeedback({ kind: 'ok', text: `${t('KPI created and bound', 'KPI skapad och kopplad')}: ${created}` });
+        }
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveOwners = async () => {
+    if (!canWrite || saving) return;
+    if (!selectedSeriesId) {
+      setFeedback({ kind: 'err', text: t('Bind a KPI in Step 4 first.', 'Koppla en KPI i steg 4 först.') });
+      return;
+    }
+    if (!primaryOwnerName.trim()) {
+      setFeedback({ kind: 'err', text: t('Choose a primary accountable owner.', 'Välj en primär ansvarig ägare.') });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      // Demote any previous primary owner if changed
+      for (const link of kpiOwners.filter((o) => o.kpi === selectedSeriesId && o.strength === 2 && o.owner !== primaryOwnerName.trim())) {
+        await setKpiOwnerStrength(selectedSeriesId, link.owner, 1);
+      }
+      await setKpiOwnerStrength(selectedSeriesId, primaryOwnerName.trim(), 2);
+      if (supportOwnerName.trim() && supportOwnerName.trim() !== primaryOwnerName.trim()) {
+        await setKpiOwnerStrength(selectedSeriesId, supportOwnerName.trim(), 1);
+      }
+      setDirty(false);
+      setFeedback({ kind: 'ok', text: t('KPI accountability updated.', 'KPI-ägarskap uppdaterat.') });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLaunchCatchball = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWrite || saving || !goalId) return;
+    const tgt = parseDecimalInput(cbTarget);
+    if (!tgt.ok) {
+      setFeedback({ kind: 'err', text: t('Enter a valid proposed target.', 'Ange ett giltigt föreslaget målvärde.') });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const id = await createCatchball({
+        goalId,
+        target: tgt.value,
+        resources: cbResources.trim(),
+        due: cbDue,
+        reason: cbReason.trim() || t('Initial proposal from X-Matrix', 'Förslag skickat från X-Matrix'),
+        recipientScope: units.find((u) => u.id === goalUnitId)?.name || 'Department: Production',
+      });
+      if (id) {
+        setCbReason('');
+        setFeedback({ kind: 'ok', text: `${t('Catchball proposal created', 'Catchball-förslag skapat')}: ${id}` });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitCounter = async (cb: CatchballThread) => {
+    if (!canWrite || saving || !counterCatchballWithValues) return;
+    const tgt = parseDecimalInput(counterTarget || String(cb.proposal.target));
+    if (!tgt.ok) {
+      setFeedback({ kind: 'err', text: t('Enter a valid counterproposal target.', 'Ange ett giltigt motförslag.') });
+      return;
+    }
+    if (!counterReason.trim()) {
+      setFeedback({ kind: 'err', text: t('Please state a reason for the counterproposal.', 'Ange en motivering till motförslaget.') });
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await counterCatchballWithValues(cb.id, {
+        target: tgt.value,
+        resources: counterResources.trim() || cb.proposal.resources,
+        reason: counterReason.trim(),
+        expectedRevision: cb.revision,
+      });
+      if (res.ok) {
+        setCounterReason('');
+        setCounterTarget('');
+        setFeedback({ kind: 'ok', text: t('Counterproposal saved (goal target remains unchanged until formal approval).', 'Motförslag sparat (målet ändras inte förrän efter formellt godkännande).') });
+      } else {
+        setFeedback({ kind: 'err', text: res.error || t('Could not submit counterproposal.', 'Kunde inte skicka motförslag.') });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px] no-print"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('X-Matrix Goal Planning Editor', 'Redigera målplanering i X-Matrix')}
+        data-testid="xmatrix-editor-panel"
+        className="relative flex flex-col w-full sm:w-[480px] max-w-full h-full bg-[var(--surface)] border-l border-[var(--border-strong)] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-[var(--ink)] truncate">
+              {goalId
+                ? `${t('Plan & Edit', 'Planera & redigera')} · ${goalId}`
+                : t('Add to X-Matrix Plan', 'Lägg till i X-Matrix')}
+            </h2>
+            <p className="text-[11px] text-[var(--muted)] truncate">
+              {units.length > 0 && goalUnitId ? getUnitBreadcrumb(index, goalUnitId) : t('Local planning editor', 'Lokal planeringsredigerare')}
+              {' · '}
+              {formatPeriodLabel(goalYear, reportingMonth, lang, true)}
+            </p>
+          </div>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            data-testid="xmatrix-editor-close"
+            onClick={requestClose}
+            aria-label={t('Close editor panel', 'Stäng redigeringspanel')}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Unsaved Changes Guard */}
+        {confirmDiscard && (
+          <div
+            role="alert"
+            data-testid="xmatrix-unsaved-guard"
+            className="px-4 py-3 bg-amber-500/12 border-b border-amber-600/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-semibold text-amber-950 dark:text-amber-100">
+              {t('Discard unsaved changes?', 'Vill du stänga utan att spara ändringarna?')}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscard(false)}
+                className="min-h-[36px] rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-semibold cursor-pointer"
+              >
+                {t('Keep editing', 'Fortsätt redigera')}
+              </button>
+              <button
+                type="button"
+                data-testid="xmatrix-discard-confirm"
+                onClick={() => {
+                  setDirty(false);
+                  setConfirmDiscard(false);
+                  onClose();
+                  setTimeout(() => returnFocusRef?.current?.focus(), 0);
+                }}
+                className="min-h-[36px] rounded-md bg-rose-700 px-2.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                {t('Discard', 'Stäng ändå')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Read-only notice for shared workspaces */}
+        {!canWrite && (
+          <div
+            data-testid="xmatrix-editor-readonly"
+            className="mx-4 mt-3 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--muted)] flex items-start gap-2"
+          >
+            <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {activeRole === 'Auditor' || activeRole === 'Basic user'
+                ? t('Read-only access for your role.', 'Endast läsläge för din roll.')
+                : t(
+                    'New X-Matrix planning edits are currently enabled only in the local example workspace. This shared workspace remains read-only here until database rules are reviewed.',
+                    'Nya planeringsändringar i X-Matrix är för närvarande bara aktiverade i den lokala exempelarbetsytan. Denna delade arbetsyta är skrivskyddad här tills regler är granskade.'
+                  )}
+            </span>
+          </div>
+        )}
+
+        {/* Top Tabs: Editor vs Catchball */}
+        <div className="px-4 pt-3 flex items-center justify-between gap-2 shrink-0">
+          <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setTab('editor')}
+              className={`min-h-[36px] rounded-md px-3 transition-colors cursor-pointer ${
+                tab === 'editor' ? 'bg-teal-700 text-white dark:bg-teal-600' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {t('Plan & Links', 'Plan & Kopplingar')}
+            </button>
+            <button
+              type="button"
+              data-testid="xmatrix-tab-catchball"
+              onClick={() => setTab('catchball')}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-md px-3 transition-colors cursor-pointer ${
+                tab === 'catchball' ? 'bg-teal-700 text-white dark:bg-teal-600' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              <MessageSquareMore className="w-3.5 h-3.5" />
+              <span>Catchball ({activeGoalCatchballs.length})</span>
+            </button>
+          </div>
+
+          {tab === 'editor' && (
+            <button
+              type="button"
+              onClick={() => setMode((m) => (m === 'guided' ? 'direct' : 'guided'))}
+              className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+            >
+              {mode === 'guided' ? t('Direct edit', 'Direktredigera') : t('5-step guide', '5-stegsguide')}
+            </button>
+          )}
+        </div>
+
+        {/* Stepper (Guided Mode) */}
+        {tab === 'editor' && mode === 'guided' && (
+          <div className="px-4 pt-3 pb-2 border-b border-[var(--border)] flex gap-1 overflow-x-auto shrink-0">
+            {([1, 2, 3, 4, 5] as MatrixEditorStep[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                data-testid={`xmatrix-step-${s}`}
+                onClick={() => setStep(s)}
+                className={`min-h-[36px] shrink-0 rounded-md px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  step === s
+                    ? 'bg-teal-700/12 text-teal-900 ring-1 ring-inset ring-teal-700/25 dark:bg-teal-400/15 dark:text-teal-200'
+                    : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)]'
+                }`}
+              >
+                {s}. {lang === 'en' ? STEP_LABELS[s].en : STEP_LABELS[s].sv}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Feedback Banner */}
+        {feedback && (
+          <div
+            role={feedback.kind === 'err' ? 'alert' : 'status'}
+            data-testid="xmatrix-editor-feedback"
+            className={`mx-4 mt-3 rounded-lg px-3 py-2 text-xs font-medium flex items-start justify-between gap-2 ${
+              feedback.kind === 'ok'
+                ? 'bg-emerald-600/10 text-emerald-900 dark:text-emerald-200 border border-emerald-600/25'
+                : 'bg-rose-600/10 text-rose-900 dark:text-rose-200 border border-rose-600/25'
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-[11px] font-semibold opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-5 text-xs">
+          {tab === 'editor' ? (
+            <>
+              {/* Step 1: Strategy & Horizon */}
+              {(mode === 'direct' || step === 1) && (
+                <section className="space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+                    {t('1. Strategy & Horizon', '1. Strategi & tidshorisont')}
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Owning unit', 'Ansvarig enhet')}</span>
+                      <select
+                        disabled={!canWrite}
+                        data-testid="editor-unit-select"
+                        value={goalUnitId}
+                        onChange={(e) => {
+                          setGoalUnitId(e.target.value);
+                          setSelectedSeriesId('');
+                          setDirty(true);
+                        }}
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      >
+                        {(writableUnits.length ? writableUnits : units).map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {getUnitBreadcrumb(index, u.id)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Horizon', 'Tidshorisont')}</span>
+                      <select
+                        disabled={!canWrite}
+                        data-testid="editor-horizon-select"
+                        value={goalHorizon}
+                        onChange={(e) => {
+                          setGoalHorizon(e.target.value as GoalHorizon);
+                          setDirty(true);
+                        }}
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      >
+                        <option value="strategic">{t('Strategic (multi-year)', 'Strategiskt (flerårigt)')}</option>
+                        <option value="annual">{t('Annual goal', 'Årsmål')}</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">
+                      {t('Aligned strategic goal (optional)', 'Kopplat strategiskt mål (valfritt)')}
+                    </span>
+                    <select
+                      disabled={!canWrite}
+                      data-testid="editor-aligned-strategy-select"
+                      value={goalAlignedStrategyId}
+                      onChange={(e) => {
+                        setGoalAlignedStrategyId(e.target.value);
+                        setDirty(true);
+                      }}
+                      className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                    >
+                      <option value="">{t('— None selected —', '— Ingen vald —')}</option>
+                      {strategyCandidates.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.id} · {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">
+                      {t('Parent goal in hierarchy (optional)', 'Överordnat mål i hierarkin (valfritt)')}
+                    </span>
+                    <select
+                      disabled={!canWrite}
+                      data-testid="editor-parent-goal-select"
+                      value={goalParentId}
+                      onChange={(e) => {
+                        setGoalParentId(e.target.value);
+                        setDirty(true);
+                      }}
+                      className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                    >
+                      <option value="">{t('— Top level (no parent) —', '— Toppnivå (inget överordnat mål) —')}</option>
+                      {parentCandidates.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.id} · {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </section>
+              )}
+
+              {/* Step 2: Annual / Strategic Goal Details */}
+              {(mode === 'direct' || step === 2) && (
+                <section className="space-y-3 pt-1">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+                    {t('2. Goal Details & Target', '2. Mål & målvärde')}
+                  </h3>
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">{t('Goal title', 'Måltitel')}</span>
+                    <input
+                      type="text"
+                      disabled={!canWrite}
+                      data-testid="editor-goal-title"
+                      value={goalTitle}
+                      onChange={(e) => {
+                        setGoalTitle(e.target.value);
+                        setDirty(true);
+                      }}
+                      placeholder={t('e.g. Reach 75% OEE in Production', 't.ex. Nå 75% OEE i Produktion')}
+                      className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Baseline', 'Baslinje')}</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        disabled={!canWrite}
+                        data-testid="editor-goal-baseline"
+                        value={goalBaseline}
+                        onChange={(e) => {
+                          setGoalBaseline(e.target.value);
+                          setDirty(true);
+                        }}
+                        placeholder="65"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono tabular-nums text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Target', 'Målvärde')}</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        disabled={!canWrite}
+                        data-testid="editor-goal-target"
+                        value={goalTarget}
+                        onChange={(e) => {
+                          setGoalTarget(e.target.value);
+                          setDirty(true);
+                        }}
+                        placeholder="75"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono tabular-nums text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Unit', 'Enhet')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={goalUnitLabel}
+                        onChange={(e) => {
+                          setGoalUnitLabel(e.target.value);
+                          setDirty(true);
+                        }}
+                        placeholder="%"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Year', 'Planår')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={goalYear}
+                        onChange={(e) => {
+                          setGoalYear(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Owner', 'Ägare')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={goalOwnerName}
+                        onChange={(e) => {
+                          setGoalOwnerName(e.target.value);
+                          setDirty(true);
+                        }}
+                        list="safeqms-known-owners"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                  </div>
+
+                  {goalHorizon === 'strategic' && (
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('End year (multi-year)', 'Slutår (flerårigt)')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={goalEndYear}
+                        onChange={(e) => {
+                          setGoalEndYear(e.target.value);
+                          setDirty(true);
+                        }}
+                        placeholder="2029"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                  )}
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">{t('How it will be achieved', 'Hur målet ska nås (plan)')}</span>
+                    <textarea
+                      rows={2}
+                      disabled={!canWrite}
+                      value={goalPlanWhat}
+                      onChange={(e) => {
+                        setGoalPlanWhat(e.target.value);
+                        setDirty(true);
+                      }}
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
+                    />
+                  </label>
+
+                  {canWrite && (
+                    <button
+                      type="button"
+                      data-testid="editor-save-goal-btn"
+                      disabled={saving}
+                      onClick={() => void handleSaveGoal()}
+                      className="min-h-[44px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{saving ? t('Saving...', 'Sparar...') : goalId ? t('Save goal changes', 'Spara måländringar') : t('Create goal', 'Skapa mål')}</span>
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {/* Step 3: Initiative */}
+              {(mode === 'direct' || step === 3) && (
+                <section className="space-y-3 pt-1">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+                    {t('3. Linked Initiative', '3. Kopplat initiativ')}
+                  </h3>
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">{t('Initiative title', 'Initiativtitel')}</span>
+                    <input
+                      type="text"
+                      disabled={!canWrite}
+                      data-testid="editor-init-title"
+                      value={initTitle}
+                      onChange={(e) => {
+                        setInitTitle(e.target.value);
+                        setDirty(true);
+                      }}
+                      placeholder={t('e.g. SMED changeover workshop Line 2', 't.ex. SMED-projekt för omställning Linje 2')}
+                      className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Owner', 'Ansvarig')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={initOwner}
+                        onChange={(e) => {
+                          setInitOwner(e.target.value);
+                          setDirty(true);
+                        }}
+                        list="safeqms-known-owners"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Influence strength', 'Påverkansstyrka')}</span>
+                      <select
+                        disabled={!canWrite}
+                        value={initStrength}
+                        onChange={(e) => setInitStrength(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      >
+                        <option value={2}>{t('Strong ●', 'Stark ●')}</option>
+                        <option value={1}>{t('Medium ◐', 'Medel ◐')}</option>
+                        <option value={0.5}>{t('Weak ○', 'Svag ○')}</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[var(--ink)]">{t('Description', 'Beskrivning')}</span>
+                    <textarea
+                      rows={2}
+                      disabled={!canWrite}
+                      value={initDesc}
+                      onChange={(e) => {
+                        setInitDesc(e.target.value);
+                        setDirty(true);
+                      }}
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
+                    />
+                  </label>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      data-testid="editor-save-init-btn"
+                      disabled={saving}
+                      onClick={() => void handleSaveInitiative()}
+                      className="min-h-[44px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-700 bg-teal-700/10 px-3 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-700/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{initId ? t('Update initiative', 'Uppdatera initiativ') : t('Save & link initiative', 'Spara & koppla initiativ')}</span>
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {/* Step 4: KPI Binding or Creation */}
+              {(mode === 'direct' || step === 4) && (
+                <section className="space-y-3 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+                      {t('4. Unit-bound KPI', '4. Enhetskopplad KPI')}
+                    </h3>
+                    {canWrite && (
+                      <div className="inline-flex rounded-md border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setKpiMode('existing')}
+                          className={`px-2 py-1 rounded cursor-pointer ${kpiMode === 'existing' ? 'bg-teal-700 text-white' : 'text-[var(--muted)]'}`}
+                        >
+                          {t('Select', 'Välj')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setKpiMode('new')}
+                          className={`px-2 py-1 rounded cursor-pointer ${kpiMode === 'new' ? 'bg-teal-700 text-white' : 'text-[var(--muted)]'}`}
+                        >
+                          {t('Create new', 'Skapa ny')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {kpiMode === 'existing' ? (
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">
+                        {t('KPI series for', 'KPI-serie för')} {units.length ? getUnitBreadcrumb(index, goalUnitId) : goalUnitId}
+                      </span>
+                      <select
+                        disabled={!canWrite}
+                        data-testid="editor-kpi-series-select"
+                        value={selectedSeriesId}
+                        onChange={(e) => {
+                          setSelectedSeriesId(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      >
+                        <option value="">{t('— No KPI bound —', '— Ingen KPI kopplad —')}</option>
+                        {sameUnitSeries.map((s) => {
+                          const def = kpiDefs.find((d) => d.id === s.definitionId);
+                          return (
+                            <option key={s.id} value={s.id}>
+                              {def?.code || s.definitionId} · {def?.name || s.id} ({def?.unit || ''}, {s.year})
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {sameUnitSeries.length === 0 && (
+                        <p className="text-[11px] text-[var(--muted)]">
+                          {t('No KPI series exist for this unit yet. Switch to "Create new".', 'Ingen KPI-serie finns för denna enhet ännu. Välj "Skapa ny".')}
+                        </p>
+                      )}
+                    </label>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="space-y-1">
+                          <span className="font-semibold">{t('Code', 'Kod')}</span>
+                          <input
+                            type="text"
+                            value={newKpiCode}
+                            onChange={(e) => setNewKpiCode(e.target.value)}
+                            placeholder="OEE"
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs"
+                          />
+                        </label>
+                        <label className="col-span-2 space-y-1">
+                          <span className="font-semibold">{t('KPI name', 'KPI-namn')}</span>
+                          <input
+                            type="text"
+                            data-testid="editor-new-kpi-name"
+                            value={newKpiName}
+                            onChange={(e) => setNewKpiName(e.target.value)}
+                            placeholder={t('Changeover time', 'Omställningstid')}
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="space-y-1">
+                          <span className="font-semibold">{t('Unit', 'Enhet')}</span>
+                          <input
+                            type="text"
+                            value={newKpiUnit}
+                            onChange={(e) => setNewKpiUnit(e.target.value)}
+                            placeholder="min"
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs"
+                          />
+                        </label>
+                        <label className="col-span-2 space-y-1">
+                          <span className="font-semibold">{t('Direction', 'Riktning')}</span>
+                          <select
+                            value={newKpiDirection}
+                            onChange={(e) => setNewKpiDirection(e.target.value as 'higher' | 'lower' | 'range')}
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs"
+                          >
+                            <option value="higher">{t('Higher is better', 'Högre är bättre')}</option>
+                            <option value="lower">{t('Lower is better', 'Lägre är bättre')}</option>
+                            <option value="range">{t('Target range', 'Målintervall')}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="space-y-1">
+                          <span className="font-semibold">{t('Monthly target', 'Månadsmål')}</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={newKpiTarget}
+                            onChange={(e) => setNewKpiTarget(e.target.value)}
+                            placeholder="30"
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold">Tol ±</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={newKpiTolerance}
+                            onChange={(e) => setNewKpiTolerance(e.target.value)}
+                            placeholder="2"
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold">{t('Initial actual', 'Startutfall')}</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={newKpiInitialActual}
+                            onChange={(e) => setNewKpiInitialActual(e.target.value)}
+                            placeholder="—"
+                            className="min-h-[40px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {canWrite && (
+                    <button
+                      type="button"
+                      data-testid="editor-save-kpi-btn"
+                      disabled={saving}
+                      onClick={() => void handleSaveKpiBinding()}
+                      className="min-h-[44px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-700 bg-teal-700/10 px-3 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-700/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{kpiMode === 'new' ? t('Create & bind KPI', 'Skapa & koppla KPI') : t('Bind selected KPI', 'Koppla vald KPI')}</span>
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {/* Step 5: Owners, Completeness Review & Formal Submit */}
+              {(mode === 'direct' || step === 5) && (
+                <section className="space-y-3 pt-1">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+                    {t('5. Ownership & Completeness', '5. Ägarskap & kontroll')}
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Primary owner ●', 'Primär ägare ●')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        data-testid="editor-primary-owner"
+                        value={primaryOwnerName}
+                        onChange={(e) => {
+                          setPrimaryOwnerName(e.target.value);
+                          setDirty(true);
+                        }}
+                        list="safeqms-known-owners"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-[var(--ink)]">{t('Support owner ◐', 'Stödägare ◐')}</span>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={supportOwnerName}
+                        onChange={(e) => {
+                          setSupportOwnerName(e.target.value);
+                          setDirty(true);
+                        }}
+                        list="safeqms-known-owners"
+                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      />
+                    </label>
+                  </div>
+
+                  {canWrite && (
+                    <button
+                      type="button"
+                      data-testid="editor-save-owners-btn"
+                      disabled={saving || !selectedSeriesId}
+                      onClick={() => void handleSaveOwners()}
+                      className="min-h-[44px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-700 bg-teal-700/10 px-3 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-700/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{t('Save KPI owners', 'Spara KPI-ägare')}</span>
+                    </button>
+                  )}
+
+                  {/* Relevant checks */}
+                  {activeChecks.length > 0 && (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/50 p-3 space-y-1.5">
+                      <div className="text-[11px] font-bold text-[var(--ink)]">
+                        {t('Completeness checks for visible plan', 'Kontroller för synlig plan')}
+                      </div>
+                      {activeChecks.slice(0, 5).map((chk) => (
+                        <button
+                          key={chk.id}
+                          type="button"
+                          onClick={() => setStep(chk.targetStep)}
+                          className="w-full text-left flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-[var(--surface)] text-[11px] cursor-pointer"
+                        >
+                          <AlertTriangle className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${chk.severity === 'error' ? 'text-rose-600' : 'text-amber-600'}`} />
+                          <span>{lang === 'en' ? chk.messageEn : chk.messageSv}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Actions: Catchball vs Formal Approval */}
+                  {goalId && canWrite && (
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
+                      <button
+                        type="button"
+                        onClick={() => setTab('catchball')}
+                        className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <MessageSquareMore className="w-3.5 h-3.5" />
+                        <span>{t('Negotiate (Catchball)', 'Förhandla (Catchball)')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="editor-submit-approval-btn"
+                        onClick={async () => {
+                          await submitGoal(goalId);
+                          toast(t('Submitted for formal approval.', 'Skickat till formellt godkännande.'), 'info');
+                        }}
+                        className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{t('Submit for approval', 'Skicka för godkännande')}</span>
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          ) : (
+            /* Catchball Tab */
+            <div className="space-y-4">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/50 p-3 text-[11px] text-[var(--muted)]">
+                {t(
+                  'Negotiation and formal approval are strictly separated. Counterproposals never silently overwrite an approved goal target.',
+                  'Förhandling och formellt godkännande är separerade. Motförslag skriver aldrig tyst över ett godkänt målvärde.'
+                )}
+              </div>
+
+              {!goalId ? (
+                <p className="text-xs text-[var(--muted)]">
+                  {t('Select or save a goal in the Plan tab first.', 'Välj eller spara ett mål under Plan-fliken först.')}
+                </p>
+              ) : (
+                <>
+                  {/* Existing Catchball Threads */}
+                  {activeGoalCatchballs.map((cb) => {
+                    const turnRole = cbTurn(cb);
+                    const canCounter = canWrite && cbCanAct(cb, 'counter', activeRole, goals, initiatives);
+                    const canAlign = canWrite && cbCanAct(cb, 'align', activeRole, goals, initiatives);
+                    const canSubmitApproval = canWrite && cbCanAct(cb, 'approval', activeRole, goals, initiatives);
+
+                    return (
+                      <div key={cb.id} className="rounded-lg border border-[var(--border-strong)] p-3.5 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-mono text-[11px] font-bold text-teal-700 dark:text-teal-400">
+                              {cb.id} · Rev {cb.revision ?? 1}
+                            </div>
+                            <div className="font-semibold text-[var(--ink)]">
+                              {turnRole
+                                ? `${t('Waiting for', 'Väntar på')}: ${turnRole}`
+                                : t('No active turn', 'Ingen aktiv åtgärd')}
+                            </div>
+                          </div>
+                          <StatusBadge label={tStatus(cb.status)} />
+                        </div>
+                        <div className="text-xs tabular-nums">
+                          {t('Current proposal', 'Aktuellt förslag')}: <strong>{cb.proposal.target}</strong> · {cb.proposal.resources || '—'}
+                        </div>
+                        <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
+                          {cb.messages.map((m) => (
+                            <div key={m.id} className="text-[11px]">
+                              <span className="font-semibold">{m.by}</span>{' '}
+                              <span className="text-[var(--muted)]">({m.kind}, {m.at}):</span> {m.text}
+                            </div>
+                          ))}
+                        </div>
+                        {canCounter && (
+                          <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                data-testid={`editor-cb-counter-target-${cb.id}`}
+                                value={counterTarget}
+                                onChange={(e) => setCounterTarget(e.target.value)}
+                                placeholder={String(cb.proposal.target)}
+                                className="min-h-[38px] rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 font-mono text-xs"
+                              />
+                              <input
+                                type="text"
+                                value={counterResources}
+                                onChange={(e) => setCounterResources(e.target.value)}
+                                placeholder={t('Resources', 'Resurser')}
+                                className="min-h-[38px] rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              data-testid={`editor-cb-counter-reason-${cb.id}`}
+                              value={counterReason}
+                              onChange={(e) => setCounterReason(e.target.value)}
+                              placeholder={t('Reason for counterproposal (required)', 'Motivering till motförslag (obligatorisk)')}
+                              className="min-h-[38px] w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                            />
+                            <button
+                              type="button"
+                              data-testid={`editor-cb-counter-submit-${cb.id}`}
+                              disabled={saving}
+                              onClick={() => void handleSubmitCounter(cb)}
+                              className="min-h-[38px] w-full rounded-md border border-teal-700 bg-teal-700/10 px-3 text-xs font-semibold text-teal-900 dark:text-teal-200 cursor-pointer"
+                            >
+                              {t('Send counterproposal', 'Skicka motförslag')}
+                            </button>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          {canAlign && (
+                            <button
+                              type="button"
+                              data-testid={`editor-cb-align-${cb.id}`}
+                              onClick={() => void alignCatchball(cb.id)}
+                              className="min-h-[36px] flex-1 rounded-md bg-emerald-700 px-3 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              {t('Align', 'Enas')}
+                            </button>
+                          )}
+                          {canSubmitApproval && (
+                            <button
+                              type="button"
+                              data-testid={`editor-cb-approval-${cb.id}`}
+                              onClick={() => void submitCatchballForApproval(cb.id)}
+                              className="min-h-[36px] flex-1 rounded-md bg-teal-700 px-3 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              {t('Send to formal approval', 'Skicka till formellt godkännande')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Formal Approvals linked to this goal */}
+                  {activeGoalApprovals.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                        {t('Formal Approvals', 'Formella godkännanden')}
+                      </h4>
+                      {activeGoalApprovals.map((app) => (
+                        <div key={app.id} className="rounded-lg border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <div className="font-mono text-[11px] font-bold">{app.id} · Rev {app.revision ?? 1}</div>
+                            <StatusBadge label={tStatus(app.status)} />
+                          </div>
+                          {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void decideApprovalWithRevision?.(app.id, 'Approved', app.revision)}
+                                className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+                              >
+                                {t('Approve', 'Godkänn')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void decideApprovalWithRevision?.(app.id, 'Changes requested', app.revision)}
+                                className="min-h-[34px] rounded-md border border-[var(--border-strong)] px-2.5 text-[11px] font-semibold cursor-pointer"
+                              >
+                                {t('Request changes', 'Begär ändring')}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Launch new Catchball proposal */}
+                  {canWrite && (
+                    <form onSubmit={handleLaunchCatchball} className="rounded-lg border border-[var(--border)] p-3.5 space-y-2.5">
+                      <h4 className="text-xs font-bold text-[var(--ink)]">
+                        {t('New Catchball proposal', 'Nytt Catchball-förslag')}
+                      </h4>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="text-[11px] font-semibold">{t('Target', 'Målvärde')}</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="editor-cb-new-target"
+                            value={cbTarget}
+                            onChange={(e) => setCbTarget(e.target.value)}
+                            className="min-h-[38px] w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 font-mono text-xs"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] font-semibold">{t('Due', 'Svar senast')}</span>
+                          <input
+                            type="date"
+                            value={cbDue}
+                            onChange={(e) => setCbDue(e.target.value)}
+                            className="min-h-[38px] w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                          />
+                        </label>
+                      </div>
+                      <input
+                        type="text"
+                        value={cbResources}
+                        onChange={(e) => setCbResources(e.target.value)}
+                        placeholder={t('Resources / support needed', 'Resurser / stöd')}
+                        className="min-h-[38px] w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={cbReason}
+                        onChange={(e) => setCbReason(e.target.value)}
+                        placeholder={t('Proposal rationale', 'Motivering')}
+                        className="min-h-[38px] w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="editor-cb-launch-btn"
+                        disabled={saving}
+                        className="min-h-[40px] w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{t('Send proposal', 'Skicka förslag')}</span>
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Guided Navigation */}
+        {tab === 'editor' && mode === 'guided' && (
+          <div className="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={step === 1}
+              onClick={() => setStep((s) => Math.max(1, s - 1) as MatrixEditorStep)}
+              className="min-h-[40px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{t('Back', 'Tillbaka')}</span>
+            </button>
+            <span className="text-[11px] font-mono text-[var(--muted)]">{step} / 5</span>
+            <button
+              type="button"
+              disabled={step === 5}
+              onClick={() => setStep((s) => Math.min(5, s + 1) as MatrixEditorStep)}
+              className="min-h-[40px] inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+            >
+              <span>{t('Next', 'Nästa')}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <datalist id="safeqms-known-owners">
+          {knownOwners.map((name) => (
+            <option key={name} value={name} />
+          ))}
+        </datalist>
+      </div>
+    </div>
+  );
+};

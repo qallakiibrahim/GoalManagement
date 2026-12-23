@@ -13,11 +13,13 @@ import type {
   EscalationTier,
   FiveWhyStep,
   GoalApproval,
+  GoalHorizon,
   IndustryTemplateId,
   Initiative,
   IsoStandard,
   KpiMetric,
   KpiOwnerLink,
+  LocalExampleScenario,
   MatrixRelation,
   PackageTier,
   PdcaReview,
@@ -39,6 +41,7 @@ import type {
 } from '../types/safeqms';
 import type { DomainSnapshot, ParsedCsvRecord } from '../domain/syncEngine';
 import type { OrgUnit } from '../domain/orgHierarchy';
+import type { KpiCorrectionEntry } from '../domain/reportingPeriod';
 
 export interface ModalConfig {
   isOpen: boolean;
@@ -80,10 +83,25 @@ export interface InjectedHierarchyGoal {
   id: string;
   unitId: string;
   parentGoalId?: string;
+  alignedStrategyGoalId?: string;
+  horizon?: GoalHorizon;
+  year?: string;
+  endYear?: string;
+  ownerName?: string;
+  ownerUid?: string;
+  baseline?: number;
+  target?: number;
+  unit?: string;
   title: string;
   approval: 'Draft' | 'Pending' | 'Approved';
   isPrivate?: boolean;
   kpiDefinitionId?: string;
+  kpiSeriesId?: string;
+  planWhat?: string;
+  resources?: string;
+  planDue?: string;
+  evaluation?: string;
+  revision?: number;
 }
 
 export interface InjectedHierarchyTask {
@@ -195,6 +213,8 @@ export interface WorkspaceContextValue {
 
   // Built-in local synthetic ID-hierarchy example workspace controls (inside ordinary AppShell)
   isLocalExampleWorkspace?: boolean;
+  localExampleScenario?: LocalExampleScenario;
+  switchLocalExampleScenario?: (scenario: LocalExampleScenario) => void;
   localExampleChangeCount?: number;
   localExamplePersonas?: LocalHierarchyPersonaOption[];
   activeLocalPersonaUid?: string;
@@ -202,6 +222,76 @@ export interface WorkspaceContextValue {
   exitLocalExampleWorkspace?: () => void;
   resetLocalExampleWorkspace?: () => void;
   selectLocalExamplePersona?: (uid: string) => void;
+  /** Shared explicit reporting month index (0 = Jan ... 11 = Dec) across all KPI views. */
+  reportingMonth?: number;
+  setReportingMonth?: (monthIndex: number) => void;
+  /** Whether new X-Matrix planning mutations (create/link/edit) are enabled in the current workspace. */
+  matrixPlanningWriteEnabled?: boolean;
+  /** Local KPI correction audit entries (populated in local example workspace). */
+  kpiCorrectionHistory?: KpiCorrectionEntry[];
+  /** Local notification intents (logged locally without sending external messages). */
+  localNotificationIntents?: Array<{ id: string; at: string; channel: string; recipient: string; summary: string }>;
+  /** Links a goal directly to a unit-bound KPI series (local example / hierarchy mode). */
+  bindLocalGoalKpi?: (goalId: string, seriesId: string) => Promise<boolean>;
+  /** Creates a new KPI definition + unit-bound series inside the local example workspace. */
+  createLocalUnitKpi?: (input: {
+    goalId?: string;
+    unitId: string;
+    code?: string;
+    name: string;
+    unit: string;
+    direction: 'higher' | 'lower' | 'range';
+    tolerance: number;
+    monthlyTarget: number;
+    baseline?: number | null;
+    initialActual?: number | null;
+    year?: string;
+  }) => Promise<string | null>;
+  /** Save local hierarchy goal with full Hoshin fields & validation (returns saved goal ID or null). */
+  saveLocalHierarchyGoal?: (input: {
+    id?: string;
+    unitId: string;
+    title: string;
+    horizon: GoalHorizon;
+    year?: string;
+    endYear?: string;
+    parentGoalId?: string;
+    alignedStrategyGoalId?: string;
+    baseline?: number;
+    target?: number;
+    unit?: string;
+    ownerName?: string;
+    kpiSeriesId?: string;
+    planWhat?: string;
+    resources?: string;
+    planDue?: string;
+    evaluation?: string;
+    isPrivate?: boolean;
+  }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** Save/update local initiative linked to a goal ID with optional strength. */
+  saveLocalInitiative?: (input: {
+    id?: string;
+    title: string;
+    goalId: string;
+    unitId: string;
+    owner: string;
+    status?: Initiative['status'];
+    progress?: number;
+    description?: string;
+    strength?: 0 | 0.5 | 1 | 2;
+  }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** Create/update Catchball thread with explicit revision check. */
+  counterCatchballWithValues?: (
+    id: string,
+    input: { target: number; resources: string; reason: string; expectedRevision?: number }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  /** Decide formal approval with stale-revision guard (never silently overwrites approved goal target). */
+  decideApprovalWithRevision?: (
+    approvalId: string,
+    decision: 'Approved' | 'Changes requested',
+    expectedRevision?: number,
+    comment?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   // Auth & Boot
   authReady: boolean;

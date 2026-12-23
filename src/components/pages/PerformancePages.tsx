@@ -34,6 +34,8 @@ export const KpisPage: React.FC = () => {
     updateKpiMonth,
     createKpi,
     escalateBlocker,
+    reportingMonth,
+    setReportingMonth,
   } = useWorkspace();
   const { t, tScope, tMonth } = useLanguage();
 
@@ -42,10 +44,12 @@ export const KpisPage: React.FC = () => {
   const [showNewKpi, setShowNewKpi] = useState(false);
   const [newKpiName, setNewKpiName] = useState('');
   const [newKpiUnit, setNewKpiUnit] = useState('%');
-  const [newKpiDirection, setNewKpiDirection] = useState<'higher' | 'lower'>('higher');
+  const [newKpiDirection, setNewKpiDirection] = useState<'higher' | 'lower' | 'range'>('higher');
   const [newKpiTarget, setNewKpiTarget] = useState('75');
   const [newKpiTolerance, setNewKpiTolerance] = useState('2');
-  const [quickMonthIdx, setQuickMonthIdx] = useState<number>(() => new Date().getMonth());
+  const [fallbackMonthIdx, setFallbackMonthIdx] = useState<number>(() => new Date().getMonth());
+  const quickMonthIdx = reportingMonth ?? fallbackMonthIdx;
+  const setQuickMonthIdx = setReportingMonth ?? setFallbackMonthIdx;
   const [quickActual, setQuickActual] = useState('');
   const [quickSaving, setQuickSaving] = useState(false);
   const canCreateKpi = leadershipRole(activeRole);
@@ -53,8 +57,8 @@ export const KpisPage: React.FC = () => {
   const handleCreateKpiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKpiName.trim()) return;
-    const parsedTarget = Number(newKpiTarget);
-    const parsedTol = Number(newKpiTolerance);
+    const parsedTarget = Number(newKpiTarget.replace(',', '.'));
+    const parsedTol = Number(newKpiTolerance.replace(',', '.'));
     const createdId = await createKpi({
       name: newKpiName.trim(),
       unit: newKpiUnit.trim() || '%',
@@ -109,11 +113,12 @@ export const KpisPage: React.FC = () => {
             <label className="block font-semibold text-[var(--muted)] mb-1">{t('Direction', 'Riktning')}</label>
             <select
               value={newKpiDirection}
-              onChange={(e) => setNewKpiDirection(e.target.value as 'higher' | 'lower')}
+              onChange={(e) => setNewKpiDirection(e.target.value as 'higher' | 'lower' | 'range')}
               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2"
             >
               <option value="higher">{t('Higher is better', 'Högre är bättre')}</option>
               <option value="lower">{t('Lower is better', 'Lägre är bättre')}</option>
+              <option value="range">{t('Target range', 'Målintervall')}</option>
             </select>
           </div>
           <div className="sm:col-span-2">
