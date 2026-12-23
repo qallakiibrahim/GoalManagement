@@ -7,10 +7,12 @@
 // - Session changes stay in browser sessionStorage until reset via "Återställ exempeldata".
 
 import type {
+  ApprovedGoalSnapshot,
   CatchballThread,
   EnabledModules,
   EscalatedBlocker,
   GoalApproval,
+  GoalProposedSnapshot,
   Initiative,
   KpiMetric,
   KpiOwnerLink,
@@ -1427,6 +1429,124 @@ function nextLocalId(prefix: string): string {
 // Pure local state mutation helpers (action-boundary ID permission checks)
 // -----------------------------------------------------------------------------
 
+export interface LocalApprovalConflict {
+  kind: 'pending_draft' | 'pending_catchball_approval';
+  conflictingFields: string[];
+  existingApprovalId?: string;
+  existingRevision?: number;
+  existingTarget?: number;
+  existingResources?: string;
+  proposedTarget?: number;
+  proposedResources?: string;
+}
+
+const CONTROLLED_GOAL_FIELDS: ReadonlyArray<keyof GoalProposedSnapshot> = [
+  'title',
+  'horizon',
+  'year',
+  'endYear',
+  'parentGoalId',
+  'alignedStrategyGoalId',
+  'baseline',
+  'target',
+  'unit',
+  'ownerName',
+  'kpiSeriesId',
+  'kpiDefinitionId',
+  'planWhat',
+  'resources',
+  'planDue',
+  'evaluation',
+  'isPrivate',
+];
+
+function snapshotFromGoal(goal: InjectedHierarchyGoal): GoalProposedSnapshot {
+  return {
+    title: goal.title,
+    horizon: goal.horizon || 'annual',
+    year: goal.year,
+    endYear: goal.endYear,
+    parentGoalId: goal.parentGoalId || undefined,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId || undefined,
+    baseline: goal.baseline,
+    target: goal.target,
+    unit: goal.unit,
+    ownerName: goal.ownerName,
+    kpiSeriesId: goal.kpiSeriesId || undefined,
+    kpiDefinitionId: goal.kpiDefinitionId || undefined,
+    planWhat: goal.planWhat,
+    resources: goal.resources,
+    planDue: goal.planDue,
+    evaluation: goal.evaluation,
+    isPrivate: Boolean(goal.isPrivate),
+  };
+}
+
+function approvedSnapshotFromGoal(
+  goal: InjectedHierarchyGoal,
+  revision: number,
+  approvedBy?: string,
+  approvedAt?: string
+): ApprovedGoalSnapshot {
+  const snap = snapshotFromGoal(goal);
+  return {
+    revision,
+    ...snap,
+    approvedBy,
+    approvedAt,
+  };
+}
+
+function cloneProposedSnapshot(snap: GoalProposedSnapshot): GoalProposedSnapshot {
+  return {
+    title: snap.title,
+    horizon: snap.horizon,
+    year: snap.year,
+    endYear: snap.endYear,
+    parentGoalId: snap.parentGoalId || undefined,
+    alignedStrategyGoalId: snap.alignedStrategyGoalId || undefined,
+    baseline: snap.baseline,
+    target: snap.target,
+    unit: snap.unit,
+    ownerName: snap.ownerName,
+    kpiSeriesId: snap.kpiSeriesId || undefined,
+    kpiDefinitionId: snap.kpiDefinitionId || undefined,
+    planWhat: snap.planWhat,
+    resources: snap.resources,
+    planDue: snap.planDue,
+    evaluation: snap.evaluation,
+    isPrivate: snap.isPrivate !== undefined ? Boolean(snap.isPrivate) : undefined,
+  };
+}
+
+function normalizeControlledValue(val: unknown): unknown {
+  if (val === '' || val === null || val === undefined) return undefined;
+  return val;
+}
+
+function diffControlledFields(a: Partial<GoalProposedSnapshot>, b: Partial<GoalProposedSnapshot>): string[] {
+  const changed: string[] = [];
+  for (const field of CONTROLLED_GOAL_FIELDS) {
+    if (normalizeControlledValue(a[field]) !== normalizeControlledValue(b[field])) {
+      changed.push(field);
+    }
+  }
+  return changed;
+}
+
+function approvalToProposedSnapshot(goal: InjectedHierarchyGoal, approval: GoalApproval): GoalProposedSnapshot {
+  if (approval.proposedSnapshot) {
+    return cloneProposedSnapshot(approval.proposedSnapshot);
+  }
+  // Legacy fallback: overlay ONLY explicit approval fields onto the active goal (NEVER pendingRevision.changes)
+  const base = snapshotFromGoal(goal);
+  return {
+    ...base,
+    ...(approval.proposedTarget !== undefined ? { target: approval.proposedTarget } : {}),
+    ...(approval.proposedResources !== undefined ? { resources: approval.proposedResources } : {}),
+  };
+}
+
 export function applyLocalSaveGoal(
   state: LocalHierarchySessionState,
   persona: LocalHierarchyPersonaOption,
@@ -1449,8 +1569,19 @@ export function applyLocalSaveGoal(
     planDue?: string;
     evaluation?: string;
     isPrivate?: boolean;
-  }
-): { ok: true; next: LocalHierarchySessionState; id: string; pendingApproval?: boolean; pendingRevision?: number } | { ok: false; error: string } {
+  },
+  options?: { reconcile?: 'supersede_catchball_approval' }
+): {
+  ok: true;
+  next: LocalHierarchySessionState;
+  id: string;
+  pendingApproval?: boolean;
+  pendingRevision?: number;
+} | {
+  ok: false;
+  error: string;
+  conflict?: LocalApprovalConflict;
+} {
   const index = buildOrgHierarchyIndex(LOCAL_ORG_UNITS);
   if (!canRolePlanInUnit({ role: persona.safeqmsRole, unitId: input.unitId, assignedUnitIds: persona.assignedUnitIds, index })) {
     return { ok: false, error: 'Saknar behörighet att planera i vald enhet.' };
@@ -1514,40 +1645,63 @@ export function applyLocalSaveGoal(
 
   // Protect already-approved goals: keep approved revision active and save requested change as a pending revision draft
   if (existing && existing.approval === 'Approved') {
-    const hasSubstantiveChange =
-      cleanTitle !== existing.title ||
-      input.horizon !== (existing.horizon || 'annual') ||
-      year !== (existing.year || state.reportingYear) ||
-      (input.parentGoalId || undefined) !== (existing.parentGoalId || undefined) ||
-      (input.alignedStrategyGoalId || undefined) !== (existing.alignedStrategyGoalId || undefined) ||
-      input.baseline !== existing.baseline ||
-      input.target !== existing.target ||
-      (input.unit || existing.unit) !== existing.unit ||
-      resolvedOwner !== (existing.ownerName || '') ||
-      (input.kpiSeriesId || undefined) !== (existing.kpiSeriesId || undefined) ||
-      resolvedPlanWhat !== existing.planWhat ||
-      resolvedResources !== existing.resources ||
-      resolvedPlanDue !== existing.planDue ||
-      resolvedEvaluation !== existing.evaluation ||
-      resolvedPrivate !== Boolean(existing.isPrivate);
+    const activeBaseSnap = snapshotFromGoal(existing);
+    const proposedDraftSnap: GoalProposedSnapshot = {
+      title: cleanTitle,
+      horizon: input.horizon,
+      year,
+      endYear: resolvedEndYear,
+      parentGoalId: input.parentGoalId || undefined,
+      alignedStrategyGoalId: input.alignedStrategyGoalId || undefined,
+      baseline: input.baseline,
+      target: input.target,
+      unit: input.unit ?? existing.unit,
+      ownerName: resolvedOwner,
+      kpiSeriesId: input.kpiSeriesId || undefined,
+      kpiDefinitionId: linkedSer?.definitionId || existing.kpiDefinitionId,
+      planWhat: resolvedPlanWhat,
+      resources: resolvedResources,
+      planDue: resolvedPlanDue,
+      evaluation: resolvedEvaluation,
+      isPrivate: resolvedPrivate,
+    };
 
-    if (!hasSubstantiveChange) {
+    if (diffControlledFields(activeBaseSnap, proposedDraftSnap).length === 0) {
       return { ok: true, id: goalId, next: state };
     }
 
+    // Check for competing Pending Catchball approval so we never silently override negotiated values
+    const pendingCbApproval = state.approvals.find(
+      (a) => a.approval.goal === goalId && a.approval.status === 'Pending' && (a.approval.source === 'catchball' || Boolean(a.approval.catchballId))
+    );
+    if (pendingCbApproval) {
+      const cbSnap = approvalToProposedSnapshot(existing, pendingCbApproval.approval);
+      const conflictFields = diffControlledFields(cbSnap, proposedDraftSnap);
+      if (conflictFields.length > 0 && options?.reconcile !== 'supersede_catchball_approval') {
+        return {
+          ok: false,
+          error: `Det finns ett väntande Catchball-godkännande med avvikande värden (${conflictFields.join(', ')}). Åtgärda konflikten uttryckligen innan nytt ändringsutkast sparas.`,
+          conflict: {
+            kind: 'pending_catchball_approval',
+            conflictingFields: conflictFields,
+            existingApprovalId: pendingCbApproval.approval.id,
+            existingRevision: pendingCbApproval.approval.revision,
+            existingTarget: cbSnap.target,
+            existingResources: cbSnap.resources,
+            proposedTarget: proposedDraftSnap.target,
+            proposedResources: proposedDraftSnap.resources,
+          },
+        };
+      }
+    }
+
     const activeRev = existing.revision || 1;
-    const baseNextRev = Math.max(activeRev, existing.pendingRevision?.revision || 0) + 1;
+    const maxPendingAprRev = state.approvals
+      .filter((a) => a.approval.goal === goalId && a.approval.status === 'Pending')
+      .reduce((m, a) => Math.max(m, a.approval.revision || 0), 0);
+    const baseNextRev = Math.max(activeRev, existing.pendingRevision?.revision || 0, maxPendingAprRev) + 1;
     const today = nowIsoDate();
-    const preservedSnapshot = existing.approvedSnapshot || {
-      revision: activeRev,
-      title: existing.title,
-      baseline: existing.baseline,
-      target: existing.target,
-      unit: existing.unit,
-      resources: existing.resources,
-      approvedBy: existing.ownerName,
-      approvedAt: today,
-    };
+    const preservedSnapshot = existing.approvedSnapshot || approvedSnapshotFromGoal(existing, activeRev, existing.ownerName, today);
     const pendingGoal: InjectedHierarchyGoal = {
       ...existing,
       approvedSnapshot: preservedSnapshot,
@@ -1556,32 +1710,24 @@ export function applyLocalSaveGoal(
         status: 'Pending',
         requestedBy: persona.displayName,
         requestedAt: today,
-        changes: {
-          title: cleanTitle,
-          horizon: input.horizon,
-          year,
-          endYear: resolvedEndYear,
-          parentGoalId: input.parentGoalId || undefined,
-          alignedStrategyGoalId: input.alignedStrategyGoalId || undefined,
-          baseline: input.baseline,
-          target: input.target,
-          unit: input.unit ?? existing.unit,
-          ownerName: resolvedOwner,
-          kpiSeriesId: input.kpiSeriesId || undefined,
-          kpiDefinitionId: linkedSer?.definitionId || existing.kpiDefinitionId,
-          planWhat: resolvedPlanWhat,
-          resources: resolvedResources,
-          planDue: resolvedPlanDue,
-          evaluation: resolvedEvaluation,
-          isPrivate: resolvedPrivate,
-        },
+        changes: cloneProposedSnapshot(proposedDraftSnap),
       },
     };
 
     const approvalId = `${nextLocalId('APR_REV')}_${baseNextRev}`;
+    const supersededRows = state.approvals.filter((a) => a.approval.goal === goalId && a.approval.status === 'Pending');
+    const lastSupersededId = supersededRows[supersededRows.length - 1]?.approval.id;
     const supersededApprovals = state.approvals.map((a) =>
       a.approval.goal === goalId && a.approval.status === 'Pending'
-        ? { ...a, approval: { ...a.approval, status: 'Superseded' as const, resolvedAt: today } }
+        ? {
+            ...a,
+            approval: {
+              ...a.approval,
+              status: 'Superseded' as const,
+              resolvedAt: today,
+              supersededReason: `Ersatt av nytt ändringsutkast rev ${baseNextRev} (${proposedDraftSnap.target ?? '—'} ${proposedDraftSnap.unit ?? ''})`,
+            },
+          }
         : a
     );
     const newApproval: GoalApproval = {
@@ -1590,15 +1736,32 @@ export function applyLocalSaveGoal(
       ownerUid: persona.uid,
       memberUids: ['uid_ceo', persona.uid],
       goal: goalId,
+      source: 'draft',
+      baseApprovedRevision: activeRev,
       requester: persona.displayName,
       approver: 'General director',
       status: 'Pending',
       date: today,
-      proposedTarget: input.target,
-      proposedResources: resolvedResources,
+      proposedTarget: proposedDraftSnap.target,
+      proposedResources: proposedDraftSnap.resources,
+      proposedSnapshot: cloneProposedSnapshot(proposedDraftSnap),
+      supersedesApprovalId: lastSupersededId,
       revision: baseNextRev,
-      comment: `Begärd ändring från ${existing.target ?? '—'} till ${input.target ?? '—'} ${input.unit ?? existing.unit ?? ''} (rev ${activeRev} gäller tills godkänt).`,
+      comment: `Begärd ändring från ${existing.target ?? '—'} till ${proposedDraftSnap.target ?? '—'} ${proposedDraftSnap.unit ?? ''} (rev ${activeRev} gäller tills godkänt).`,
     };
+
+    const extraRevisions = pendingCbApproval
+      ? [
+          {
+            id: nextLocalId('GREV'),
+            goalId,
+            revision: baseNextRev,
+            at: today,
+            by: persona.displayName,
+            summary: `Uttrycklig avstämning: Catchball-godkännande rev ${pendingCbApproval.approval.revision ?? '—'} (${pendingCbApproval.approval.proposedTarget ?? '—'} ${existing.unit ?? ''}) ersattes av ändringsutkast rev ${baseNextRev} (${proposedDraftSnap.target ?? '—'} ${proposedDraftSnap.unit ?? ''}).`,
+          },
+        ]
+      : [];
 
     return {
       ok: true,
@@ -1611,13 +1774,14 @@ export function applyLocalSaveGoal(
         approvals: [...supersededApprovals, { unitId: existing.unitId, approval: newApproval }],
         goalRevisions: [
           ...state.goalRevisions,
+          ...extraRevisions,
           {
             id: nextLocalId('GREV'),
             goalId,
             revision: baseNextRev,
             at: today,
             by: persona.displayName,
-            summary: `Begärde ändring (utkast rev ${baseNextRev}): "${cleanTitle}" (${input.target ?? '—'} ${input.unit ?? existing.unit ?? ''}). Tidigare godkänt mål rev ${activeRev} (${existing.target ?? '—'} ${existing.unit ?? ''}) fortsätter gälla.`,
+            summary: `Begärde ändring (utkast rev ${baseNextRev}): "${cleanTitle}" (${proposedDraftSnap.target ?? '—'} ${proposedDraftSnap.unit ?? ''}). Tidigare godkänt mål rev ${activeRev} (${existing.target ?? '—'} ${existing.unit ?? ''}) fortsätter gälla.`,
           },
         ],
         notificationIntents: [
@@ -1991,22 +2155,122 @@ export function applyLocalSubmitApproval(
   state: LocalHierarchySessionState,
   persona: LocalHierarchyPersonaOption,
   goalId: string,
-  catchballId?: string
-): { ok: true; next: LocalHierarchySessionState; approvalId: string } | { ok: false; error: string } {
+  catchballId?: string,
+  options?: { reconcile?: 'supersede_pending_draft' | 'use_pending_draft' }
+): {
+  ok: true;
+  next: LocalHierarchySessionState;
+  approvalId: string;
+} | {
+  ok: false;
+  error: string;
+  conflict?: LocalApprovalConflict;
+} {
   if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
     return { ok: false, error: 'Saknar behörighet att skicka till godkännande.' };
   }
   const goal = state.goals.find((g) => g.id === goalId);
   if (!goal) return { ok: false, error: 'Målet hittades inte.' };
   const cb = catchballId ? state.catchballs.find((c) => c.thread.id === catchballId) : undefined;
+  if (catchballId && !cb) return { ok: false, error: 'Catchball-tråden hittades inte.' };
+
   const today = nowIsoDate();
-  const targetRevision = goal.pendingRevision?.revision ?? (goal.revision || 1);
+  const activeRev = goal.revision || 1;
+  const activeBaseSnap = snapshotFromGoal(goal);
+  const pendingDraft = goal.pendingRevision?.status === 'Pending' ? goal.pendingRevision : undefined;
+  const pendingDraftApproval = state.approvals.find(
+    (a) => a.approval.goal === goalId && a.approval.status === 'Pending' && a.approval.source === 'draft'
+  );
+
+  // Build proposed snapshot strictly from the requested source — NEVER silently combine Catchball with a competing draft
+  let source: 'draft' | 'catchball' | 'direct' = cb ? 'catchball' : pendingDraft ? 'draft' : 'direct';
+  let proposedSnapshot: GoalProposedSnapshot;
+
+  if (cb) {
+    const catchballSnap: GoalProposedSnapshot = {
+      ...activeBaseSnap,
+      target: cb.thread.proposal.target,
+      resources: cb.thread.proposal.resources,
+      planDue: cb.thread.proposal.due ?? activeBaseSnap.planDue,
+    };
+
+    const draftSnap = pendingDraft
+      ? { ...activeBaseSnap, ...cloneProposedSnapshot(pendingDraft.changes) }
+      : pendingDraftApproval?.approval.proposedSnapshot
+        ? cloneProposedSnapshot(pendingDraftApproval.approval.proposedSnapshot)
+        : undefined;
+
+    if (draftSnap) {
+      const conflictFields = diffControlledFields(draftSnap, catchballSnap);
+      if (conflictFields.length > 0 && !options?.reconcile) {
+        return {
+          ok: false,
+          error: `Det finns ett konkurrerande ändringsutkast (rev ${pendingDraft?.revision ?? pendingDraftApproval?.approval.revision ?? '—'}, mål ${draftSnap.target ?? '—'} ${goal.unit ?? ''}) som skiljer sig från Catchball-förslaget (${catchballSnap.target ?? '—'} ${goal.unit ?? ''}) i: ${conflictFields.join(', ')}. Välj uttryckligen vilket förslag som ska gälla.`,
+          conflict: {
+            kind: 'pending_draft',
+            conflictingFields: conflictFields,
+            existingApprovalId: pendingDraftApproval?.approval.id,
+            existingRevision: pendingDraft?.revision ?? pendingDraftApproval?.approval.revision,
+            existingTarget: draftSnap.target,
+            existingResources: draftSnap.resources,
+            proposedTarget: catchballSnap.target,
+            proposedResources: catchballSnap.resources,
+          },
+        };
+      }
+      if (options?.reconcile === 'use_pending_draft') {
+        source = 'draft';
+        proposedSnapshot = cloneProposedSnapshot(draftSnap);
+      } else {
+        proposedSnapshot = catchballSnap;
+      }
+    } else {
+      proposedSnapshot = catchballSnap;
+    }
+  } else if (pendingDraft) {
+    proposedSnapshot = { ...activeBaseSnap, ...cloneProposedSnapshot(pendingDraft.changes) };
+  } else {
+    proposedSnapshot = cloneProposedSnapshot(activeBaseSnap);
+  }
+
+  const maxPendingAprRev = state.approvals
+    .filter((a) => a.approval.goal === goalId && a.approval.status === 'Pending')
+    .reduce((m, a) => Math.max(m, a.approval.revision || 0), 0);
+
+  let targetRevision: number;
+  if (goal.approval === 'Approved') {
+    if (source === 'draft' && pendingDraft) {
+      targetRevision = Math.max(activeRev + 1, pendingDraft.revision);
+    } else if (pendingDraft && options?.reconcile === 'supersede_pending_draft') {
+      // Strictly advance beyond the superseded draft revision for clear audit order
+      targetRevision = Math.max(activeRev, pendingDraft.revision, maxPendingAprRev) + 1;
+    } else {
+      targetRevision = Math.max(activeRev, maxPendingAprRev) + 1;
+    }
+  } else {
+    targetRevision = activeRev;
+  }
+
   const approvalId = nextLocalId('APR_LOC');
+  const supersededRows = state.approvals.filter((a) => a.approval.goal === goalId && a.approval.status === 'Pending');
+  const lastSupersededId = supersededRows[supersededRows.length - 1]?.approval.id;
+  const supersededReasonText =
+    cb && pendingDraft && options?.reconcile === 'supersede_pending_draft'
+      ? `Ersatt av Catchball-förslag rev ${targetRevision} (${proposedSnapshot.target ?? '—'} ${proposedSnapshot.unit ?? ''})`
+      : `Ersatt av ny godkännandebegäran rev ${targetRevision}`;
 
   // Supersede older pending approvals for the same goal so they can never overwrite newer revisions
   const existingApprovals = state.approvals.map((a) =>
     a.approval.goal === goalId && a.approval.status === 'Pending'
-      ? { ...a, approval: { ...a.approval, status: 'Superseded' as const, resolvedAt: today } }
+      ? {
+          ...a,
+          approval: {
+            ...a.approval,
+            status: 'Superseded' as const,
+            resolvedAt: today,
+            supersededReason: supersededReasonText,
+          },
+        }
       : a
   );
 
@@ -2016,28 +2280,56 @@ export function applyLocalSubmitApproval(
     ownerUid: persona.uid,
     memberUids: ['uid_ceo', persona.uid],
     goal: goal.id,
-    catchballId: cb?.thread.id,
+    catchballId: source === 'catchball' ? cb?.thread.id : undefined,
+    source,
+    baseApprovedRevision: goal.approval === 'Approved' ? activeRev : undefined,
     requester: persona.displayName,
     approver: 'General director',
     status: 'Pending',
     date: today,
-    proposedTarget: cb?.thread.proposal.target ?? goal.pendingRevision?.changes.target ?? goal.target,
-    proposedResources: cb?.thread.proposal.resources ?? goal.pendingRevision?.changes.resources ?? goal.resources,
+    proposedTarget: proposedSnapshot.target,
+    proposedResources: proposedSnapshot.resources,
+    proposedSnapshot: cloneProposedSnapshot(proposedSnapshot),
+    supersedesApprovalId: lastSupersededId,
     revision: targetRevision,
+    comment:
+      source === 'catchball'
+        ? `Catchball-förslag (rev ${targetRevision}): ${proposedSnapshot.target ?? '—'} ${proposedSnapshot.unit ?? ''}${proposedSnapshot.resources ? ` · Resurser: ${proposedSnapshot.resources}` : ''}.`
+        : undefined,
   };
+
+  const extraRevisions =
+    cb && pendingDraft && options?.reconcile === 'supersede_pending_draft'
+      ? [
+          {
+            id: nextLocalId('GREV'),
+            goalId: goal.id,
+            revision: targetRevision,
+            at: today,
+            by: persona.displayName,
+            summary: `Uttrycklig avstämning: utkast rev ${pendingDraft.revision} (${pendingDraft.changes.target ?? '—'} ${pendingDraft.changes.unit ?? goal.unit ?? ''}) ersattes av Catchball-förslag rev ${targetRevision} (${proposedSnapshot.target ?? '—'} ${proposedSnapshot.unit ?? ''}). Tidigare godkänt mål rev ${activeRev} (${goal.target ?? '—'} ${goal.unit ?? ''}) gäller tills godkänt.`,
+          },
+        ]
+      : [];
+
+  const nextGoals = state.goals.map((g) => {
+    if (g.id !== goal.id) return g;
+    if (g.approval === 'Approved') {
+      if (cb && options?.reconcile === 'supersede_pending_draft') {
+        return { ...g, pendingRevision: undefined };
+      }
+      return g;
+    }
+    return { ...g, approval: 'Pending' as const };
+  });
+
   return {
     ok: true,
     approvalId,
     next: {
       ...state,
-      approvals: [
-        ...existingApprovals,
-        { unitId: goal.unitId, approval },
-      ],
-      goals:
-        goal.approval === 'Approved'
-          ? state.goals
-          : state.goals.map((g) => (g.id === goal.id ? { ...g, approval: 'Pending' as const } : g)),
+      approvals: [...existingApprovals, { unitId: goal.unitId, approval }],
+      goals: nextGoals,
       catchballs: cb
         ? state.catchballs.map((c) =>
             c.thread.id === cb.thread.id
@@ -2045,13 +2337,14 @@ export function applyLocalSubmitApproval(
               : c
           )
         : state.catchballs,
+      goalRevisions: [...state.goalRevisions, ...extraRevisions],
       notificationIntents: [
         {
           id: nextLocalId('NTF'),
           at: new Date().toISOString(),
           channel: 'local-only',
           recipient: 'General director',
-          summary: `Godkännandebegäran för "${goal.title}" (rev ${targetRevision})`,
+          summary: `Godkännandebegäran för "${proposedSnapshot.title}" (rev ${targetRevision}, mål ${proposedSnapshot.target ?? '—'} ${proposedSnapshot.unit ?? ''})`,
         },
         ...state.notificationIntents,
       ],
@@ -2083,27 +2376,64 @@ export function applyLocalDecideApproval(
   const goal = state.goals.find((g) => g.id === rec.approval.goal);
   if (!goal) return { ok: false, error: 'Kopplat mål hittades inte.' };
 
-  // CRITICAL QMS guard: an older approval must NEVER overwrite a newer goal revision or pending draft
-  const expectedGoalRev = goal.pendingRevision?.status === 'Pending'
-    ? goal.pendingRevision.revision
-    : (goal.revision || 1);
-  if (approvalRev !== expectedGoalRev) {
+  const activeRev = goal.revision || 1;
+  // Stale base revision guard: approval built against an earlier approved revision cannot overwrite a newer approved goal
+  if (
+    goal.approval === 'Approved' &&
+    rec.approval.baseApprovedRevision !== undefined &&
+    rec.approval.baseApprovedRevision !== activeRev
+  ) {
     return {
       ok: false,
-      error: `Godkännandet avser revision ${approvalRev}, men målet har nyare revision ${expectedGoalRev}. Beslut nekat för att skydda revisionshistoriken.`,
+      error: `Godkännandet byggde på revision ${rec.approval.baseApprovedRevision}, men målet har nu revision ${activeRev}. Beslut nekat.`,
+    };
+  }
+
+  // Conflict guard: never silently combine a Catchball approval with a competing pending draft
+  const isCatchballApproval = rec.approval.source === 'catchball' || Boolean(rec.approval.catchballId);
+  if (isCatchballApproval && goal.pendingRevision?.status === 'Pending') {
+    return {
+      ok: false,
+      error: 'Det finns ett konkurrerande ändringsutkast för målet. Åtgärda konflikten uttryckligen innan godkännande.',
+    };
+  }
+
+  // Stale draft revision guard
+  if (!isCatchballApproval && goal.pendingRevision?.status === 'Pending' && approvalRev !== goal.pendingRevision.revision) {
+    return {
+      ok: false,
+      error: `Godkännandet avser revision ${approvalRev}, men målet har nyare utkast revision ${goal.pendingRevision.revision}. Beslut nekat för att skydda revisionshistoriken.`,
+    };
+  }
+
+  if (goal.approval !== 'Approved' && approvalRev < activeRev) {
+    return {
+      ok: false,
+      error: `Godkännandet avser äldre revision ${approvalRev} (nuvarande ${activeRev}). Beslut nekat.`,
     };
   }
 
   const resolvedAt = nowIsoDate();
-  const pendingChanges = goal.pendingRevision?.status === 'Pending' ? goal.pendingRevision.changes : undefined;
-  const promotedTitle = pendingChanges?.title ?? goal.title;
-  const promotedTarget = pendingChanges?.target ?? rec.approval.proposedTarget ?? goal.target;
-  const promotedBaseline = pendingChanges?.baseline ?? goal.baseline;
-  const promotedResources = pendingChanges?.resources ?? rec.approval.proposedResources ?? goal.resources;
+  const baseSnap = snapshotFromGoal(goal);
+  // CRITICAL QMS invariant: apply strictly the approval's own immutable proposedSnapshot (NEVER read goal.pendingRevision.changes!)
+  const promotedSnap = approvalToProposedSnapshot(goal, rec.approval);
+  const hasMaterialChange = diffControlledFields(baseSnap, promotedSnap).length > 0;
   const newApprovedRev =
     decision === 'Approved'
-      ? Math.max(approvalRev, (goal.revision || 1) + (goal.approval === 'Approved' && !pendingChanges ? 0 : 1))
-      : (goal.revision || 1);
+      ? goal.approval === 'Approved' && hasMaterialChange
+        ? Math.max(activeRev + 1, approvalRev)
+        : Math.max(activeRev, approvalRev)
+      : activeRev;
+
+  const finalApprovedSnapshot: ApprovedGoalSnapshot | undefined =
+    decision === 'Approved'
+      ? {
+          revision: newApprovedRev,
+          ...cloneProposedSnapshot(promotedSnap),
+          approvedBy: persona.displayName,
+          approvedAt: resolvedAt,
+        }
+      : undefined;
 
   const nextApproval: GoalApproval = {
     ...rec.approval,
@@ -2111,56 +2441,51 @@ export function applyLocalDecideApproval(
     approvedBy: persona.displayName,
     resolvedAt,
     comment: comment || rec.approval.comment,
-    approvedSnapshot:
-      decision === 'Approved'
-        ? {
-            title: promotedTitle,
-            target: promotedTarget,
-            baseline: promotedBaseline,
-            resources: promotedResources,
-            approvedAt: resolvedAt,
-          }
-        : undefined,
+    approvedSnapshot: finalApprovedSnapshot
+      ? {
+          ...finalApprovedSnapshot,
+          approvedAt: resolvedAt,
+        }
+      : undefined,
   };
 
   const nextGoals = state.goals.map((g) => {
     if (g.id !== goal.id) return g;
-    if (decision === 'Approved') {
+    if (decision === 'Approved' && finalApprovedSnapshot) {
+      const priorHistory = g.approvedHistory ? [...g.approvedHistory] : [];
+      if (g.approval === 'Approved') {
+        const previousSnapshot = g.approvedSnapshot || approvedSnapshotFromGoal(g, activeRev, g.ownerName, g.planDue);
+        if (!priorHistory.some((h) => h.revision === previousSnapshot.revision)) {
+          priorHistory.push(previousSnapshot);
+        }
+      }
       return {
         ...g,
-        ...(pendingChanges || {}),
-        title: promotedTitle,
-        target: promotedTarget,
-        baseline: promotedBaseline,
-        resources: promotedResources,
+        ...cloneProposedSnapshot(promotedSnap),
         approval: 'Approved' as const,
         revision: newApprovedRev,
         pendingRevision: undefined,
-        approvedSnapshot: {
-          revision: newApprovedRev,
-          title: promotedTitle,
-          baseline: promotedBaseline,
-          target: promotedTarget,
-          unit: pendingChanges?.unit ?? g.unit,
-          resources: promotedResources,
-          approvedBy: persona.displayName,
-          approvedAt: resolvedAt,
-        },
+        approvedSnapshot: finalApprovedSnapshot,
+        approvedHistory: priorHistory,
       };
     }
-    // Rejected / Changes requested: keep previous approved goal values 100% untouched
+    // Rejected / Changes requested: keep previous approved goal values and snapshots 100% untouched
+    const shouldClearPending =
+      !isCatchballApproval && (!g.pendingRevision || g.pendingRevision.revision === approvalRev);
     return {
       ...g,
       approval: g.approval === 'Approved' ? ('Approved' as const) : ('Draft' as const),
-      pendingRevision: undefined,
+      pendingRevision: shouldClearPending ? undefined : g.pendingRevision,
     };
   });
 
   const revisionSummary =
     decision === 'Approved'
-      ? `Formellt godkänd rev ${newApprovedRev}: "${promotedTitle}" (mål ${promotedTarget ?? '—'} ${pendingChanges?.unit ?? goal.unit ?? ''})` +
-        (goal.target !== undefined && promotedTarget !== goal.target ? ` [tidigare rev ${goal.revision || 1}: ${goal.target} ${goal.unit ?? ''}]` : '')
-      : `Avslog/begärde ändring för rev ${approvalRev}. Tidigare mål "${goal.title}" (${goal.target ?? '—'} ${goal.unit ?? ''}, rev ${goal.revision || 1}) kvarstår.`;
+      ? `Formellt godkänd rev ${newApprovedRev}: "${promotedSnap.title}" (mål ${promotedSnap.target ?? '—'} ${promotedSnap.unit ?? ''})` +
+        (goal.target !== undefined && promotedSnap.target !== goal.target
+          ? ` [tidigare rev ${activeRev}: ${goal.target} ${goal.unit ?? ''}]`
+          : '')
+      : `Avslog/begärde ändring för rev ${approvalRev} (${promotedSnap.target ?? '—'} ${promotedSnap.unit ?? ''}). Tidigare mål "${goal.title}" (${goal.target ?? '—'} ${goal.unit ?? ''}, rev ${activeRev}) kvarstår.`;
 
   return {
     ok: true,
@@ -2574,6 +2899,7 @@ export function buildScopedLocalWorkspaceProjection(
       evaluation: g.evaluation,
       revision: g.revision || 1,
       approvedSnapshot: g.approvedSnapshot,
+      approvedHistory: g.approvedHistory,
       pendingRevision: g.pendingRevision,
     };
   });

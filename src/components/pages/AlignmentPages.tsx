@@ -825,7 +825,22 @@ export const ApprovalsPage: React.FC = () => {
                     </button>
                     <div className="text-[11px] text-[var(--muted)]">
                       {t('Requester:', 'Begärd av:')} {a.requester} · {a.date} · {isoShort(isoStandards, g)}
+                      {a.revision !== undefined ? ` · Rev ${a.revision}` : ''}
                     </div>
+                    {(a.proposedSnapshot || a.proposedTarget !== undefined || a.proposedResources) && (
+                      <div className="mt-1.5 text-[11px] text-[var(--ink)] tabular-nums space-y-0.5">
+                        <div>
+                          {t('Proposed target', 'Föreslaget mål')}:{' '}
+                          <strong>{a.proposedSnapshot?.target ?? a.proposedTarget ?? '—'} {a.proposedSnapshot?.unit ?? g?.unit ?? ''}</strong>
+                          {a.proposedSnapshot?.baseline !== undefined ? ` · ${t('Baseline', 'Baslinje')}: ${a.proposedSnapshot.baseline} ${a.proposedSnapshot?.unit ?? g?.unit ?? ''}` : ''}
+                        </div>
+                        {(a.proposedSnapshot?.resources || a.proposedResources) && (
+                          <div className="text-[var(--muted)]">
+                            {t('Resources', 'Resurser')}: {a.proposedSnapshot?.resources ?? a.proposedResources}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {a.comment && <div className="text-[var(--muted)] mt-1">{a.comment}</div>}
                   </div>
                   {canApprove && (

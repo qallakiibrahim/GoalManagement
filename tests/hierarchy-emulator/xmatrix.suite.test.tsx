@@ -424,6 +424,7 @@ const XMatrixHarness: React.FC<{
   initialScenario?: LocalExampleScenario;
   modulesOverride?: EnabledModules;
   matrixWriteOverride?: boolean;
+  initialStateOverride?: LocalHierarchySessionState;
 }> = ({
   initialPersonaUid = 'uid_ceo',
   initialRoute = 'matrix',
@@ -431,12 +432,15 @@ const XMatrixHarness: React.FC<{
   initialScenario = 'default_9',
   modulesOverride,
   matrixWriteOverride,
+  initialStateOverride,
 }) => {
   const [personaUid, setPersonaUid] = useState(initialPersonaUid);
   const [route, setRoute] = useState<AppRoute>(initialRoute);
   const [routeId, setRouteId] = useState('');
   const [uiMode, setUiMode] = useState<UiMode>(initialUiMode);
-  const [state, setState] = useState<LocalHierarchySessionState>(() => createInitialLocalHierarchyState(initialScenario));
+  const [state, setState] = useState<LocalHierarchySessionState>(
+    () => initialStateOverride || createInitialLocalHierarchyState(initialScenario)
+  );
 
   const persona = getLocalPersonaByUid(personaUid);
   const role = persona.safeqmsRole;
@@ -652,6 +656,14 @@ const XMatrixHarness: React.FC<{
     requestChangesCatchball: async () => {},
     submitCatchballForApproval: async () => {},
     decideCatchballApproval: async () => {},
+    decideApprovalWithRevision: async (approvalId, decision, expectedRevision, comment) => {
+      const res = applyLocalDecideApproval(state, persona, approvalId, decision, expectedRevision, comment);
+      if (res.ok) {
+        setState(res.next);
+        return { ok: true };
+      }
+      return { ok: false, error: res.error };
+    },
     markActivityRead: async () => {},
     importIsoCatalog: async () => {},
     restoreDemoIso: async () => {},
@@ -1056,3 +1068,444 @@ test('XM-17: readable chain view shows child initiatives on upstream plant goal 
   assert.match(text, /Nästa steg|Next action/);
   await act(async () => root.unmount());
 });
+
+// -----------------------------------------------------------------------------
+// Approval Integrity & Revision Regression Tests (XM-18 through XM-22)
+// -----------------------------------------------------------------------------
+
+test('XM-18: pending draft 44 followed by Catchball 32 requires explicit reconciliation and never approves 44', () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(goal.target, 30);
+  assert.equal(goal.revision, 1);
+  assert.equal(goal.approval, 'Approved');
+
+  // Step 3: Department director creates pending change draft with target 44
+  const draftRes = applyLocalSaveGoal(initial, dir, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 44,
+    unit: goal.unit,
+    ownerName: goal.ownerName,
+    kpiSeriesId: goal.kpiSeriesId,
+    resources: 'Utkast-resurs 44 min',
+  });
+  assert.equal(draftRes.ok, true);
+  if (!draftRes.ok) return;
+  const draftApproval = draftRes.next.approvals.find((a) => a.approval.goal === goal.id && a.approval.status === 'Pending')!;
+  assert.equal(draftApproval.approval.proposedSnapshot?.target, 44);
+
+  // Step 4: Director submits Catchball counterproposal of 32
+  const cbThread = draftRes.next.catchballs.find((c) => c.thread.goal === goal.id)!;
+  const counterRes = applyLocalCatchballUpdate(draftRes.next, dir, cbThread.thread.id, {
+    status: 'Awaiting director',
+    kind: 'Counterproposal',
+    text: 'Motförslag 32 min med SMED-stöd',
+    target: 32,
+    resources: '4 h/vecka och snabbkopplingar',
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(counterRes.ok, true);
+  if (!counterRes.ok) return;
+
+  // Step 5: VD aligns at 32 min
+  const cbAfterCounter = counterRes.next.catchballs.find((c) => c.thread.id === cbThread.thread.id)!;
+  const alignRes = applyLocalCatchballUpdate(counterRes.next, ceo, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Enade på 32 min',
+    target: 32,
+    resources: '4 h/vecka och snabbkopplingar',
+    expectedRevision: cbAfterCounter.thread.revision,
+  });
+  assert.equal(alignRes.ok, true);
+  if (!alignRes.ok) return;
+
+  // Step 6a: Submitting without reconciliation MUST be blocked as conflict (never silently merge/overwrite)
+  const blockedSubmit = applyLocalSubmitApproval(alignRes.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(blockedSubmit.ok, false);
+  if (!blockedSubmit.ok) {
+    assert.equal(blockedSubmit.conflict?.kind, 'pending_draft');
+    assert.equal(blockedSubmit.conflict?.existingTarget, 44);
+    assert.equal(blockedSubmit.conflict?.proposedTarget, 32);
+    assert.ok(blockedSubmit.conflict?.conflictingFields.includes('target'));
+  }
+
+  // Step 6b: Explicit reconciliation supersedes the 44 draft with a traceable audit entry
+  const submitRes = applyLocalSubmitApproval(alignRes.next, ceo, goal.id, cbThread.thread.id, {
+    reconcile: 'supersede_pending_draft',
+  });
+  assert.equal(submitRes.ok, true);
+  if (!submitRes.ok) return;
+
+  const supersededDraft = submitRes.next.approvals.find((a) => a.approval.id === draftApproval.approval.id)!;
+  assert.equal(supersededDraft.approval.status, 'Superseded');
+  assert.ok(supersededDraft.approval.supersededReason);
+
+  const cbApproval = submitRes.next.approvals.find((a) => a.approval.id === submitRes.approvalId)!;
+  assert.equal(cbApproval.approval.proposedTarget, 32);
+  assert.equal(cbApproval.approval.proposedSnapshot?.target, 32);
+  assert.equal(cbApproval.approval.proposedSnapshot?.resources, '4 h/vecka och snabbkopplingar');
+
+  // Traceable reconciliation log entry exists
+  assert.ok(
+    submitRes.next.goalRevisions.some((r) => r.goalId === goal.id && r.summary.includes('44') && r.summary.includes('32')),
+    'Expected traceable reconciliation entry in goalRevisions'
+  );
+
+  // Even attempting to approve a crafted Catchball approval while a stale pending draft exists MUST be blocked
+  const tamperedState: LocalHierarchySessionState = {
+    ...submitRes.next,
+    goals: submitRes.next.goals.map((g) =>
+      g.id === goal.id ? { ...g, pendingRevision: draftRes.next.goals.find((x) => x.id === goal.id)!.pendingRevision } : g
+    ),
+  };
+  const blockedApprove = applyLocalDecideApproval(tamperedState, ceo, submitRes.approvalId, 'Approved', cbApproval.approval.revision);
+  assert.equal(blockedApprove.ok, false);
+
+  // Step 8: VD approves the reconciled Catchball proposal -> strictly 32 min, NEVER 44 min!
+  const approveRes = applyLocalDecideApproval(submitRes.next, ceo, submitRes.approvalId, 'Approved', cbApproval.approval.revision);
+  assert.equal(approveRes.ok, true);
+  if (!approveRes.ok) return;
+
+  const finalGoal = approveRes.next.goals.find((g) => g.id === goal.id)!;
+  const finalApproval = approveRes.next.approvals.find((a) => a.approval.id === submitRes.approvalId)!;
+  assert.equal(finalGoal.target, 32);
+  assert.equal(finalGoal.resources, '4 h/vecka och snabbkopplingar');
+  assert.equal(finalGoal.approvedSnapshot?.target, 32);
+  assert.equal(finalApproval.approval.approvedSnapshot?.target, 32);
+  assert.equal(finalGoal.pendingRevision, undefined);
+  assert.ok((finalGoal.revision || 0) > 1);
+  assert.equal(finalGoal.approvedHistory?.find((h) => h.revision === 1)?.target, 30);
+});
+
+test('XM-19: approved Catchball target change from 30 to 32 increments approved revision from 1 to 2', () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(goal.target, 30);
+  assert.equal(goal.revision, 1);
+
+  const cbThread = initial.catchballs.find((c) => c.thread.goal === goal.id)!;
+  const counterRes = applyLocalCatchballUpdate(initial, dir, cbThread.thread.id, {
+    status: 'Awaiting director',
+    kind: 'Counterproposal',
+    text: 'Justera till 32 min',
+    target: 32,
+    resources: goal.resources,
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(counterRes.ok, true);
+  if (!counterRes.ok) return;
+
+  const cbAfterCounter = counterRes.next.catchballs.find((c) => c.thread.id === cbThread.thread.id)!;
+  const alignRes = applyLocalCatchballUpdate(counterRes.next, ceo, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Godkänt förhandlingsförslag 32 min',
+    target: 32,
+    resources: goal.resources,
+    expectedRevision: cbAfterCounter.thread.revision,
+  });
+  assert.equal(alignRes.ok, true);
+  if (!alignRes.ok) return;
+
+  const submitRes = applyLocalSubmitApproval(alignRes.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(submitRes.ok, true);
+  if (!submitRes.ok) return;
+
+  const pendingApr = submitRes.next.approvals.find((a) => a.approval.id === submitRes.approvalId)!;
+  assert.equal(pendingApr.approval.revision, 2);
+  assert.equal(pendingApr.approval.baseApprovedRevision, 1);
+
+  const approveRes = applyLocalDecideApproval(submitRes.next, ceo, submitRes.approvalId, 'Approved', 2);
+  assert.equal(approveRes.ok, true);
+  if (!approveRes.ok) return;
+
+  const updated = approveRes.next.goals.find((g) => g.id === goal.id)!;
+  assert.equal(updated.target, 32);
+  assert.equal(updated.revision, 2);
+  assert.equal(updated.approvedSnapshot?.revision, 2);
+  assert.equal(updated.approvedSnapshot?.target, 32);
+  // Prior Rev 1 snapshot preserved in approvedHistory
+  assert.equal(updated.approvedHistory?.length, 1);
+  assert.equal(updated.approvedHistory?.[0].revision, 1);
+  assert.equal(updated.approvedHistory?.[0].target, 30);
+
+  // Stale decision against Rev 1-based approval or already-approved record is rejected
+  const replay = applyLocalDecideApproval(approveRes.next, ceo, submitRes.approvalId, 'Approved', 2);
+  assert.equal(replay.ok, false);
+});
+
+test('XM-20: conflicting resource, target, owner, and baseline changes require explicit reconciliation in both directions', () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+
+  // Case A: Draft changes target + resources + baseline + owner, then Catchball proposes different target + resources
+  const draft = applyLocalSaveGoal(initial, dir, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: 48,
+    target: 38,
+    unit: 'min',
+    ownerName: 'Ny Ägare AB',
+    kpiSeriesId: goal.kpiSeriesId,
+    resources: 'Draft-team 2 h/v',
+  });
+  assert.equal(draft.ok, true);
+  if (!draft.ok) return;
+
+  const cbThread = draft.next.catchballs.find((c) => c.thread.goal === goal.id)!;
+  const cbUpd = applyLocalCatchballUpdate(draft.next, dir, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Catchball överenskommelse',
+    target: 31,
+    resources: 'Catchball-team 6 h/v',
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(cbUpd.ok, true);
+  if (!cbUpd.ok) return;
+
+  const conflictA = applyLocalSubmitApproval(cbUpd.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(conflictA.ok, false);
+  if (!conflictA.ok) {
+    assert.ok(conflictA.conflict?.conflictingFields.includes('target'));
+    assert.ok(conflictA.conflict?.conflictingFields.includes('resources'));
+    assert.ok(conflictA.conflict?.conflictingFields.includes('baseline'));
+    assert.ok(conflictA.conflict?.conflictingFields.includes('ownerName'));
+  }
+
+  // Case B: Active Pending Catchball approval blocks conflicting draft edit unless explicitly reconciled
+  const cbClean = applyLocalCatchballUpdate(initial, dir, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Catchball 31 min',
+    target: 31,
+    resources: 'Catchball-team 6 h/v',
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(cbClean.ok, true);
+  if (!cbClean.ok) return;
+  const cbSub = applyLocalSubmitApproval(cbClean.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(cbSub.ok, true);
+  if (!cbSub.ok) return;
+
+  const conflictB = applyLocalSaveGoal(cbSub.next, dir, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 39,
+    unit: 'min',
+    ownerName: goal.ownerName,
+    kpiSeriesId: goal.kpiSeriesId,
+    resources: 'Annan resurs 1 h/v',
+  });
+  assert.equal(conflictB.ok, false);
+  if (!conflictB.ok) {
+    assert.equal(conflictB.conflict?.kind, 'pending_catchball_approval');
+    assert.ok(conflictB.conflict?.conflictingFields.includes('target'));
+    assert.ok(conflictB.conflict?.conflictingFields.includes('resources'));
+  }
+
+  // Explicit reconciliation supersedes Catchball approval with traceable log
+  const reconciledB = applyLocalSaveGoal(
+    cbSub.next,
+    dir,
+    {
+      id: goal.id,
+      unitId: goal.unitId,
+      title: goal.title,
+      horizon: 'annual',
+      year: goal.year,
+      parentGoalId: goal.parentGoalId,
+      alignedStrategyGoalId: goal.alignedStrategyGoalId,
+      baseline: goal.baseline,
+      target: 39,
+      unit: 'min',
+      ownerName: goal.ownerName,
+      kpiSeriesId: goal.kpiSeriesId,
+      resources: 'Annan resurs 1 h/v',
+    },
+    { reconcile: 'supersede_catchball_approval' }
+  );
+  assert.equal(reconciledB.ok, true);
+  if (!reconciledB.ok) return;
+  assert.equal(reconciledB.next.approvals.find((a) => a.approval.id === cbSub.approvalId)?.approval.status, 'Superseded');
+});
+
+test('XM-21: rejecting or superseding a proposal preserves the previously approved target, snapshot, and controlled fields', () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goalBefore = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+
+  // 1. Draft changes target, resources, owner, baseline, planWhat, evaluation -> rejected
+  const draft1 = applyLocalSaveGoal(initial, dir, {
+    id: goalBefore.id,
+    unitId: goalBefore.unitId,
+    title: 'Ny titel som ska avslås',
+    horizon: 'annual',
+    year: goalBefore.year,
+    parentGoalId: goalBefore.parentGoalId,
+    alignedStrategyGoalId: goalBefore.alignedStrategyGoalId,
+    baseline: 50,
+    target: 41,
+    unit: 'min',
+    ownerName: 'Temp Ägare',
+    kpiSeriesId: goalBefore.kpiSeriesId,
+    resources: 'Avslagen resurs',
+    planWhat: 'Avslagen plan',
+    evaluation: 'Avslagen utvärdering',
+  });
+  assert.equal(draft1.ok, true);
+  if (!draft1.ok) return;
+  const apr1 = draft1.next.approvals.find((a) => a.approval.goal === goalBefore.id && a.approval.status === 'Pending')!;
+  const rej1 = applyLocalDecideApproval(draft1.next, ceo, apr1.approval.id, 'Changes requested', apr1.approval.revision, 'Behåll rev 1');
+  assert.equal(rej1.ok, true);
+  if (!rej1.ok) return;
+
+  const afterReject = rej1.next.goals.find((g) => g.id === goalBefore.id)!;
+  assert.equal(afterReject.title, goalBefore.title);
+  assert.equal(afterReject.target, 30);
+  assert.equal(afterReject.baseline, goalBefore.baseline);
+  assert.equal(afterReject.resources, goalBefore.resources);
+  assert.equal(afterReject.ownerName, goalBefore.ownerName);
+  assert.equal(afterReject.planWhat, goalBefore.planWhat);
+  assert.equal(afterReject.evaluation, goalBefore.evaluation);
+  assert.equal(afterReject.revision, 1);
+  assert.equal(afterReject.approvedSnapshot?.target, 30);
+  assert.equal(afterReject.approvedSnapshot?.revision, 1);
+  assert.equal(afterReject.pendingRevision, undefined);
+
+  // 2. Draft superseded by another draft -> original approved record stays completely intact until formal approval
+  const draft2 = applyLocalSaveGoal(rej1.next, dir, {
+    id: goalBefore.id,
+    unitId: goalBefore.unitId,
+    title: goalBefore.title,
+    horizon: 'annual',
+    year: goalBefore.year,
+    parentGoalId: goalBefore.parentGoalId,
+    alignedStrategyGoalId: goalBefore.alignedStrategyGoalId,
+    baseline: goalBefore.baseline,
+    target: 35,
+    unit: 'min',
+    ownerName: goalBefore.ownerName,
+    kpiSeriesId: goalBefore.kpiSeriesId,
+    resources: 'Utkast 2 resurs',
+  });
+  assert.equal(draft2.ok, true);
+  if (!draft2.ok) return;
+  const draft3 = applyLocalSaveGoal(draft2.next, dir, {
+    id: goalBefore.id,
+    unitId: goalBefore.unitId,
+    title: goalBefore.title,
+    horizon: 'annual',
+    year: goalBefore.year,
+    parentGoalId: goalBefore.parentGoalId,
+    alignedStrategyGoalId: goalBefore.alignedStrategyGoalId,
+    baseline: goalBefore.baseline,
+    target: 33,
+    unit: 'min',
+    ownerName: goalBefore.ownerName,
+    kpiSeriesId: goalBefore.kpiSeriesId,
+    resources: 'Utkast 3 resurs',
+  });
+  assert.equal(draft3.ok, true);
+  if (!draft3.ok) return;
+
+  const afterSupersede = draft3.next.goals.find((g) => g.id === goalBefore.id)!;
+  assert.equal(afterSupersede.target, 30);
+  assert.equal(afterSupersede.resources, goalBefore.resources);
+  assert.equal(afterSupersede.revision, 1);
+  assert.equal(afterSupersede.approvedSnapshot?.target, 30);
+  assert.equal(draft3.next.approvals.some((a) => a.approval.status === 'Superseded'), true);
+});
+
+test('XM-22: approval preview values in editor match exact immutable snapshot applied on approval', async () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+
+  const cbThread = initial.catchballs.find((c) => c.thread.goal === goal.id)!;
+  const cbUpd = applyLocalCatchballUpdate(initial, dir, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Överenskommet mål 32 min',
+    target: 32,
+    resources: 'SMED-vagn + 5 h/vecka',
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(cbUpd.ok, true);
+  if (!cbUpd.ok) return;
+
+  const sub = applyLocalSubmitApproval(cbUpd.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(sub.ok, true);
+  if (!sub.ok) return;
+  const pendingApr = sub.next.approvals.find((a) => a.approval.id === sub.approvalId)!.approval;
+
+  // Domain check: preview matches resulting approved snapshot exactly
+  const decided = applyLocalDecideApproval(sub.next, ceo, pendingApr.id, 'Approved', pendingApr.revision);
+  assert.equal(decided.ok, true);
+  if (!decided.ok) return;
+  const decidedGoal = decided.next.goals.find((g) => g.id === goal.id)!;
+  const decidedApr = decided.next.approvals.find((a) => a.approval.id === pendingApr.id)!.approval;
+  assert.equal(decidedGoal.approvedSnapshot?.title, pendingApr.proposedSnapshot?.title);
+  assert.equal(decidedGoal.approvedSnapshot?.target, pendingApr.proposedSnapshot?.target);
+  assert.equal(decidedGoal.approvedSnapshot?.baseline, pendingApr.proposedSnapshot?.baseline);
+  assert.equal(decidedGoal.approvedSnapshot?.unit, pendingApr.proposedSnapshot?.unit);
+  assert.equal(decidedGoal.approvedSnapshot?.resources, pendingApr.proposedSnapshot?.resources);
+  assert.equal(decidedGoal.approvedSnapshot?.ownerName, pendingApr.proposedSnapshot?.ownerName);
+  assert.equal(decidedApr.approvedSnapshot?.target, pendingApr.proposedSnapshot?.target);
+  assert.equal(decidedApr.approvedSnapshot?.resources, pendingApr.proposedSnapshot?.resources);
+
+  // Rendered UI check: approval preview card shows exact values before clicking Approve, and approves them cleanly
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={sub.next} />
+  );
+  const chainRows = Array.from(document.querySelectorAll('[data-testid="xmatrix-chain-view"] .divide-y > div'));
+  const prodRow = chainRows.find((d) => d.textContent?.includes('Ställtid 45 → 30 min med SMED'));
+  const cbBtn = prodRow
+    ? Array.from(prodRow.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Catchball')
+    : undefined;
+  assert.ok(cbBtn, 'Expected Catchball button on SMED Production goal');
+  await act(async () => cbBtn.click());
+
+  const card = await waitForSelector(`[data-testid="editor-approval-card-${pendingApr.id}"]`);
+  const cardText = card.textContent || '';
+  assert.match(cardText, /32 min/);
+  assert.match(cardText, /SMED-vagn \+ 5 h\/vecka/);
+  assert.match(cardText, /Revision 2/);
+  assert.match(cardText, /Catchball/);
+
+  const approveBtn = await waitForSelector(`[data-testid="editor-approve-btn-${pendingApr.id}"]`);
+  await act(async () => approveBtn.click());
+
+  const updatedBanner = await waitForSelector('[data-testid="xmatrix-revision-banner"]');
+  assert.match(updatedBanner.textContent || '', /Rev 2/);
+  assert.match(updatedBanner.textContent || '', /32 min/);
+  await act(async () => root.unmount());
+});
+

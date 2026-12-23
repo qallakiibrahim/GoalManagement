@@ -105,6 +105,7 @@ export interface InjectedHierarchyGoal {
   evaluation?: string;
   revision?: number;
   approvedSnapshot?: ApprovedGoalSnapshot;
+  approvedHistory?: ApprovedGoalSnapshot[];
   pendingRevision?: PendingGoalRevision;
 }
 

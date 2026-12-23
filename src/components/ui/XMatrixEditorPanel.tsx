@@ -1540,35 +1540,75 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <h4 className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
                         {t('Formal Approvals', 'Formella godkännanden')}
                       </h4>
-                      {activeGoalApprovals.map((app) => (
-                        <div key={app.id} className="rounded-lg border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <div className="text-[11px] font-bold">
-                              {t('Revision', 'Revision')} {app.revision ?? 1}
-                              {app.proposedTarget !== undefined ? ` · ${t('Target', 'Mål')}: ${app.proposedTarget}` : ''}
+                      {activeGoalApprovals.map((app) => {
+                        const preview = app.proposedSnapshot;
+                        const previewTarget = preview?.target ?? app.proposedTarget;
+                        const previewUnit = preview?.unit ?? activeGoal?.unit ?? '';
+                        const previewResources = preview?.resources ?? app.proposedResources;
+                        return (
+                          <div
+                            key={app.id}
+                            data-testid={`editor-approval-card-${app.id}`}
+                            className="rounded-lg border border-[var(--border)] p-3 flex flex-wrap items-start justify-between gap-2"
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="text-[11px] font-bold flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {t('Revision', 'Revision')} {app.revision ?? 1}
+                                  {app.source === 'catchball'
+                                    ? ' · Catchball'
+                                    : app.source === 'draft'
+                                      ? ` · ${t('Draft', 'Utkast')}`
+                                      : ''}
+                                </span>
+                                <StatusBadge label={tStatus(app.status)} />
+                              </div>
+                              <div className="text-[11px] text-[var(--ink)] space-y-0.5">
+                                {preview?.title && <div className="font-semibold break-words">{preview.title}</div>}
+                                <div className="tabular-nums">
+                                  {t('Target', 'Mål')}: <strong>{previewTarget ?? '—'} {previewUnit}</strong>
+                                  {preview?.baseline !== undefined ? ` · ${t('Baseline', 'Baslinje')}: ${preview.baseline} ${previewUnit}` : ''}
+                                </div>
+                                {previewResources && (
+                                  <div className="text-[var(--muted)] break-words">
+                                    {t('Resources', 'Resurser')}: {previewResources}
+                                  </div>
+                                )}
+                                {preview?.ownerName && (
+                                  <div className="text-[var(--muted)]">
+                                    {t('Owner', 'Ägare')}: {preview.ownerName}
+                                  </div>
+                                )}
+                                {app.supersededReason && (
+                                  <div className="text-[10px] text-amber-800 dark:text-amber-300">
+                                    {app.supersededReason}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                            <StatusBadge label={tStatus(app.status)} />
+                            {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (
+                              <div className="flex gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  data-testid={`editor-approve-btn-${app.id}`}
+                                  onClick={() => void decideApprovalWithRevision?.(app.id, 'Approved', app.revision)}
+                                  className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+                                >
+                                  {t('Approve', 'Godkänn')}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`editor-reject-btn-${app.id}`}
+                                  onClick={() => void decideApprovalWithRevision?.(app.id, 'Changes requested', app.revision)}
+                                  className="min-h-[34px] rounded-md border border-[var(--border-strong)] px-2.5 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  {t('Request changes', 'Begär ändring')}
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => void decideApprovalWithRevision?.(app.id, 'Approved', app.revision)}
-                                className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
-                              >
-                                {t('Approve', 'Godkänn')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void decideApprovalWithRevision?.(app.id, 'Changes requested', app.revision)}
-                                className="min-h-[34px] rounded-md border border-[var(--border-strong)] px-2.5 text-[11px] font-semibold cursor-pointer"
-                              >
-                                {t('Request changes', 'Begär ändring')}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 

@@ -4081,7 +4081,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const localSaveHierarchyGoal = useCallback(
     async (input: Parameters<NonNullable<WorkspaceContextValue['saveLocalHierarchyGoal']>>[0]) => {
-      const res = applyLocalSaveGoal(localSessionState, activeLocalPersona, input);
+      let res = applyLocalSaveGoal(localSessionState, activeLocalPersona, input);
+      if (!res.ok && res.conflict?.kind === 'pending_catchball_approval') {
+        const ok = await showModal({
+          type: 'confirm',
+          title: 'Konkurrerande Catchball-förslag',
+          message: `Det finns redan ett väntande Catchball-godkännande (mål ${res.conflict.existingTarget ?? '—'}). Vill du uttryckligen ersätta det med ditt nya ändringsutkast (mål ${res.conflict.proposedTarget ?? '—'})? Ändringarna blandas aldrig automatiskt.`,
+        });
+        if (!ok) {
+          return { ok: false, error: res.error };
+        }
+        res = applyLocalSaveGoal(localSessionState, activeLocalPersona, input, {
+          reconcile: 'supersede_catchball_approval',
+        });
+      }
       if (!res.ok) {
         toast(res.error, 'error');
         return { ok: false, error: res.error };
@@ -4100,7 +4113,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         pendingRevision: res.pendingRevision,
       };
     },
-    [localSessionState, activeLocalPersona, setLocalSessionState, toast]
+    [localSessionState, activeLocalPersona, setLocalSessionState, showModal, toast]
   );
 
   const localSaveInitiative = useCallback(
@@ -4948,7 +4961,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       submitCatchballForApproval: async (id) => {
         const cb = localSessionState.catchballs.find((c) => c.thread.id === id);
         if (!cb) return;
-        const res = applyLocalSubmitApproval(localSessionState, activeLocalPersona, cb.thread.goal, id);
+        let res = applyLocalSubmitApproval(localSessionState, activeLocalPersona, cb.thread.goal, id);
+        if (!res.ok && res.conflict?.kind === 'pending_draft') {
+          const ok = await showModal({
+            type: 'confirm',
+            title: 'Konkurrerande ändringsutkast',
+            message: `Det finns ett konkurrerande utkast (rev ${res.conflict.existingRevision ?? '—'}, mål ${res.conflict.existingTarget ?? '—'}). Vill du uttryckligen ersätta utkastet med Catchball-förslaget (mål ${res.conflict.proposedTarget ?? '—'}) och skicka det till formellt godkännande?`,
+          });
+          if (!ok) return;
+          res = applyLocalSubmitApproval(localSessionState, activeLocalPersona, cb.thread.goal, id, {
+            reconcile: 'supersede_pending_draft',
+          });
+        }
         if (!res.ok) {
           toast(res.error, 'error');
           return;

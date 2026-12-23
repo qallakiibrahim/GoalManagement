@@ -174,34 +174,48 @@ export interface PendingGoalRevision {
   requestedBy: string;
   requestedAt: string;
   reason?: string;
-  changes: {
-    title?: string;
-    horizon?: GoalHorizon;
-    year?: string;
-    endYear?: string;
-    parentGoalId?: string;
-    alignedStrategyGoalId?: string;
-    baseline?: number;
-    target?: number;
-    unit?: string;
-    ownerName?: string;
-    kpiSeriesId?: string;
-    kpiDefinitionId?: string;
-    planWhat?: string;
-    resources?: string;
-    planDue?: string;
-    evaluation?: string;
-    isPrivate?: boolean;
-  };
+  changes: GoalProposedSnapshot;
+}
+
+export interface GoalProposedSnapshot {
+  title: string;
+  horizon?: GoalHorizon;
+  year?: string;
+  endYear?: string;
+  parentGoalId?: string;
+  alignedStrategyGoalId?: string;
+  baseline?: number;
+  target?: number;
+  unit?: string;
+  ownerName?: string;
+  kpiSeriesId?: string;
+  kpiDefinitionId?: string;
+  planWhat?: string;
+  resources?: string;
+  planDue?: string;
+  evaluation?: string;
+  isPrivate?: boolean;
 }
 
 export interface ApprovedGoalSnapshot {
   revision: number;
   title: string;
+  horizon?: GoalHorizon;
+  year?: string;
+  endYear?: string;
+  parentGoalId?: string;
+  alignedStrategyGoalId?: string;
   baseline?: number;
   target?: number;
   unit?: string;
+  ownerName?: string;
+  kpiSeriesId?: string;
+  kpiDefinitionId?: string;
+  planWhat?: string;
   resources?: string;
+  planDue?: string;
+  evaluation?: string;
+  isPrivate?: boolean;
   approvedBy?: string;
   approvedAt?: string;
 }
@@ -235,6 +249,7 @@ export interface StrategicGoal extends BaseWorkspaceDoc {
   evidenceRefs?: string;
   revision: number;
   approvedSnapshot?: ApprovedGoalSnapshot;
+  approvedHistory?: ApprovedGoalSnapshot[];
   pendingRevision?: PendingGoalRevision;
 }
 
@@ -445,6 +460,8 @@ export interface GoalApproval extends BaseWorkspaceDoc {
   id: string;
   goal: string;
   catchballId?: string;
+  source?: 'draft' | 'catchball' | 'direct';
+  baseApprovedRevision?: number;
   requester: string;
   approver: string;
   approvedBy?: string;
@@ -454,12 +471,30 @@ export interface GoalApproval extends BaseWorkspaceDoc {
   resolvedAt?: string;
   proposedTarget?: number;
   proposedResources?: string;
+  proposedSnapshot?: GoalProposedSnapshot;
+  supersedesApprovalId?: string;
+  supersededReason?: string;
   revision?: number;
   approvedSnapshot?: {
+    revision?: number;
     title: string;
+    horizon?: GoalHorizon;
+    year?: string;
+    endYear?: string;
+    parentGoalId?: string;
+    alignedStrategyGoalId?: string;
     target?: number;
     baseline?: number;
+    unit?: string;
+    ownerName?: string;
+    kpiSeriesId?: string;
+    kpiDefinitionId?: string;
+    planWhat?: string;
     resources?: string;
+    planDue?: string;
+    evaluation?: string;
+    isPrivate?: boolean;
+    approvedBy?: string;
     approvedAt: string;
   };
 }
