@@ -2105,6 +2105,7 @@ export function applyLocalAlignKpiFutureTargets(
         | 'series_not_linked'
         | 'unit_mismatch'
         | 'invalid_target'
+        | 'target_mismatch'
         | 'shared_series_requires_confirmation';
     } {
   if (persona.safeqmsRole === 'Basic user' || persona.safeqmsRole === 'Auditor') {
@@ -2158,14 +2159,31 @@ export function applyLocalAlignKpiFutureTargets(
     };
   }
 
-  const desiredTarget = input.newTarget !== undefined ? Number(input.newTarget) : Number(goal.target);
-  if (!isValidMeasurement(desiredTarget)) {
+  if (!isValidMeasurement(goal.target)) {
     return {
       ok: false,
       code: 'invalid_target',
       error: 'Godkänt årsmål saknar ett giltigt numeriskt värde.',
     };
   }
+  const approvedGoalTarget = Number(goal.target);
+  if (input.newTarget !== undefined) {
+    if (!isValidMeasurement(input.newTarget)) {
+      return {
+        ok: false,
+        code: 'invalid_target',
+        error: 'Ogiltigt målvärde angavs för KPI-planen.',
+      };
+    }
+    if (Number(input.newTarget) !== approvedGoalTarget) {
+      return {
+        ok: false,
+        code: 'target_mismatch',
+        error: `Angivet värde (${input.newTarget}) avviker från det formellt godkända årsmålet (${approvedGoalTarget} ${def?.unit || goal.unit || ''}). KPI-planen får bara justeras mot det godkända årsmålet.`,
+      };
+    }
+  }
+  const desiredTarget = approvedGoalTarget;
 
   const sharingGoals = state.goals.filter((g) => g.kpiSeriesId === ser.id);
   if (sharingGoals.length > 1 && !input.allowSharedSeries) {
@@ -2180,7 +2198,10 @@ export function applyLocalAlignKpiFutureTargets(
     };
   }
 
-  const startIdx = clampMonthIndex(input.fromMonthIndex);
+  // Strictly protect all passed months (< state.reportingMonth), even without recorded actuals,
+  // as well as any month before requested fromMonthIndex or with a measured actual.
+  const passedFloor = clampMonthIndex(state.reportingMonth);
+  const startIdx = Math.max(passedFloor, clampMonthIndex(input.fromMonthIndex));
   const nextTargets = [...ser.targets];
   const updatedMonthIndices: number[] = [];
   const skippedHistoricalMonthIndices: number[] = [];
@@ -2192,7 +2213,8 @@ export function applyLocalAlignKpiFutureTargets(
 
   for (let i = 0; i < 12; i++) {
     const hasActual = isValidMeasurement(ser.values[i]);
-    if (i < startIdx || hasActual) {
+    const isPassed = i < passedFloor;
+    if (isPassed || i < startIdx || hasActual) {
       skippedHistoricalMonthIndices.push(i);
       continue;
     }

@@ -313,18 +313,62 @@ export interface GoalKpiTargetAlignment {
   kpiSelectedMonthTarget: number | null;
   kpiEndOfYearTarget: number | null;
   kpiDirection: KpiMetric['direction'];
-  /** First month index >= fromMonthIndex that has no measured actual (or 12 if all filled). */
+  /** First month index >= effective start that has no measured actual (or 12 if all filled). */
   firstEditableMonthIndex: number;
-  /** Unmeasured months >= fromMonthIndex whose target differs from approvedGoalTarget. */
+  /** Unmeasured months >= effective start (never before selectedMonthIndex) whose target differs from approvedGoalTarget. */
   futureMismatchMonthIndices: number[];
   /** Months 0..11 that have measured actuals and are protected from overwrite. */
   measuredMonthIndices: number[];
+  /** Months 0..11 that are strictly passed (< minEditableMonthIndex), regardless of whether an actual was recorded. */
+  passedMonthIndices: number[];
   /** Whether multiple goals share this KPI series. */
   isSharedSeries: boolean;
   sharedGoalCount: number;
   sharedGoalTitles: string[];
   /** Whether another goal sharing this series has a different approved target. */
   hasSharedTargetConflict: boolean;
+}
+
+export interface SharedGoalContextItem {
+  id: string;
+  title: string;
+  approval?: string;
+  target?: number | null;
+  unit?: string;
+  revision?: number;
+}
+
+export type SeriesAnnualTargetContext =
+  | { mode: 'none'; approvedGoals: [] }
+  | { mode: 'single'; goal: SharedGoalContextItem; approvedGoals: SharedGoalContextItem[] }
+  | { mode: 'conflict'; approvedGoals: SharedGoalContextItem[] };
+
+/**
+ * Resolves the authoritative annual target context for a KPI series from its linked approved goals.
+ * Never arbitrarily selects the first goal when multiple approved goals have conflicting targets or units.
+ */
+export function resolveSeriesAnnualTargetContext(
+  linkedGoals: ReadonlyArray<SharedGoalContextItem>,
+  fallbackUnit = ''
+): SeriesAnnualTargetContext {
+  const approvedGoals = linkedGoals.filter(
+    (g) => g.approval === 'Approved' && isValidMeasurement(g.target)
+  );
+  if (approvedGoals.length === 0) {
+    return { mode: 'none', approvedGoals: [] };
+  }
+  const first = approvedGoals[0];
+  const firstTarget = Number(first.target);
+  const firstUnit = (first.unit || fallbackUnit).trim();
+  const hasConflict = approvedGoals.some(
+    (g) =>
+      Number(g.target) !== firstTarget ||
+      (g.unit || fallbackUnit).trim() !== firstUnit
+  );
+  if (hasConflict) {
+    return { mode: 'conflict', approvedGoals };
+  }
+  return { mode: 'single', goal: first, approvedGoals };
 }
 
 /**
@@ -344,7 +388,7 @@ export function resolveFirstEditableFutureMonth(
 
 /**
  * Compares a formally approved goal's target against its linked KPI series monthly plan.
- * Never mutates either record; used consistently across X-Matrix, KPI Hub, and My Focus.
+ * Never mutates either record; protects strictly passed months even when unmeasured.
  */
 export function analyzeGoalKpiTargetAlignment(params: {
   goal: {
@@ -357,6 +401,7 @@ export function analyzeGoalKpiTargetAlignment(params: {
   kpi: Pick<KpiMetric, 'values' | 'targets' | 'direction' | 'tolerance' | 'unit'>;
   selectedMonthIndex: number;
   fromMonthIndex?: number;
+  minEditableMonthIndex?: number;
   sharingGoals?: ReadonlyArray<{
     id: string;
     title: string;
@@ -365,7 +410,7 @@ export function analyzeGoalKpiTargetAlignment(params: {
     unit?: string;
   }>;
 }): GoalKpiTargetAlignment {
-  const { goal, kpi, selectedMonthIndex, fromMonthIndex, sharingGoals = [] } = params;
+  const { goal, kpi, selectedMonthIndex, fromMonthIndex, minEditableMonthIndex, sharingGoals = [] } = params;
   const approvedGoalTarget =
     goal.approval === 'Approved' && isValidMeasurement(goal.target) ? Number(goal.target) : null;
   const approvedGoalUnit = (goal.unit || kpi.unit || '').trim();
@@ -377,17 +422,22 @@ export function analyzeGoalKpiTargetAlignment(params: {
     goal.unit!.trim() !== kpiUnit;
 
   const summary = getKpiPeriodSummary(kpi, selectedMonthIndex);
+  const protectedFloor = clampMonthIndex(
+    minEditableMonthIndex !== undefined ? minEditableMonthIndex : selectedMonthIndex
+  );
   const measuredMonthIndices: number[] = [];
+  const passedMonthIndices: number[] = [];
   for (let i = 0; i < 12; i++) {
+    if (i < protectedFloor) passedMonthIndices.push(i);
     if (isValidMeasurement(kpi.values?.[i])) measuredMonthIndices.push(i);
   }
 
-  const effectiveStart = clampMonthIndex(
+  const requestedStart =
     fromMonthIndex !== undefined
-      ? fromMonthIndex
-      : resolveFirstEditableFutureMonth(kpi.values || [], selectedMonthIndex)
-  );
-  const firstEditableMonthIndex = resolveFirstEditableFutureMonth(kpi.values || [], effectiveStart);
+      ? clampMonthIndex(fromMonthIndex)
+      : resolveFirstEditableFutureMonth(kpi.values || [], protectedFloor);
+  const effectiveStart = Math.max(protectedFloor, requestedStart);
+  const firstEditableMonthIndex = resolveFirstEditableFutureMonth(kpi.values || [], protectedFloor);
 
   const futureMismatchMonthIndices: number[] = [];
   if (approvedGoalTarget !== null && !unitMismatch) {
@@ -409,7 +459,8 @@ export function analyzeGoalKpiTargetAlignment(params: {
       (other) =>
         other.approval === 'Approved' &&
         isValidMeasurement(other.target) &&
-        Number(other.target) !== approvedGoalTarget
+        (Number(other.target) !== approvedGoalTarget ||
+          (other.unit || kpiUnit).trim() !== approvedGoalUnit)
     );
 
   const endYearMismatch =
@@ -435,10 +486,12 @@ export function analyzeGoalKpiTargetAlignment(params: {
     firstEditableMonthIndex,
     futureMismatchMonthIndices,
     measuredMonthIndices,
+    passedMonthIndices,
     isSharedSeries,
     sharedGoalCount: isSharedSeries ? otherSharingGoals.length + 1 : 1,
     sharedGoalTitles: otherSharingGoals.map((g) => g.title),
     hasSharedTargetConflict,
   };
 }
+
 

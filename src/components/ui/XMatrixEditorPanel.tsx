@@ -1844,10 +1844,15 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                               >
                                 {Array.from({ length: 12 }, (_, mIdx) => {
                                   const hasActual = activeGoalSeries.values[mIdx] !== null && activeGoalSeries.values[mIdx] !== undefined;
+                                  const isPassed = mIdx < reportingMonth;
                                   return (
-                                    <option key={mIdx} value={mIdx}>
+                                    <option key={mIdx} value={mIdx} disabled={isPassed}>
                                       {formatMonthName(mIdx, lang, true)} {activeGoalSeries.year}
-                                      {hasActual ? ` (${t('measured · protected', 'mätt · skyddad')})` : ''}
+                                      {isPassed
+                                        ? ` (${t('passed · protected', 'passerad · skyddad')})`
+                                        : hasActual
+                                          ? ` (${t('measured · protected', 'mätt · skyddad')})`
+                                          : ''}
                                     </option>
                                   );
                                 })}
@@ -1865,10 +1870,13 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                                 : t('None', 'Inga')}
                             </div>
                             <div>
-                              <strong>{t('Protected (earlier / measured)', 'Skyddade (tidigare / mätta)')}:</strong>{' '}
+                              <strong>{t('Protected (passed / measured)', 'Skyddade (passerade / mätta)')}:</strong>{' '}
                               {(() => {
                                 const protectedMonths = Array.from({ length: 12 }, (_, i) => i).filter(
-                                  (i) => i < alignFromMonth || activeGoalSeries.values[i] !== null && activeGoalSeries.values[i] !== undefined
+                                  (i) =>
+                                    i < reportingMonth ||
+                                    i < alignFromMonth ||
+                                    (activeGoalSeries.values[i] !== null && activeGoalSeries.values[i] !== undefined)
                                 );
                                 return protectedMonths.length > 0
                                   ? protectedMonths.map((m) => formatMonthName(m, lang, true)).join(', ')

@@ -40,6 +40,7 @@ import {
   getKpiPeriodSummary,
   makeKpiDraftKey,
   parseDecimalInput,
+  resolveSeriesAnnualTargetContext,
 } from '../../domain/reportingPeriod';
 import { Card, SectionHeader, SqdcStrip, StatusBadge } from '../ui/Badge';
 import { BlockerBox } from '../ui/BlockerPanel';
@@ -395,39 +396,59 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
                         </div>
                         {(() => {
                           const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                          const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
-                          const align = approvedGoal
-                            ? analyzeGoalKpiTargetAlignment({
-                                goal: approvedGoal,
-                                kpi: {
-                                  values: ser.values,
-                                  targets: ser.targets,
-                                  direction: def?.direction || 'higher',
-                                  tolerance: def?.tolerance || 0,
-                                  unit: def?.unit || '',
-                                },
-                                selectedMonthIndex: reportingMonth,
-                                sharingGoals: linkedGoals,
-                              })
-                            : null;
+                          const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def?.unit || '');
+                          const align =
+                            targetCtx.mode === 'single'
+                              ? analyzeGoalKpiTargetAlignment({
+                                  goal: targetCtx.goal,
+                                  kpi: {
+                                    values: ser.values,
+                                    targets: ser.targets,
+                                    direction: def?.direction || 'higher',
+                                    tolerance: def?.tolerance || 0,
+                                    unit: def?.unit || '',
+                                  },
+                                  selectedMonthIndex: reportingMonth,
+                                  sharingGoals: linkedGoals,
+                                })
+                              : null;
                           const displayYearTarget =
-                            approvedGoal && align && !align.unitMismatch
-                              ? approvedGoal.target
+                            targetCtx.mode === 'single' && align && !align.unitMismatch
+                              ? targetCtx.goal.target
                               : summary.annualTarget;
-                          if (displayYearTarget === null && summary.annualTarget === null) return null;
+                          if (targetCtx.mode === 'none' && summary.annualTarget === null) return null;
                           return (
                             <div className="space-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                               <div>
-                                {t('Year target', 'Årsmål')}: <strong className="text-[var(--ink)]">{displayYearTarget} {def?.unit || ''}</strong>
-                                {align?.needsReview && summary.annualTarget !== null ? (
-                                  <span className="ml-1.5 text-amber-800 dark:text-amber-300 font-semibold">
-                                    · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {summary.annualTarget} {def?.unit || ''}
-                                  </span>
-                                ) : null}
+                                {targetCtx.mode === 'conflict' ? (
+                                  <>
+                                    {t('Year target', 'Årsmål')}:{' '}
+                                    <strong className="text-amber-800 dark:text-amber-300">
+                                      {t('Multiple approved targets', 'Olika godkända årsmål')}
+                                    </strong>
+                                    {summary.annualTarget !== null
+                                      ? ` · ${t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: ${summary.annualTarget} ${def?.unit || ''}`
+                                      : ''}
+                                  </>
+                                ) : (
+                                  <>
+                                    {t('Year target', 'Årsmål')}: <strong className="text-[var(--ink)]">{displayYearTarget} {def?.unit || ''}</strong>
+                                    {align?.needsReview && summary.annualTarget !== null ? (
+                                      <span className="ml-1.5 text-amber-800 dark:text-amber-300 font-semibold">
+                                        · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {summary.annualTarget} {def?.unit || ''}
+                                      </span>
+                                    ) : null}
+                                  </>
+                                )}
                                 {summary.latestMeasuredMonthIndex !== null && summary.latestMeasuredMonthIndex !== reportingMonth
                                   ? ` · ${t('Latest', 'Senast')} (${formatPeriodLabel(ser.year, summary.latestMeasuredMonthIndex, lang, true)}): ${summary.latestMeasuredActual} ${def?.unit || ''}`
                                   : ''}
                               </div>
+                              {targetCtx.mode === 'conflict' && (
+                                <div className="text-amber-800 dark:text-amber-300 font-medium">
+                                  {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def?.unit || ''}`).join(' · ')}
+                                </div>
+                              )}
                               {align?.needsReview && (
                                 <div className="text-amber-800 dark:text-amber-300 font-medium">
                                   {t(

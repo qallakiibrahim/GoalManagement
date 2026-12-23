@@ -44,6 +44,7 @@ import {
   analyzeGoalKpiTargetAlignment,
   formatMonthName,
   getKpiPeriodSummary,
+  resolveSeriesAnnualTargetContext,
   parseDecimalInput,
 } from '../../domain/reportingPeriod';
 
@@ -495,18 +496,19 @@ const HierarchyGoalsKpisView: React.FC<{
                 const isSaving = savingSeriesId === ser.id;
 
                 const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
-                const align = approvedGoal
-                  ? analyzeGoalKpiTargetAlignment({
-                      goal: approvedGoal,
-                      kpi: seriesToMetric(def, ser),
-                      selectedMonthIndex: reportingMonth,
-                      sharingGoals: linkedGoals,
-                    })
-                  : null;
+                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+                const align =
+                  targetCtx.mode === 'single'
+                    ? analyzeGoalKpiTargetAlignment({
+                        goal: targetCtx.goal,
+                        kpi: seriesToMetric(def, ser),
+                        selectedMonthIndex: reportingMonth,
+                        sharingGoals: linkedGoals,
+                      })
+                    : null;
                 const displayAnnualTarget =
-                  approvedGoal && align && !align.unitMismatch
-                    ? approvedGoal.target
+                  targetCtx.mode === 'single' && align && !align.unitMismatch
+                    ? targetCtx.goal.target
                     : yearEndTarget;
 
                 return (
@@ -528,17 +530,35 @@ const HierarchyGoalsKpisView: React.FC<{
                           {status.actual ?? '-'} {def.unit}
                         </strong>{' '}
                         · {t('Period target', 'Periodmål')}: {status.target ?? '-'} {def.unit} ·{' '}
-                        {t('Year target', 'Årsmål')}: {displayAnnualTarget ?? '-'} {def.unit}
-                        {align?.needsReview ? (
+                        {targetCtx.mode === 'conflict' ? (
                           <>
+                            {t('Year target', 'Årsmål')}:{' '}
+                            <strong className="text-amber-800 dark:text-amber-300">
+                              {t('Multiple approved targets', 'Olika godkända årsmål')}
+                            </strong>
                             {' · '}
-                            <span className="text-amber-800 dark:text-amber-300 font-semibold">
-                              {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
-                            </span>
+                            {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
                           </>
-                        ) : null}{' '}
+                        ) : (
+                          <>
+                            {t('Year target', 'Årsmål')}: {displayAnnualTarget ?? '-'} {def.unit}
+                            {align?.needsReview ? (
+                              <>
+                                {' · '}
+                                <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                                  {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
+                                </span>
+                              </>
+                            ) : null}
+                          </>
+                        )}{' '}
                         · {perf.text}
                       </div>
+                      {targetCtx.mode === 'conflict' && (
+                        <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def.unit}`).join(' · ')}
+                        </div>
+                      )}
                       {align?.needsReview && (
                         <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           {t(
@@ -726,37 +746,57 @@ const HierarchyGoalsKpisView: React.FC<{
                 const status = computeKpiStatus(seriesToMetric(def, ser));
                 const yearEndTarget = ser.targets[ser.targets.length - 1];
                 const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-                const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
-                const align = approvedGoal
-                  ? analyzeGoalKpiTargetAlignment({
-                      goal: approvedGoal,
-                      kpi: seriesToMetric(def, ser),
-                      selectedMonthIndex: reportingMonth,
-                      sharingGoals: linkedGoals,
-                    })
-                  : null;
+                const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+                const align =
+                  targetCtx.mode === 'single'
+                    ? analyzeGoalKpiTargetAlignment({
+                        goal: targetCtx.goal,
+                        kpi: seriesToMetric(def, ser),
+                        selectedMonthIndex: reportingMonth,
+                        sharingGoals: linkedGoals,
+                      })
+                    : null;
                 const displayAnnualTarget =
-                  approvedGoal && align && !align.unitMismatch
-                    ? approvedGoal.target
+                  targetCtx.mode === 'single' && align && !align.unitMismatch
+                    ? targetCtx.goal.target
                     : yearEndTarget;
                 return (
-                  <li key={ser.id} className="py-2 flex flex-wrap justify-between gap-2">
-                    <span className="font-semibold text-[var(--ink)]">
-                      {def.code} · {getUnitBreadcrumb(index, ser.unitId)}
-                    </span>
-                    <span className="tabular-nums text-[var(--muted)]">
-                      {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
-                      {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
-                      {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
-                      {align?.needsReview ? (
-                        <>
-                          {' · '}
-                          <span className="text-amber-800 dark:text-amber-300 font-semibold">
-                            {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
-                          </span>
-                        </>
-                      ) : null}
-                    </span>
+                  <li key={ser.id} className="py-2 flex flex-col gap-1">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span className="font-semibold text-[var(--ink)]">
+                        {def.code} · {getUnitBreadcrumb(index, ser.unitId)}
+                      </span>
+                      <span className="tabular-nums text-[var(--muted)]">
+                        {t('Actual', 'Utfall')}: <strong>{status.actual ?? '-'} {def.unit}</strong> ·{' '}
+                        {t('Period target', 'Periodmål')}: <strong>{status.target ?? '-'} {def.unit}</strong> ·{' '}
+                        {targetCtx.mode === 'conflict' ? (
+                          <>
+                            {t('Year target', 'Årsmål')}:{' '}
+                            <strong className="text-amber-800 dark:text-amber-300">
+                              {t('Multiple approved targets', 'Olika godkända årsmål')}
+                            </strong>{' '}
+                            · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
+                          </>
+                        ) : (
+                          <>
+                            {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
+                            {align?.needsReview ? (
+                              <>
+                                {' · '}
+                                <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                                  {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {yearEndTarget ?? '-'} {def.unit}
+                                </span>
+                              </>
+                            ) : null}
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    {targetCtx.mode === 'conflict' && (
+                      <div className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
+                        {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def.unit}`).join(' · ')}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -929,43 +969,66 @@ const HierarchyGoalsKpisView: React.FC<{
               const sum = getKpiPeriodSummary(seriesToMetric(def, ser), reportingMonth);
               const crumb = getUnitBreadcrumb(index, ser.unitId);
               const linkedGoals = data.allGoals.filter((g) => g.kpiSeriesId === ser.id);
-              const approvedGoal = linkedGoals.find((g) => g.approval === 'Approved' && g.target !== undefined);
-              const align = approvedGoal
-                ? analyzeGoalKpiTargetAlignment({
-                    goal: approvedGoal,
-                    kpi: seriesToMetric(def, ser),
-                    selectedMonthIndex: reportingMonth,
-                    sharingGoals: linkedGoals,
-                  })
-                : null;
+              const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, def.unit);
+              const align =
+                targetCtx.mode === 'single'
+                  ? analyzeGoalKpiTargetAlignment({
+                      goal: targetCtx.goal,
+                      kpi: seriesToMetric(def, ser),
+                      selectedMonthIndex: reportingMonth,
+                      sharingGoals: linkedGoals,
+                    })
+                  : null;
               const displayAnnualTarget =
-                approvedGoal && align && !align.unitMismatch
-                  ? approvedGoal.target
+                targetCtx.mode === 'single' && align && !align.unitMismatch
+                  ? targetCtx.goal.target
                   : sum.annualTarget;
               return (
                 <li
                   key={ser.id}
                   data-testid={`gk-exec-kpi-${ser.id}`}
-                  className="px-5 py-3.5 flex flex-wrap justify-between gap-2 text-xs"
+                  className="px-5 py-3.5 flex flex-col gap-1 text-xs"
                 >
-                  <span className="font-semibold text-[var(--ink)]">
-                    {def.code} · {crumb}
-                  </span>
-                  <span className="tabular-nums text-[var(--muted)]">
-                    {formatMonthName(reportingMonth, lang, true)} {ser.year} ·{' '}
-                    {t('Actual', 'Utfall')}:{' '}
-                    <strong>{sum.selectedActual ?? '-'} {def.unit}</strong> ·{' '}
-                    {t('Period target', 'Periodmål')}: <strong>{sum.selectedTarget ?? '-'} {def.unit}</strong> ·{' '}
-                    {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
-                    {align?.needsReview ? (
-                      <>
-                        {' · '}
-                        <span className="text-amber-800 dark:text-amber-300 font-semibold">
-                          {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {sum.annualTarget ?? '-'} {def.unit}
-                        </span>
-                      </>
-                    ) : null}
-                  </span>
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="font-semibold text-[var(--ink)]">
+                      {def.code} · {crumb}
+                    </span>
+                    <span className="tabular-nums text-[var(--muted)]">
+                      {formatMonthName(reportingMonth, lang, true)} {ser.year} ·{' '}
+                      {t('Actual', 'Utfall')}:{' '}
+                      <strong>{sum.selectedActual ?? '-'} {def.unit}</strong> ·{' '}
+                      {t('Period target', 'Periodmål')}: <strong>{sum.selectedTarget ?? '-'} {def.unit}</strong> ·{' '}
+                      {targetCtx.mode === 'conflict' ? (
+                        <>
+                          {t('Year target', 'Årsmål')}:{' '}
+                          <strong className="text-amber-800 dark:text-amber-300">
+                            {t('Multiple approved targets', 'Olika godkända årsmål')}
+                          </strong>{' '}
+                          · {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {sum.annualTarget ?? '-'} {def.unit}
+                        </>
+                      ) : (
+                        <>
+                          {t('Year target', 'Årsmål')}: <strong>{displayAnnualTarget ?? '-'} {def.unit}</strong>
+                          {align?.needsReview ? (
+                            <>
+                              {' · '}
+                              <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                                {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {sum.annualTarget ?? '-'} {def.unit}
+                              </span>
+                            </>
+                          ) : null}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  {targetCtx.mode === 'conflict' && (
+                    <div
+                      data-testid={`gk-exec-kpi-conflict-${ser.id}`}
+                      className="text-[11px] font-medium text-amber-800 dark:text-amber-300 tabular-nums"
+                    >
+                      {targetCtx.approvedGoals.map((ag) => `${ag.title}: ${ag.target} ${ag.unit || def.unit}`).join(' · ')}
+                    </div>
+                  )}
                 </li>
               );
             })}

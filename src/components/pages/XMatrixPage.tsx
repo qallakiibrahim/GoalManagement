@@ -25,6 +25,7 @@ import {
   formatMonthName,
   formatPeriodLabel,
   getKpiPeriodSummary,
+  resolveSeriesAnnualTargetContext,
 } from '../../domain/reportingPeriod';
 import {
   goalById,
@@ -853,15 +854,16 @@ export const XMatrixPage: React.FC = () => {
                 })()}
                 {periodSummary && selectedKpi && (() => {
                   const linkedGoals = goals.filter((other) => other.kpi === selectedKpi.id);
-                  const primaryGoal = linkedGoals.find((other) => other.approval === 'Approved') || linkedGoals[0];
-                  const align = primaryGoal
-                    ? analyzeGoalKpiTargetAlignment({
-                        goal: primaryGoal,
-                        kpi: selectedKpi,
-                        selectedMonthIndex: reportingMonth,
-                        sharingGoals: linkedGoals,
-                      })
-                    : null;
+                  const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, selectedKpi.unit);
+                  const align =
+                    targetCtx.mode === 'single'
+                      ? analyzeGoalKpiTargetAlignment({
+                          goal: targetCtx.goal,
+                          kpi: selectedKpi,
+                          selectedMonthIndex: reportingMonth,
+                          sharingGoals: linkedGoals,
+                        })
+                      : null;
                   return (
                     <div className="space-y-1 text-xs tabular-nums text-[var(--muted)]">
                       <div>
@@ -872,19 +874,35 @@ export const XMatrixPage: React.FC = () => {
                         / {t('Period target', 'Periodmål')} {periodSummary.selectedTarget ?? '—'} {selectedKpi.unit} ·{' '}
                         {t('KPI plan (year-end)', 'KPI-plan (årsslut)')}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
                       </div>
-                      {primaryGoal && (
+                      {targetCtx.mode === 'single' && (
                         <div>
-                          {primaryGoal.approval === 'Approved'
-                            ? t('Approved year target', 'Godkänt årsmål')
-                            : t('Linked goal target', 'Kopplat mål')}:{' '}
+                          {t('Approved year target', 'Godkänt årsmål')}:{' '}
                           <strong className="text-[var(--ink)]">
-                            {primaryGoal.target ?? '—'} {primaryGoal.unit || selectedKpi.unit}
+                            {targetCtx.goal.target ?? '—'} {targetCtx.goal.unit || selectedKpi.unit}
                           </strong>
                           {linkedGoals.length > 1 && (
                             <span className="ml-1.5 text-amber-800 dark:text-amber-300">
                               ({t(`shared by ${linkedGoals.length} goals`, `delas av ${linkedGoals.length} mål`)})
                             </span>
                           )}
+                        </div>
+                      )}
+                      {targetCtx.mode === 'conflict' && (
+                        <div
+                          data-testid={`xmatrix-inspector-shared-conflict-${selectedKpi.id}`}
+                          className="rounded border border-amber-600/35 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-950 dark:text-amber-200 space-y-0.5"
+                        >
+                          <div className="font-semibold">
+                            {t(
+                              'Shared KPI with different approved year targets (shown per goal):',
+                              'Delad KPI med olika godkända årsmål (visas per mål):'
+                            )}
+                          </div>
+                          {targetCtx.approvedGoals.map((ag) => (
+                            <div key={ag.id}>
+                              {ag.title}: <strong>{ag.target} {ag.unit || selectedKpi.unit}</strong>
+                            </div>
+                          ))}
                         </div>
                       )}
                       {align?.needsReview && (

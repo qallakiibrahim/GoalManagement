@@ -65,10 +65,12 @@ import {
   validateStrategicAlignmentLink,
 } from '../../src/domain/planningModel';
 import {
+  analyzeGoalKpiTargetAlignment,
   evaluateKpiAtMonth,
   getKpiPeriodSummary,
   makeKpiDraftKey,
   parseDecimalInput,
+  resolveSeriesAnnualTargetContext,
 } from '../../src/domain/reportingPeriod';
 import { ISO_EXAMPLE_CATALOG } from '../../src/domain/seedData';
 import type { AppRoute, EnabledModules, LocalExampleScenario, UiMode } from '../../src/types/safeqms';
@@ -2467,6 +2469,179 @@ test('XM-34: KPI plan alignment enforces permissions, unit matching, and keeps d
   assert.equal(def9.goals.length, 9);
   assert.equal(countUniqueGoalsById(def9.goals), 9);
 });
+
+// -----------------------------------------------------------------------------
+// Domain Seal Regression Tests (XM-35 through XM-37)
+// -----------------------------------------------------------------------------
+
+test('XM-35: direct call with newTarget differing from formally approved goal target is rejected', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const base = createInitialLocalHierarchyState('oee_smed');
+  const state: LocalHierarchySessionState = {
+    ...base,
+    goals: base.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 32, revision: 2 } : g)),
+  };
+  const beforeTargets = [...state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!.targets];
+
+  const badHigher = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+    newTarget: 99,
+  });
+  assert.equal(badHigher.ok, false);
+  if (!badHigher.ok) assert.equal(badHigher.code, 'target_mismatch');
+
+  const badLower = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+    newTarget: 30,
+  });
+  assert.equal(badLower.ok, false);
+  if (!badLower.ok) assert.equal(badLower.code, 'target_mismatch');
+
+  const badNaN = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+    newTarget: Number.NaN,
+  });
+  assert.equal(badNaN.ok, false);
+  if (!badNaN.ok) assert.equal(badNaN.code, 'invalid_target');
+
+  // Verify KPI plan and history remain untouched after rejected direct calls
+  assert.deepEqual(
+    state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!.targets,
+    beforeTargets
+  );
+
+  // Exact match with approved goal target succeeds
+  const exact = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 2,
+    newTarget: 32,
+  });
+  assert.equal(exact.ok, true);
+});
+
+test('XM-36: shared KPI with conflicting approved goals shows each goal in context and never picks the first goal arbitrarily', async () => {
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const g1 = {
+    ...initial.goals.find((g) => g.id === 'G_SMED_PROD')!,
+    target: 32,
+    revision: 2,
+  };
+  const g2 = {
+    id: 'G_SMED_PROD_LINE2',
+    unitId: 'dept_uppsala_prod',
+    title: 'Ställtid Linje 2 (delad KPI)',
+    horizon: 'annual' as const,
+    year: '2027',
+    parentGoalId: 'G_SMED_UPP',
+    baseline: 42,
+    target: 30,
+    unit: 'min',
+    ownerName: 'Karin',
+    kpiSeriesId: 'kser_smed_changeover_upp_prod_2027',
+    approval: 'Approved' as const,
+    revision: 1,
+  };
+
+  // Order-independent conflict detection
+  assert.equal(resolveSeriesAnnualTargetContext([g1, g2], 'min').mode, 'conflict');
+  assert.equal(resolveSeriesAnnualTargetContext([g2, g1], 'min').mode, 'conflict');
+  assert.equal(resolveSeriesAnnualTargetContext([g1, { ...g2, target: 32 }], 'min').mode, 'single');
+
+  const conflictState: LocalHierarchySessionState = {
+    ...initial,
+    goals: [...initial.goals.map((g) => (g.id === 'G_SMED_PROD' ? g1 : g)), g2],
+  };
+
+  // Executive GoalsKpisHubPage never collapses to one arbitrary goal target
+  const rExec = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialRoute="goalskpis" initialScenario="oee_smed" initialStateOverride={conflictState} />
+  );
+  const execRow = await waitForSelector('[data-testid="gk-exec-kpi-kser_smed_changeover_upp_prod_2027"]');
+  assert.match(execRow.textContent || '', /Olika godkända årsmål|Multiple approved targets/);
+  const conflictList = await waitForSelector('[data-testid="gk-exec-kpi-conflict-kser_smed_changeover_upp_prod_2027"]');
+  assert.ok((conflictList.textContent || '').includes('32 min'));
+  assert.ok((conflictList.textContent || '').includes('30 min'));
+  assert.ok((conflictList.textContent || '').includes('Ställtid Linje 2'));
+  await act(async () => rExec.unmount());
+
+  // Auditor view displays both conflicting goals while keeping strictly 0 inputs and 0 buttons
+  const rAud = await mount(
+    <XMatrixHarness initialPersonaUid="uid_upp_auditor" initialRoute="goalskpis" initialScenario="oee_smed" initialStateOverride={conflictState} />
+  );
+  const audView = await waitForSelector('[data-testid="gk-auditor-hierarchy"]');
+  assert.equal(audView.querySelectorAll('input').length, 0);
+  assert.equal(audView.querySelectorAll('button').length, 0);
+  assert.match(audView.textContent || '', /Olika godkända årsmål|Multiple approved targets/);
+  await act(async () => rAud.unmount());
+
+  // XMatrixPage chain view displays each goal's own approved year target in its own row
+  const rMat = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={conflictState} />
+  );
+  const row1Target = await waitForSelector('[data-testid="xmatrix-goal-annual-target-G_SMED_PROD"]');
+  const row2Target = await waitForSelector('[data-testid="xmatrix-goal-annual-target-G_SMED_PROD_LINE2"]');
+  assert.match(row1Target.textContent || '', /32 min/);
+  assert.match(row2Target.textContent || '', /30 min/);
+  await act(async () => rMat.unmount());
+});
+
+test('XM-37: passed months without recorded actuals are strictly protected from KPI target updates', () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const base = createInitialLocalHierarchyState('oee_smed');
+  // Set reporting month to April (3), with Jan measured (38) and Feb/Mar UNMEASURED (null)
+  const state: LocalHierarchySessionState = {
+    ...base,
+    reportingMonth: 3,
+    goals: base.goals.map((g) => (g.id === 'G_SMED_PROD' ? { ...g, target: 32, revision: 2 } : g)),
+    kpiSeries: base.kpiSeries.map((s) =>
+      s.id === 'kser_smed_changeover_upp_prod_2027'
+        ? {
+            ...s,
+            targets: [40, 31, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+            values: [38, null, null, null, null, null, null, null, null, null, null, null],
+          }
+        : s
+    ),
+  };
+
+  // Alignment analysis must treat Jan (0), Feb (1), Mar (2) as passed even when fromMonthIndex=0
+  const align = analyzeGoalKpiTargetAlignment({
+    goal: state.goals.find((g) => g.id === 'G_SMED_PROD')!,
+    kpi: {
+      values: state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!.values,
+      targets: state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!.targets,
+      direction: 'lower',
+      tolerance: 2,
+      unit: 'min',
+    },
+    selectedMonthIndex: 3,
+    fromMonthIndex: 0,
+  });
+  assert.deepEqual(align.passedMonthIndices, [0, 1, 2]);
+  assert.deepEqual(align.futureMismatchMonthIndices, [3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+  // Direct call trying fromMonthIndex: 0 MUST still protect Jan (0), Feb (1), and Mar (2)!
+  const res = applyLocalAlignKpiFutureTargets(state, ceo, {
+    goalId: 'G_SMED_PROD',
+    seriesId: 'kser_smed_changeover_upp_prod_2027',
+    fromMonthIndex: 0,
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.deepEqual(res.skippedHistoricalMonthIndices, [0, 1, 2]);
+  assert.deepEqual(res.updatedMonthIndices, [3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const updatedTargets = res.next.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!.targets;
+  assert.deepEqual(updatedTargets.slice(0, 3), [40, 31, 30]); // Jan, Feb (unmeasured!), Mar (unmeasured!) untouched
+  assert.ok(updatedTargets.slice(3).every((t) => t === 32)); // Apr-Dec updated
+});
+
 
 
 
