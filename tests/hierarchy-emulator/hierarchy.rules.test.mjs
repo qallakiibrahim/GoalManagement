@@ -325,3 +325,74 @@ test('7. Executive / VD org-wide read counts every goal ONCE without double-coun
   await assertSucceeds(updateDoc(wsDoc(qms, 'goals', 'G_UPP_PROD_DRAFT'), { approval: 'Approved' }));
   await assertSucceeds(updateDoc(wsDoc(admin, 'orgUnits', 'dept_falkenberg_prod'), { name: 'Produktion (Syd)' }));
 });
+
+test('8. Phase 9 draft rules: Catchball revision guard, approval separation-of-duties & terminal lock, append-only activities', async () => {
+  const uppDir = dbFor('uid_upp_dir');
+  const ceo = dbFor('uid_ceo');
+  const aud = dbFor('uid_upp_auditor');
+
+  // Seed isolated Phase 9 docs
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await setDoc(wsDoc(adminDb, 'initiatives', 'I_UPP_01'), {
+      id: 'I_UPP_01',
+      workspaceId: SYNTH_WORKSPACE_ID,
+      unitId: 'dept_uppsala_prod',
+      title: 'SMED Line 3',
+      isPrivate: false,
+    });
+    await setDoc(wsDoc(adminDb, 'catchballs', 'CB_UPP_01'), {
+      id: 'CB_UPP_01',
+      workspaceId: SYNTH_WORKSPACE_ID,
+      goal: 'G_UPP_PROD_APP',
+      originUnitId: 'dept_uppsala_prod',
+      recipientUnitId: 'org_koncern',
+      status: 'Awaiting director',
+      revision: 1,
+    });
+    await setDoc(wsDoc(adminDb, 'approvals', 'AP_UPP_01'), {
+      id: 'AP_UPP_01',
+      workspaceId: SYNTH_WORKSPACE_ID,
+      goal: 'G_UPP_PROD_APP',
+      unitId: 'dept_uppsala_prod',
+      requesterUid: 'uid_upp_dir',
+      status: 'Pending',
+      expectedRevision: 1,
+      currentSnapshot: { target: 75, unit: '%' },
+      proposedSnapshot: { target: 77, unit: '%' },
+    });
+    await setDoc(wsDoc(adminDb, 'activities', 'ACT_UPP_01'), {
+      id: 'ACT_UPP_01',
+      workspaceId: SYNTH_WORKSPACE_ID,
+      unitId: 'dept_uppsala_prod',
+      kind: 'history',
+      payload: { text: 'Immutable audit entry' },
+    });
+  });
+
+  // Initiatives: Uppsala director allowed, Auditor read-only
+  await assertSucceeds(updateDoc(wsDoc(uppDir, 'initiatives', 'I_UPP_01'), { title: 'SMED Line 3 Rev B' }));
+  await assertFails(updateDoc(wsDoc(aud, 'initiatives', 'I_UPP_01'), { title: 'Auditor denied' }));
+
+  // Catchball: optimistic revision must increment by +1; stale/same revision denied; director cannot mark Approved
+  await assertFails(updateDoc(wsDoc(uppDir, 'catchballs', 'CB_UPP_01'), { status: 'Aligned', revision: 1 }));
+  await assertFails(updateDoc(wsDoc(uppDir, 'catchballs', 'CB_UPP_01'), { status: 'Approved', revision: 2 }));
+  await assertSucceeds(updateDoc(wsDoc(uppDir, 'catchballs', 'CB_UPP_01'), { status: 'Pending approval', revision: 2 }));
+
+  // Approvals: director CANNOT self-approve, CEO CANNOT mutate proposedSnapshot, CEO CAN formally approve
+  await assertFails(updateDoc(wsDoc(uppDir, 'approvals', 'AP_UPP_01'), { status: 'Approved' }));
+  await assertFails(updateDoc(wsDoc(ceo, 'approvals', 'AP_UPP_01'), { status: 'Approved', proposedSnapshot: { target: 99, unit: '%' } }));
+  await assertSucceeds(updateDoc(wsDoc(ceo, 'approvals', 'AP_UPP_01'), { status: 'Approved' }));
+  // Terminal lock: decided approval can never be reopened
+  await assertFails(updateDoc(wsDoc(ceo, 'approvals', 'AP_UPP_01'), { status: 'Pending' }));
+
+  // Activities: strictly append-only (no update ever)
+  await assertSucceeds(setDoc(wsDoc(uppDir, 'activities', 'ACT_UPP_02'), {
+    id: 'ACT_UPP_02',
+    workspaceId: SYNTH_WORKSPACE_ID,
+    unitId: 'dept_uppsala_prod',
+    kind: 'kpiCorrection',
+    payload: { text: 'New audit entry' },
+  }));
+  await assertFails(updateDoc(wsDoc(ceo, 'activities', 'ACT_UPP_01'), { payload: { text: 'Tampered' } }));
+});

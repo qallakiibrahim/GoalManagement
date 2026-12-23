@@ -191,12 +191,16 @@ service cloud.firestore {
           && incoming().workspaceId == existing().workspaceId
           && incoming().unitId == existing().unitId
           && incoming().approval in ['Draft', 'Pending', 'Approved']
+          && (!(existing().keys().hasAny(['revision']) && incoming().keys().hasAny(['revision']))
+              || incoming().revision >= existing().revision)
           && (
             isAdmin(workspaceId) ||
             isLeadership(workspaceId) ||
             (isDirector(workspaceId)
               && hasAssignedUnit(workspaceId, existing().unitId)
-              && incoming().approval in ['Draft', 'Pending'])
+              && incoming().approval in ['Draft', 'Pending']
+              && existing().approval != 'Approved'
+              && !incoming().diff(existing()).affectedKeys().hasAny(['approvedSnapshot', 'approvedHistory']))
           );
 
         allow delete: if isValidId(workspaceId) && isValidId(goalId) && isAdmin(workspaceId);
@@ -333,6 +337,245 @@ service cloud.firestore {
           );
 
         allow delete: if false;
+      }
+
+      // Initiatives (unitId-scoped; Auditor and Basic user read-only)
+      match /initiatives/{initId} {
+        allow get: if isValidId(workspaceId) && isValidId(initId)
+          && hasMemberDoc(workspaceId)
+          && canReadUnitOrParentContext(workspaceId, existing().unitId, existing().isPrivate == true);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListUnitOrParentContext(workspaceId, existing().unitId, existing().isPrivate == true);
+
+        allow create: if isValidId(workspaceId) && isValidId(initId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == initId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow update: if isValidId(workspaceId) && isValidId(initId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().unitId == existing().unitId
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, existing().unitId)));
+
+        allow delete: if isValidId(workspaceId) && isValidId(initId) && isAdmin(workspaceId);
+      }
+
+      // A3 Projects (unitId-scoped; Auditor and Basic user read-only)
+      match /projects/{projId} {
+        allow get: if isValidId(workspaceId) && isValidId(projId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create: if isValidId(workspaceId) && isValidId(projId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == projId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow update: if isValidId(workspaceId) && isValidId(projId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().unitId == existing().unitId
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, existing().unitId)));
+
+        allow delete: if isValidId(workspaceId) && isValidId(projId) && isAdmin(workspaceId);
+      }
+
+      // Matrix Relations & KPI Owner Links (unitId-scoped; Auditor and Basic user read-only)
+      match /relations/{relId} {
+        allow get: if isValidId(workspaceId) && isValidId(relId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create, update: if isValidId(workspaceId) && isValidId(relId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == relId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow delete: if isValidId(workspaceId) && isValidId(relId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, existing().unitId)));
+      }
+
+      match /kpiOwners/{ownerLinkId} {
+        allow get: if isValidId(workspaceId) && isValidId(ownerLinkId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create, update: if isValidId(workspaceId) && isValidId(ownerLinkId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == ownerLinkId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow delete: if isValidId(workspaceId) && isValidId(ownerLinkId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, existing().unitId)));
+      }
+
+      // PDCA Reviews & Escalated Blockers (unitId-scoped; Auditor and Basic user read-only)
+      match /reviews/{reviewId} {
+        allow get: if isValidId(workspaceId) && isValidId(reviewId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create, update: if isValidId(workspaceId) && isValidId(reviewId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == reviewId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow delete: if false;
+      }
+
+      match /blockers/{blockerId} {
+        allow get: if isValidId(workspaceId) && isValidId(blockerId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create, update: if isValidId(workspaceId) && isValidId(blockerId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == blockerId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow delete: if false;
+      }
+
+      // Catchball threads (scoped to originUnitId/recipientUnitId; optimistic revision check; Director cannot mark Approved)
+      match /catchballs/{cbId} {
+        allow get: if isValidId(workspaceId) && isValidId(cbId)
+          && hasMemberDoc(workspaceId)
+          && (isOrgWideRole(workspaceId)
+            || hasAssignedUnit(workspaceId, existing().originUnitId)
+            || hasAssignedUnit(workspaceId, existing().recipientUnitId));
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && (isOrgWideRole(workspaceId)
+            || (existing().originUnitId in assignedUnits(workspaceId))
+            || (existing().recipientUnitId in assignedUnits(workspaceId)));
+
+        allow create: if isValidId(workspaceId) && isValidId(cbId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == cbId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().originUnitId)
+          && isValidId(incoming().recipientUnitId)
+          && incoming().revision == 1
+          && incoming().status in ['Draft', 'Awaiting director', 'Awaiting department']
+          && (isOrgWideRole(workspaceId)
+            || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().originUnitId)));
+
+        allow update: if isValidId(workspaceId) && isValidId(cbId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().originUnitId == existing().originUnitId
+          && incoming().recipientUnitId == existing().recipientUnitId
+          && incoming().revision == existing().revision + 1
+          && existing().status != 'Approved'
+          && existing().status != 'Cancelled'
+          && (isOrgWideRole(workspaceId)
+            || (isDirector(workspaceId)
+              && (hasAssignedUnit(workspaceId, existing().originUnitId)
+                || hasAssignedUnit(workspaceId, existing().recipientUnitId))
+              && incoming().status in ['Draft', 'Awaiting director', 'Awaiting department', 'Changes requested', 'Aligned', 'Pending approval']));
+
+        allow delete: if false;
+      }
+
+      // Formal Approvals (immutable snapshots, terminal lock, separation of duties — NO self-approval)
+      match /approvals/{apId} {
+        allow get: if isValidId(workspaceId) && isValidId(apId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create: if isValidId(workspaceId) && isValidId(apId)
+          && !isAuditor(workspaceId) && !isBasicUser(workspaceId)
+          && incoming().id == apId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && incoming().requesterUid == request.auth.uid
+          && incoming().status == 'Pending'
+          && incoming().proposedSnapshot is map
+          && incoming().currentSnapshot is map
+          && incoming().expectedRevision is int
+          && (isOrgWideRole(workspaceId) || (isDirector(workspaceId) && hasAssignedUnit(workspaceId, incoming().unitId)));
+
+        allow update: if isValidId(workspaceId) && isValidId(apId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().unitId == existing().unitId
+          && incoming().goal == existing().goal
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().expectedRevision == existing().expectedRevision
+          && incoming().proposedSnapshot == existing().proposedSnapshot
+          && incoming().currentSnapshot == existing().currentSnapshot
+          && existing().status == 'Pending'
+          && incoming().status in ['Approved', 'Changes requested', 'Superseded']
+          && (
+            (isLeadership(workspaceId) || isAdmin(workspaceId))
+            && existing().requesterUid != request.auth.uid
+          );
+
+        allow delete: if false;
+      }
+
+      // Audit Activities (STRICTLY append-only — zero update or delete ever permitted)
+      match /activities/{actId} {
+        allow get: if isValidId(workspaceId) && isValidId(actId)
+          && hasMemberDoc(workspaceId)
+          && canReadDirectUnit(workspaceId, existing().unitId);
+        allow list: if isValidId(workspaceId)
+          && hasMemberDoc(workspaceId)
+          && canListDirectUnit(workspaceId, existing().unitId);
+
+        allow create: if isValidId(workspaceId) && isValidId(actId)
+          && !isAuditor(workspaceId)
+          && incoming().id == actId
+          && incoming().workspaceId == workspaceId
+          && isValidId(incoming().unitId)
+          && incoming().kind in [
+            'history',
+            'cbNotification',
+            'directorDecision',
+            'directorNotification',
+            'goalRevision',
+            'kpiCorrection',
+            'notificationIntent',
+            'csvImport'
+          ]
+          && (isOrgWideRole(workspaceId) || hasAssignedUnit(workspaceId, incoming().unitId));
+
+        allow update, delete: if false;
       }
     }
   }

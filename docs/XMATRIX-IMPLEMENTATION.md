@@ -126,16 +126,39 @@ To run the isolated emulator suites against the offline `demo-safeqms-hierarchy`
 | Phase 8 (Emulator) | `test:emulator`, `test:integration`, and `test:realviews` were not executed here, and `tsc --noEmit` still reports 4 missing `@firebase/rules-unit-testing` imports in those emulator test files. | Run in an environment with Java 11+ and `tests/hierarchy-emulator` dependencies installed (commands above). |
 | Phase 8 (Delivery / Handoff) | No Git repository initialized inside this container; no screenshots exported; no GitHub push, deploy, or publish performed. | Review changed files and commit/test in external repo & CI before any release. |
 
+## Phase 9 — Integration Preparation for `SafeQMS · Nordic Operations` (2026-12-23)
+
+Full read-only discrepancy analysis, integration plan, and dry-run migration safeguards are documented in **`docs/NORDIC-OPS-INTEGRATION-REPORT.md`**.
+
+- **Boundaries honored:** Zero writes to Nordic Operations production data; zero edits to live `/firestore.rules` or `/firebase-blueprint.json`; zero automatic migration on page load; `matrixPlanningWriteEnabled` remains **`false`** for shared Firestore workspaces; no GitHub push, deploy, or publish.
+- **New pure read/bridge module:** `src/domain/sharedHierarchyBridge.ts` — extends `auditWorkspaceHierarchyMapping` with:
+  - strict KPI unit mismatch detection (catches `K-003` `h` vs `G-012` `stops/wk`) and label variance (`K-005` `index` vs `G-006` `kWh/unit index`),
+  - shared-KPI target conflict detection (`K-001`, `K-006`, `K-007`),
+  - multi-year string horizon read parser (`parseLegacyGoalHorizon` handling `'2027–2029'` / `'2027-2029'` without mutating source docs),
+  - incomplete 7-month KPI array & legacy approval snapshot detection (`AP-001..AP-007`),
+  - dry-run migration planner (`createDryRunMigrationPlan`) with deterministic `idempotencyKey`, deep `backupSnapshot`, manual-decision blocking (`unresolved_manual_decisions`), checksum verification (`checksum_mismatch`), double-run rejection (`already_migrated`), and lossless rollback (`rollbackMigrationInMemory`).
+- **Isolated draft rules & synthetic fixtures (`demo-safeqms-hierarchy` only):**
+  - Extended `tests/hierarchy-emulator/firestore.hierarchy.rules` to cover `initiatives`, `projects`, `relations`, `kpiOwners`, `reviews`, `blockers`, `catchballs` (optimistic `revision` increment + no Director `'Approved'`), `approvals` (immutable `proposedSnapshot`/`currentSnapshot`, terminal lock, separation of duties preventing self-approval), and strictly append-only `activities`, plus monotonic `revision` & `approvedSnapshot` guards on `goals`.
+  - Added `tests/hierarchy-emulator/nordicOpsFixture.mjs` and Test 8 in `tests/hierarchy-emulator/hierarchy.rules.test.mjs` (**unrun here — Java missing**).
+  - Added `tests/hierarchy-emulator/phase9.integration.test.tsx` (**5/5 passed** without Java).
+
+### Latest Automated Verification Totals (60 / 60 Passed)
+- `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
+- `node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed**
+- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed**
+- `node --import tsx --test tests/hierarchy-emulator/phase9.integration.test.tsx`: **5/5 passed**
+- **Failed:** **0**
+- **Unrun / Blocked:** Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`, including new Test 8) — Java JDK 11+ is not installed in this container. New visual Chromium verification across SV/EN, light/dark, and 320–1366 px has not been re-run after Phase 8/9 edits.
+
 ## Files Added & Modified
 
-- **New**: `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
-- **Modified**: `src/types/safeqms.ts`, `src/context/WorkspaceDataContext.tsx`, `src/context/WorkspaceContext.tsx`, `src/domain/localHierarchyWorkspace.ts`, `src/domain/syncEngine.ts`, `src/components/ui/Badge.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/pages/AlignmentPages.tsx`, `src/components/pages/OnboardingWizardPage.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/GoalsKpisHubPage.tsx`, `src/components/pages/PerformancePages.tsx`.
+- **New (Phases 0–9):** `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
+- **Modified:** `src/types/safeqms.ts`, `src/context/WorkspaceDataContext.tsx`, `src/context/WorkspaceContext.tsx`, `src/domain/localHierarchyWorkspace.ts`, `src/domain/syncEngine.ts`, `src/components/ui/Badge.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/pages/AlignmentPages.tsx`, `src/components/pages/OnboardingWizardPage.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/GoalsKpisHubPage.tsx`, `src/components/pages/PerformancePages.tsx`, `tests/hierarchy-emulator/firestore.hierarchy.rules`, `tests/hierarchy-emulator/hierarchy.rules.test.mjs`.
 
 ## Proposed Future Decisions (Shared Firestore Workspaces)
 
-Before enabling new X-Matrix / Catchball / approval writes in shared Firestore workspaces:
-1. Approve Firestore rules updates for `horizon`, `alignedStrategyGoalId`, `originUnitId`, `recipientUnitId`, `revision`, `proposedSnapshot`, and `approvedSnapshot` fields (strictly scoped by `unitId` membership and role).
-2. Enable the explicit future-period KPI plan alignment flow (`applyLocalAlignKpiFutureTargets` equivalent) in shared Firestore workspaces once rules and audit-history writes are approved.
-3. Decide whether legacy flat goals without `unitId` should be mapped manually via the read-only legacy mapping auditor or left read-only.
-4. Decide whether stale-revision conflicts on Catchball/approvals and missing primary owners should become server-enforced blocking rules in Firestore.
-5. Run the Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) with Java 11+ installed, and verify the latest Phase 8 diff tables and KPI plan review card visually in a real browser (320–1366 px).
+Before enabling new X-Matrix / Catchball / approval writes in shared Firestore workspaces (see full 7-item list in `docs/NORDIC-OPS-INTEGRATION-REPORT.md`):
+1. Resolve `K-003` unit mismatch (`h` on `G-004` vs `stops/wk` on `G-012`), shared KPI splits (`K-001`, `K-006`, `K-007`), and `K-005` unit label (`index` vs `kWh/unit index`).
+2. Assign explicit sites for `Safety Cross` (`Department: Production`), explicit `assigneeUid` for `T-001..T-016`, and explicit `assignedUnitIds` / `contextAncestorUnitIds` for real workspace members.
+3. Run the isolated Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) with Java 11+ installed, and verify SV/EN mobile & desktop views in a real browser (320–1366 px).
+4. Review and deploy updated live `firestore.rules` + `firebase-blueprint.json` in a separate approved change after backup, dry-run staging verification, and feature-flagged pilot rollout.
