@@ -135,6 +135,8 @@ export const HistoricalApprovalMeta: React.FC<{
 export interface ApprovalSnapshotDiffProps {
   current?: Partial<GoalProposedSnapshot> | null;
   proposed?: Partial<GoalProposedSnapshot> | null;
+  isCurrentComplete?: boolean;
+  isProposedComplete?: boolean;
   fallbackUnit?: string;
   goalTitlesById?: Record<string, string>;
   kpiLabelsById?: Record<string, string>;
@@ -144,14 +146,21 @@ export interface ApprovalSnapshotDiffProps {
 export const ApprovalSnapshotDiff: React.FC<ApprovalSnapshotDiffProps> = ({
   current,
   proposed,
+  isCurrentComplete = true,
+  isProposedComplete = true,
   fallbackUnit = '',
   goalTitlesById = {},
   kpiLabelsById = {},
   testId,
 }) => {
   const { lang, t } = useLanguage();
+  const notRecorded = t('Not recorded', 'Ej dokumenterat');
 
-  const formatFieldVal = (key: keyof GoalProposedSnapshot, val: unknown): string => {
+  const formatFieldVal = (
+    key: keyof GoalProposedSnapshot,
+    val: unknown,
+    side: 'current' | 'proposed'
+  ): string => {
     if (isEmptyControlled(val)) return '';
     if (key === 'horizon') {
       return val === 'strategic'
@@ -162,8 +171,16 @@ export const ApprovalSnapshotDiff: React.FC<ApprovalSnapshotDiffProps> = ({
       return val ? t('Yes', 'Ja') : t('No', 'Nej');
     }
     if (key === 'target' || key === 'baseline') {
-      const unitLabel = proposed?.unit || current?.unit || fallbackUnit;
-      return unitLabel ? `${String(val)} ${unitLabel}` : String(val);
+      // STRICT UNIT ISOLATION: always display each value with its own snapshot's unit.
+      // Never borrow the other snapshot's unit, and never apply a fallback unit to an incomplete snapshot.
+      const ownUnit = side === 'current' ? current?.unit : proposed?.unit;
+      const isSideComplete = side === 'current' ? isCurrentComplete : isProposedComplete;
+      const unitLabel = ownUnit || (isSideComplete ? fallbackUnit : '');
+      if (unitLabel) return `${String(val)} ${unitLabel}`;
+      if (!isSideComplete) {
+        return `${String(val)} (${t('unit not recorded', 'enhet ej dokumenterad')})`;
+      }
+      return String(val);
     }
     if (key === 'parentGoalId' || key === 'alignedStrategyGoalId') {
       return goalTitlesById[String(val)] || String(val);
@@ -181,125 +198,184 @@ export const ApprovalSnapshotDiff: React.FC<ApprovalSnapshotDiffProps> = ({
     const hasProp = !isEmptyControlled(rawProp);
     if (!hasCurr && !hasProp) return null;
 
-    let status: 'unchanged' | 'changed' | 'added' | 'removed';
-    if (hasCurr && !hasProp) status = 'removed';
-    else if (!hasCurr && hasProp) status = 'added';
-    else if (rawCurr !== rawProp) status = 'changed';
-    else status = 'unchanged';
+    let status: 'unchanged' | 'changed' | 'added' | 'removed' | 'not_recorded';
+    if (hasCurr && !hasProp) {
+      status = isProposedComplete ? 'removed' : 'not_recorded';
+    } else if (!hasCurr && hasProp) {
+      status = isCurrentComplete ? 'added' : 'not_recorded';
+    } else if (rawCurr !== rawProp) {
+      status = 'changed';
+    } else {
+      status = 'unchanged';
+    }
 
     return {
       ...meta,
       status,
-      currText: hasCurr ? formatFieldVal(meta.key, rawCurr) : '',
-      propText: hasProp ? formatFieldVal(meta.key, rawProp) : '',
+      hasCurr,
+      hasProp,
+      currText: hasCurr ? formatFieldVal(meta.key, rawCurr, 'current') : '',
+      propText: hasProp ? formatFieldVal(meta.key, rawProp, 'proposed') : '',
     };
   }).filter((r): r is NonNullable<typeof r> => r !== null);
 
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && isProposedComplete) return null;
 
   const changedCount = rows.filter((r) => r.status === 'changed').length;
   const addedCount = rows.filter((r) => r.status === 'added').length;
   const removedCount = rows.filter((r) => r.status === 'removed').length;
+  const notRecordedCount = rows.filter((r) => r.status === 'not_recorded').length;
   const unchangedCount = rows.filter((r) => r.status === 'unchanged').length;
 
   return (
     <div data-testid={testId} className="space-y-1.5 w-full min-w-0">
-      <div className="text-[10px] font-medium text-[var(--muted)] flex flex-wrap gap-x-2 gap-y-0.5">
-        {changedCount > 0 && (
-          <span className="text-amber-800 dark:text-amber-300 font-semibold">
-            {changedCount} {t('changed', 'ändrade')}
-          </span>
-        )}
-        {addedCount > 0 && (
-          <span className="text-emerald-800 dark:text-emerald-300 font-semibold">
-            {addedCount} {t('added', 'tillagda')}
-          </span>
-        )}
-        {removedCount > 0 && (
-          <span className="text-rose-800 dark:text-rose-300 font-semibold">
-            {removedCount} {t('removed', 'borttagna')}
-          </span>
-        )}
-        {unchangedCount > 0 && (
-          <span>
-            {unchangedCount} {t('unchanged', 'oförändrade')}
-          </span>
-        )}
-      </div>
+      {!isProposedComplete && (
+        <div
+          data-testid={testId ? `${testId}-legacy-notice` : undefined}
+          className="rounded border border-amber-600/35 bg-amber-500/10 px-2.5 py-1.5 text-[10px] font-medium text-amber-950 dark:text-amber-200"
+        >
+          {t(
+            'Legacy approval record without a complete snapshot — missing fields are shown as "Not recorded" (not as removed).',
+            'Äldre godkännandepost utan fullständig snapshot — saknade fält visas som "Ej dokumenterat" (inte som borttagna).'
+          )}
+        </div>
+      )}
 
-      <div className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)] overflow-hidden text-[11px]">
-        {rows.map((row) => {
-          const isModified = row.status !== 'unchanged';
-          const badgeTone =
-            row.status === 'removed'
-              ? 'bg-rose-600/12 text-rose-800 dark:text-rose-200 border-rose-600/30'
-              : row.status === 'added'
-                ? 'bg-emerald-600/12 text-emerald-800 dark:text-emerald-200 border-emerald-600/30'
-                : row.status === 'changed'
-                  ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-600/35'
-                  : 'bg-[var(--surface-subtle)] text-[var(--muted)] border-[var(--border)]';
-          const statusLabel =
-            row.status === 'removed'
-              ? t('Removed', 'Borttagen')
-              : row.status === 'added'
-                ? t('Added', 'Tillagd')
-                : row.status === 'changed'
-                  ? t('Changed', 'Ändrad')
-                  : t('Unchanged', 'Oförändrad');
-          const rowBg =
-            row.status === 'removed'
-              ? 'bg-rose-600/6'
-              : row.status === 'added'
-                ? 'bg-emerald-600/6'
-                : row.status === 'changed'
-                  ? 'bg-amber-500/8'
-                  : 'bg-[var(--surface)]';
+      {rows.length > 0 && (
+        <>
+          <div className="text-[10px] font-medium text-[var(--muted)] flex flex-wrap gap-x-2 gap-y-0.5">
+            {changedCount > 0 && (
+              <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                {changedCount} {t('changed', 'ändrade')}
+              </span>
+            )}
+            {addedCount > 0 && (
+              <span className="text-emerald-800 dark:text-emerald-300 font-semibold">
+                {addedCount} {t('added', 'tillagda')}
+              </span>
+            )}
+            {removedCount > 0 && (
+              <span className="text-rose-800 dark:text-rose-300 font-semibold">
+                {removedCount} {t('removed', 'borttagna')}
+              </span>
+            )}
+            {notRecordedCount > 0 && (
+              <span className="text-slate-700 dark:text-slate-300 font-semibold">
+                {notRecordedCount} {t('not recorded', 'ej dokumenterat')}
+              </span>
+            )}
+            {unchangedCount > 0 && (
+              <span>
+                {unchangedCount} {t('unchanged', 'oförändrade')}
+              </span>
+            )}
+          </div>
 
-          return (
-            <div
-              key={row.key}
-              data-diff-field={row.key}
-              data-diff-status={row.status}
-              className={`p-2 space-y-1 min-w-0 ${rowBg}`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <span className={`font-semibold ${isModified ? 'text-[var(--ink)]' : 'text-[var(--muted)]'}`}>
-                  {lang === 'en' ? row.en : row.sv}
-                </span>
-                <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeTone}`}>
-                  {statusLabel}
-                </span>
-              </div>
-              {isModified ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 min-w-0">
-                  <div className="min-w-0 rounded border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-1">
-                    <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
-                      {t('Current', 'Nuvarande')}
-                    </div>
-                    <div className={`break-words whitespace-pre-wrap ${row.status === 'removed' ? 'line-through text-rose-800 dark:text-rose-200' : 'text-[var(--muted)]'}`}>
-                      {row.currText || t('— Empty —', '— Tomt —')}
-                    </div>
+          <div className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)] overflow-hidden text-[11px]">
+            {rows.map((row) => {
+              const isModified = row.status !== 'unchanged';
+              const badgeTone =
+                row.status === 'removed'
+                  ? 'bg-rose-600/12 text-rose-800 dark:text-rose-200 border-rose-600/30'
+                  : row.status === 'added'
+                    ? 'bg-emerald-600/12 text-emerald-800 dark:text-emerald-200 border-emerald-600/30'
+                    : row.status === 'changed'
+                      ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-600/35'
+                      : row.status === 'not_recorded'
+                        ? 'bg-slate-500/12 text-slate-800 dark:text-slate-200 border-slate-500/30'
+                        : 'bg-[var(--surface-subtle)] text-[var(--muted)] border-[var(--border)]';
+              const statusLabel =
+                row.status === 'removed'
+                  ? t('Removed', 'Borttagen')
+                  : row.status === 'added'
+                    ? t('Added', 'Tillagd')
+                    : row.status === 'changed'
+                      ? t('Changed', 'Ändrad')
+                      : row.status === 'not_recorded'
+                        ? notRecorded
+                        : t('Unchanged', 'Oförändrad');
+              const rowBg =
+                row.status === 'removed'
+                  ? 'bg-rose-600/6'
+                  : row.status === 'added'
+                    ? 'bg-emerald-600/6'
+                    : row.status === 'changed'
+                      ? 'bg-amber-500/8'
+                      : row.status === 'not_recorded'
+                        ? 'bg-slate-500/6'
+                        : 'bg-[var(--surface)]';
+
+              return (
+                <div
+                  key={row.key}
+                  data-diff-field={row.key}
+                  data-diff-status={row.status}
+                  className={`p-2 space-y-1 min-w-0 ${rowBg}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className={`font-semibold ${isModified ? 'text-[var(--ink)]' : 'text-[var(--muted)]'}`}>
+                      {lang === 'en' ? row.en : row.sv}
+                    </span>
+                    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeTone}`}>
+                      {statusLabel}
+                    </span>
                   </div>
-                  <div className="min-w-0 rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1">
-                    <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
-                      {t('Proposed', 'Föreslaget')}
+                  {isModified ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 min-w-0">
+                      <div className="min-w-0 rounded border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-1">
+                        <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                          {t('Current', 'Nuvarande')}
+                        </div>
+                        <div
+                          className={`break-words whitespace-pre-wrap ${
+                            row.status === 'removed'
+                              ? 'line-through text-rose-800 dark:text-rose-200'
+                              : row.status === 'not_recorded' && !row.hasCurr
+                                ? 'italic text-[var(--muted)]'
+                                : 'text-[var(--muted)]'
+                          }`}
+                        >
+                          {row.hasCurr
+                            ? row.currText
+                            : isCurrentComplete
+                              ? t('— Empty —', '— Tomt —')
+                              : notRecorded}
+                        </div>
+                      </div>
+                      <div className="min-w-0 rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1">
+                        <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                          {t('Proposed', 'Föreslaget')}
+                        </div>
+                        <div
+                          className={`break-words whitespace-pre-wrap font-semibold ${
+                            row.status === 'removed'
+                              ? 'text-rose-800 dark:text-rose-200 italic'
+                              : row.status === 'not_recorded' && !row.hasProp
+                                ? 'text-[var(--muted)] italic font-normal'
+                                : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          {row.status === 'removed'
+                            ? t('Removed', 'Borttagen')
+                            : row.hasProp
+                              ? row.propText
+                              : isProposedComplete
+                                ? t('— Empty —', '— Tomt —')
+                                : notRecorded}
+                        </div>
+                      </div>
                     </div>
-                    <div className={`break-words whitespace-pre-wrap font-semibold ${row.status === 'removed' ? 'text-rose-800 dark:text-rose-200 italic' : 'text-[var(--ink)]'}`}>
-                      {row.status === 'removed'
-                        ? t('Removed', 'Borttagen')
-                        : row.propText || t('— Empty —', '— Tomt —')}
+                  ) : (
+                    <div className="text-[var(--muted)] break-words whitespace-pre-wrap">
+                      {row.propText || row.currText}
                     </div>
-                  </div>
+                  )}
                 </div>
-              ) : (
-                <div className="text-[var(--muted)] break-words whitespace-pre-wrap">
-                  {row.propText || row.currText}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -1798,12 +1874,11 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                           kpiSeries.map((s) => [s.id, defMap.get(s.definitionId) || s.definitionId])
                         );
                         const currSnap: Partial<GoalProposedSnapshot> | undefined =
-                          app.currentSnapshot || activeGoal;
+                          app.currentSnapshot || (app.status === 'Pending' ? activeGoal : undefined);
                         const propSnap: Partial<GoalProposedSnapshot> | undefined =
                           app.proposedSnapshot ||
                           (app.proposedTarget !== undefined || app.proposedResources !== undefined
                             ? {
-                                ...(currSnap || {}),
                                 ...(app.proposedTarget !== undefined ? { target: app.proposedTarget } : {}),
                                 ...(app.proposedResources !== undefined ? { resources: app.proposedResources } : {}),
                               }
@@ -1860,6 +1935,8 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                             <ApprovalSnapshotDiff
                               current={currSnap}
                               proposed={propSnap}
+                              isCurrentComplete={Boolean(app.currentSnapshot || (app.status === 'Pending' && activeGoal))}
+                              isProposedComplete={Boolean(app.proposedSnapshot)}
                               fallbackUnit={activeGoal?.unit}
                               goalTitlesById={goalTitlesById}
                               kpiLabelsById={kpiLabelsById}

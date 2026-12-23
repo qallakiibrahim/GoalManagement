@@ -1943,12 +1943,13 @@ export const OnboardingWizardPage: React.FC = () => {
                                       pendingAp.proposedSnapshot ||
                                       (pendingAp.proposedTarget !== undefined || pendingAp.proposedResources !== undefined
                                         ? {
-                                            ...(pendingAp.currentSnapshot || {}),
                                             ...(pendingAp.proposedTarget !== undefined ? { target: pendingAp.proposedTarget } : {}),
                                             ...(pendingAp.proposedResources !== undefined ? { resources: pendingAp.proposedResources } : {}),
                                           }
                                         : undefined)
                                     }
+                                    isCurrentComplete={true}
+                                    isProposedComplete={Boolean(pendingAp.proposedSnapshot)}
                                     fallbackUnit={g.unit}
                                     goalTitlesById={Object.fromEntries(goals.map((item) => [item.id, item.title]))}
                                   />

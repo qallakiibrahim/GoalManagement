@@ -833,7 +833,6 @@ export const ApprovalsPage: React.FC = () => {
                 a.proposedSnapshot ||
                 (a.proposedTarget !== undefined || a.proposedResources !== undefined
                   ? {
-                      ...(a.currentSnapshot || fallbackCurr || {}),
                       ...(a.proposedTarget !== undefined ? { target: a.proposedTarget } : {}),
                       ...(a.proposedResources !== undefined ? { resources: a.proposedResources } : {}),
                     }
@@ -882,6 +881,8 @@ export const ApprovalsPage: React.FC = () => {
                   <ApprovalSnapshotDiff
                     current={a.currentSnapshot || fallbackCurr}
                     proposed={propSnap}
+                    isCurrentComplete={Boolean(a.currentSnapshot || fallbackCurr)}
+                    isProposedComplete={Boolean(a.proposedSnapshot)}
                     fallbackUnit={g?.unit}
                     goalTitlesById={goalTitlesById}
                   />

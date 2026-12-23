@@ -17,6 +17,7 @@ import { AppShell } from '../../src/components/layout/AppShell';
 import { XMatrixPage } from '../../src/components/pages/XMatrixPage';
 import { GoalsKpisHubPage } from '../../src/components/pages/GoalsKpisHubPage';
 import { OverviewPage } from '../../src/components/pages/OverviewPage';
+import { ApprovalsPage } from '../../src/components/pages/AlignmentPages';
 import {
   ApprovalSnapshotDiff,
   HistoricalApprovalMeta,
@@ -686,6 +687,7 @@ const XMatrixHarness: React.FC<{
             {route === 'matrix' && <XMatrixPage />}
             {route === 'overview' && <OverviewPage />}
             {route === 'goalskpis' && <GoalsKpisHubPage />}
+            {route === 'approvals' && <ApprovalsPage />}
           </AppShell>
         </WalkthroughProvider>
       </WorkspaceDataProvider>
@@ -1726,5 +1728,417 @@ test('XM-25: ApprovalSnapshotDiff highlights changed, unchanged, added, and remo
 
   await act(async () => r.unmount());
 });
+
+// -----------------------------------------------------------------------------
+// Phase 8: Final Correction & End-to-End Acceptance Tests (XM-26 through XM-29)
+// -----------------------------------------------------------------------------
+
+test('XM-26: end-to-end OEE/SMED acceptance test preserves chain consistency, append-only revisions, and intact default_9', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+
+  // Start clean bundle containing BOTH default_9 and oee_smed
+  const bundle = createInitialLocalHierarchyBundle('oee_smed');
+  let state = bundle.scenarios.oee_smed;
+
+  // 1. Strategy 85% OEE -> Annual plant goal 75% (from 65%) -> Dept SMED 45 -> 30 min
+  const strat = state.goals.find((g) => g.id === 'G_SMED_ORG')!;
+  const plant = state.goals.find((g) => g.id === 'G_SMED_UPP')!;
+  const dept = state.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(strat.target, 85);
+  assert.equal(plant.baseline, 65);
+  assert.equal(plant.target, 75);
+  assert.equal(dept.baseline, 45);
+  assert.equal(dept.target, 30);
+  assert.equal(dept.parentGoalId, 'G_SMED_UPP');
+  assert.equal(plant.parentGoalId, 'G_SMED_ORG');
+
+  // 2. KPI (lower is better, min) & primary owner verified
+  const kpiSeries = state.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')!;
+  const kpiDef = state.kpiDefinitions.find((d) => d.id === kpiSeries.definitionId)!;
+  assert.equal(kpiDef.direction, 'lower');
+  assert.equal(kpiDef.unit, 'min');
+  assert.ok(dept.ownerName);
+  assert.ok(state.kpiOwners.some((o) => o.kpi === kpiSeries.id && o.strength === 2));
+
+  // 3. Catchball counterproposal (32 min) -> VD aligns -> formal approval (rev 1 -> rev 2)
+  const cbThread = state.catchballs.find((c) => c.thread.goal === dept.id)!;
+  const counterRes = applyLocalCatchballUpdate(state, dir, cbThread.thread.id, {
+    status: 'Awaiting director',
+    kind: 'Counterproposal',
+    text: 'Behöver 32 min under inkörning av snabbfästen.',
+    target: 32,
+    resources: 'SMED-stöd 4h/vecka',
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(counterRes.ok, true);
+  if (!counterRes.ok) return;
+  state = counterRes.next;
+
+  const alignRes = applyLocalCatchballUpdate(state, ceo, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Alignment',
+    text: 'Godkänt att gå vidare till formellt beslut på 32 min.',
+    expectedRevision: state.catchballs.find((c) => c.thread.id === cbThread.thread.id)!.thread.revision,
+  });
+  assert.equal(alignRes.ok, true);
+  if (!alignRes.ok) return;
+  state = alignRes.next;
+
+  const revisionsBeforeApprove = state.goalRevisions.map((r) => ({ ...r }));
+  const submitRes = applyLocalSubmitApproval(state, dir, dept.id, cbThread.thread.id);
+  assert.equal(submitRes.ok, true);
+  if (!submitRes.ok) return;
+  state = submitRes.next;
+
+  const approveRes = applyLocalDecideApproval(state, ceo, submitRes.approvalId, 'Approved', 2, 'Formellt beslut 32 min');
+  assert.equal(approveRes.ok, true);
+  if (!approveRes.ok) return;
+  state = approveRes.next;
+
+  const approvedDept = state.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(approvedDept.target, 32);
+  assert.equal(approvedDept.revision, 2);
+  assert.equal(approvedDept.approvedHistory?.find((h) => h.revision === 1)?.target, 30);
+  assert.equal(approvedDept.approvedSnapshot?.provenance, 'verified_approval');
+  assert.equal(approvedDept.approvedSnapshot?.approvedBy, ceo.displayName);
+
+  // Revision history must be strictly append-only (no prior entry mutated or dropped)
+  for (const prev of revisionsBeforeApprove) {
+    const match = state.goalRevisions.find((r) => r.id === prev.id);
+    assert.deepEqual(match, prev);
+  }
+  assert.ok(state.goalRevisions.length >= revisionsBeforeApprove.length);
+
+  // 4. Off-track result (38 min vs 32 min target)
+  const offRes = applyLocalUpdateKpiMonth(state, dir, kpiSeries.id, 1, 38, 32, 'Ställtid över mål i februari');
+  assert.equal(offRes.ok, true);
+  if (!offRes.ok) return;
+  state = offRes.next;
+
+  const febAfter = state.kpiSeries.find((s) => s.id === kpiSeries.id)!;
+  const offEval = evaluateKpiAtMonth(
+    { values: febAfter.values, targets: febAfter.targets, direction: kpiDef.direction, tolerance: kpiDef.tolerance, unit: kpiDef.unit },
+    1
+  );
+  assert.equal(offEval.label, 'Off track');
+
+  // 5. PDCA review + blocker conversion + linked A3 project
+  const revRes = applyLocalCreateReview(state, dir, {
+    title: 'PDCA-genomgång SMED',
+    date: '2027-02-25',
+    scope: 'Department: Production',
+    notes: 'Utreder avvikelse 38 min mot 32 min.',
+  });
+  assert.equal(revRes.ok, true);
+  if (!revRes.ok) return;
+  state = revRes.next;
+
+  const convRes = applyLocalConvertToPdcaDecision(state, dir, {
+    blockerId: 'BLK_SMED_01',
+    targetType: 'kpi',
+    targetId: kpiSeries.id,
+    reviewId: revRes.id,
+    text: 'Montera snabbfästen och färgkodade distanser på Linje 1',
+    owner: dir.displayName,
+    due: '2027-03-10',
+  });
+  assert.equal(convRes.ok, true);
+  if (!convRes.ok) return;
+  state = convRes.next;
+  assert.equal(state.blockers.find((b) => b.blocker.id === 'BLK_SMED_01')?.blocker.status, 'In review');
+  const a3 = state.projects.find((p) => p.project.id === 'PRJ_SMED_A3');
+  assert.ok(a3);
+  assert.equal(a3.project.initiative, 'INIT_SMED_01');
+
+  // 6. Verified effect in March (29 min vs 32 min target -> On track)
+  const effRes = applyLocalUpdateKpiMonth(state, dir, kpiSeries.id, 2, 29, 32, 'Verifierad effekt efter SMED-åtgärd');
+  assert.equal(effRes.ok, true);
+  if (!effRes.ok) return;
+  state = effRes.next;
+
+  const marAfter = state.kpiSeries.find((s) => s.id === kpiSeries.id)!;
+  const effEval = evaluateKpiAtMonth(
+    { values: marAfter.values, targets: marAfter.targets, direction: kpiDef.direction, tolerance: kpiDef.tolerance, unit: kpiDef.unit },
+    2
+  );
+  assert.equal(effEval.label, 'On track');
+  // February off-track value remains untouched
+  assert.equal(marAfter.values[1], 38);
+
+  // 7. Save into bundle and confirm default_9 remains completely intact at 9 unique goals
+  saveLocalHierarchyBundle({
+    activeScenario: 'oee_smed',
+    scenarios: { default_9: bundle.scenarios.default_9, oee_smed: state },
+  });
+  const reloaded = loadLocalHierarchyBundle();
+  assert.equal(reloaded.scenarios.default_9.goals.length, 9);
+  assert.equal(countUniqueGoalsById(reloaded.scenarios.default_9.goals), 9);
+  assert.equal(reloaded.scenarios.oee_smed.goals.find((g) => g.id === 'G_SMED_PROD')?.target, 32);
+  assert.equal(reloaded.scenarios.oee_smed.kpiSeries.find((s) => s.id === kpiSeries.id)?.values[2], 29);
+
+  // 8. Verify consistent state rendered inside real XMatrixPage UI (chain + opened editor banner)
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={state} />
+  );
+  const chainEl = await waitForSelector('[data-testid="xmatrix-chain-view"]');
+  const chainText = chainEl.textContent || '';
+  assert.match(chainText, /85/);
+  assert.match(chainText, /75/);
+  assert.match(chainText, /38 min \/ 32 min/);
+  assert.match(chainText, /Analysera avvikelsen i A3 \/ PDCA|Analyze the deviation in A3 \/ PDCA/);
+
+  const chainRows = Array.from(document.querySelectorAll('[data-testid="xmatrix-chain-view"] .divide-y > div'));
+  const prodRow = chainRows.find((d) => d.textContent?.includes('Ställtid 45 → 30 min med SMED'));
+  const cbBtn = prodRow
+    ? Array.from(prodRow.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Catchball')
+    : undefined;
+  assert.ok(cbBtn, 'Expected Catchball button on SMED Production goal');
+  await act(async () => cbBtn.click());
+  const revBanner = await waitForSelector('[data-testid="xmatrix-revision-banner"]');
+  assert.match(revBanner.textContent || '', /Rev 2/);
+  assert.match(revBanner.textContent || '', /32 min/);
+  const metaEl = await waitForSelector('[data-testid="xmatrix-active-approval-meta"]');
+  assert.match(metaEl.textContent || '', /Verifierat formellt godkännande|Verified formal approval/);
+  assert.match(metaEl.textContent || '', /Henrik/);
+
+  assert.equal(reloaded.scenarios.default_9.goals.filter((g) => g.unitId === 'org_koncern').length, 2);
+  assert.equal(reloaded.scenarios.default_9.goals.filter((g) => g.unitId.includes('uppsala')).length, 4);
+  assert.equal(reloaded.scenarios.default_9.goals.filter((g) => g.unitId.includes('falkenberg')).length, 3);
+  await act(async () => root.unmount());
+});
+
+test('XM-27: ApprovalSnapshotDiff isolates units per snapshot (30 min -> 1800 s, reverse, and incomplete snapshot)', async () => {
+  // Case A: 30 min -> 1800 s (baseline 45 min -> 2700 s)
+  const r1 = await mount(
+    <LanguageProvider forcedLang="sv">
+      <ApprovalSnapshotDiff
+        testId="unit-iso-a"
+        current={{ target: 30, baseline: 45, unit: 'min' }}
+        proposed={{ target: 1800, baseline: 2700, unit: 's' }}
+      />
+    </LanguageProvider>
+  );
+  const elA = await waitForSelector('[data-testid="unit-iso-a"]');
+  const targetTextA = elA.querySelector('[data-diff-field="target"]')?.textContent || '';
+  const baseTextA = elA.querySelector('[data-diff-field="baseline"]')?.textContent || '';
+  assert.ok(targetTextA.includes('30 min'), `Expected "30 min", got: ${targetTextA}`);
+  assert.ok(targetTextA.includes('1800 s'), `Expected "1800 s", got: ${targetTextA}`);
+  assert.ok(!targetTextA.includes('30 s'), `Old target must never use new unit: ${targetTextA}`);
+  assert.ok(!targetTextA.includes('1800 min'), `New target must never use old unit: ${targetTextA}`);
+  assert.ok(baseTextA.includes('45 min'), `Expected "45 min", got: ${baseTextA}`);
+  assert.ok(baseTextA.includes('2700 s'), `Expected "2700 s", got: ${baseTextA}`);
+  assert.ok(!baseTextA.includes('45 s'));
+  assert.ok(!baseTextA.includes('2700 min'));
+  await act(async () => r1.unmount());
+
+  // Case B: reverse direction 1800 s -> 30 min
+  const r2 = await mount(
+    <LanguageProvider forcedLang="en">
+      <ApprovalSnapshotDiff
+        testId="unit-iso-b"
+        current={{ target: 1800, baseline: 2700, unit: 's' }}
+        proposed={{ target: 30, baseline: 45, unit: 'min' }}
+      />
+    </LanguageProvider>
+  );
+  const elB = await waitForSelector('[data-testid="unit-iso-b"]');
+  const targetTextB = elB.querySelector('[data-diff-field="target"]')?.textContent || '';
+  assert.ok(targetTextB.includes('1800 s'));
+  assert.ok(targetTextB.includes('30 min'));
+  assert.ok(!targetTextB.includes('1800 min'));
+  assert.ok(!targetTextB.includes('30 s'));
+  await act(async () => r2.unmount());
+
+  // Case C: legacy incomplete proposed snapshot without unit must NOT borrow live fallbackUnit ("s")
+  const r3 = await mount(
+    <LanguageProvider forcedLang="sv">
+      <ApprovalSnapshotDiff
+        testId="unit-iso-c"
+        isCurrentComplete={true}
+        isProposedComplete={false}
+        fallbackUnit="s"
+        current={{ target: 30, unit: 'min' }}
+        proposed={{ target: 1800 }}
+      />
+    </LanguageProvider>
+  );
+  const elC = await waitForSelector('[data-testid="unit-iso-c"]');
+  const targetTextC = elC.querySelector('[data-diff-field="target"]')?.textContent || '';
+  assert.ok(targetTextC.includes('30 min'), `Expected current "30 min", got: ${targetTextC}`);
+  assert.ok(!targetTextC.includes('30 s'), `Current must never borrow fallback "s": ${targetTextC}`);
+  assert.match(targetTextC, /enhet ej dokumenterad/);
+  await act(async () => r3.unmount());
+});
+
+test('XM-28: legacy approval records distinguish missing historical fields (not_recorded) from explicit removals across X-Matrix and ApprovalsPage', async () => {
+  // 1. Direct diff test: incomplete proposed snapshot shows legacy notice + not_recorded (never "removed")
+  const r1 = await mount(
+    <LanguageProvider forcedLang="sv">
+      <ApprovalSnapshotDiff
+        testId="legacy-diff"
+        isCurrentComplete={true}
+        isProposedComplete={false}
+        current={{
+          title: 'SMED Linje 1',
+          target: 30,
+          baseline: 45,
+          unit: 'min',
+          ownerName: 'Karin',
+          resources: 'Verktygsvagn',
+          planWhat: 'Gammal plan',
+          planDue: '2027-09-30',
+          evaluation: 'Månadsvis',
+        }}
+        proposed={{
+          target: 32,
+          resources: 'Verktygsvagn + snabbkoppling',
+        }}
+      />
+    </LanguageProvider>
+  );
+  const legEl = await waitForSelector('[data-testid="legacy-diff"]');
+  assert.ok(legEl.querySelector('[data-testid="legacy-diff-legacy-notice"]'));
+  assert.equal(legEl.querySelector('[data-diff-field="planWhat"]')?.getAttribute('data-diff-status'), 'not_recorded');
+  assert.equal(legEl.querySelector('[data-diff-field="planDue"]')?.getAttribute('data-diff-status'), 'not_recorded');
+  assert.equal(legEl.querySelector('[data-diff-field="evaluation"]')?.getAttribute('data-diff-status'), 'not_recorded');
+  assert.match(legEl.querySelector('[data-diff-field="planWhat"]')?.textContent || '', /Ej dokumenterat/);
+  assert.ok(!(legEl.querySelector('[data-diff-field="planWhat"]')?.textContent || '').includes('Borttagen'));
+  await act(async () => r1.unmount());
+
+  // 2. Contrast: complete proposed snapshot with empty planWhat IS explicitly marked removed
+  const r2 = await mount(
+    <LanguageProvider forcedLang="en">
+      <ApprovalSnapshotDiff
+        testId="complete-diff"
+        isCurrentComplete={true}
+        isProposedComplete={true}
+        current={{ title: 'SMED Linje 1', target: 30, unit: 'min', planWhat: 'Old plan' }}
+        proposed={{ title: 'SMED Linje 1', target: 30, unit: 'min', planWhat: '' }}
+      />
+    </LanguageProvider>
+  );
+  const cmpEl = await waitForSelector('[data-testid="complete-diff"]');
+  assert.equal(cmpEl.querySelector('[data-testid="complete-diff-legacy-notice"]'), null);
+  assert.equal(cmpEl.querySelector('[data-diff-field="planWhat"]')?.getAttribute('data-diff-status'), 'removed');
+  assert.match(cmpEl.querySelector('[data-diff-field="planWhat"]')?.textContent || '', /Removed/);
+  await act(async () => r2.unmount());
+
+  // 3. Real ApprovalsPage renders legacy approval without fabricating unchanged fields
+  const state = createInitialLocalHierarchyState('oee_smed');
+  const legacyState: LocalHierarchySessionState = {
+    ...state,
+    approvals: [
+      {
+        unitId: 'dept_uppsala_prod',
+        approval: {
+          id: 'APR_LEGACY_01',
+          workspaceId: LOCAL_HIERARCHY_WORKSPACE_ID,
+          ownerUid: 'uid_upp_dir',
+          memberUids: ['uid_ceo', 'uid_upp_dir'],
+          goal: 'G_SMED_PROD',
+          requester: 'Karin',
+          approver: 'Henrik',
+          date: '2027-01-10',
+          status: 'Pending',
+          comment: 'Äldre post utan fullständig snapshot',
+          proposedTarget: 33,
+          revision: 2,
+        },
+      },
+    ],
+  };
+
+  const r3 = await mount(
+    <XMatrixHarness
+      initialPersonaUid="uid_ceo"
+      initialRoute="approvals"
+      initialScenario="oee_smed"
+      initialStateOverride={legacyState}
+    />
+  );
+  const pageText = document.body.textContent || '';
+  assert.match(pageText, /Äldre godkännandepost utan fullständig snapshot|Legacy approval record without a complete snapshot/);
+  assert.match(pageText, /Ej dokumenterat|Not recorded/);
+  await act(async () => r3.unmount());
+});
+
+test('XM-29: permissions, cross-unit isolation, SV/EN localization, and reload bundle roundtrip', async () => {
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const uppDir = getLocalPersonaByUid('uid_upp_dir');
+  const basic = getLocalPersonaByUid('uid_upp_basic');
+  const auditor = getLocalPersonaByUid('uid_upp_auditor');
+  const state = createInitialLocalHierarchyState('oee_smed');
+
+  // 1. Cross-unit isolation: Uppsala director cannot see Falkenberg private goal or KPI
+  const uppProj = buildScopedLocalWorkspaceProjection(uppDir, state);
+  assert.ok(!uppProj.allGoals.some((g) => g.id === 'G_SMED_FAL_PROD'));
+  assert.ok(!uppProj.kpiSeries.some((s) => s.id === 'kser_smed_oee_fal_prod_2027'));
+
+  // 2. Role guards: Basic user & Auditor cannot save goals, approve, or create reviews
+  const saveBlocked = applyLocalSaveGoal(state, basic, {
+    unitId: 'dept_uppsala_prod',
+    title: 'Otillåtet mål',
+    horizon: 'annual',
+    target: 10,
+  });
+  assert.equal(saveBlocked.ok, false);
+  const audSaveBlocked = applyLocalSaveGoal(state, auditor, {
+    unitId: 'dept_uppsala_prod',
+    title: 'Revisor får inte skriva',
+    horizon: 'annual',
+    target: 10,
+  });
+  assert.equal(audSaveBlocked.ok, false);
+  assert.equal(applyLocalCreateReview(state, auditor, { title: 'x', date: '2027-02-20', scope: 'Organization', notes: '' }).ok, false);
+
+  // 3. SV vs EN copy in ApprovalSnapshotDiff & HistoricalApprovalMeta
+  const rEn = await mount(
+    <LanguageProvider forcedLang="en">
+      <div>
+        <HistoricalApprovalMeta
+          testId="meta-en"
+          snapshot={{
+            revision: 1,
+            title: 'SMED',
+            horizon: 'annual',
+            year: '2027',
+            target: 30,
+            provenance: 'reconstructed_historical',
+          }}
+        />
+        <ApprovalSnapshotDiff
+          testId="diff-en"
+          current={{ target: 30, unit: 'min', planWhat: 'Old plan', planDue: '2027-09-01' }}
+          proposed={{ target: 28, unit: 'min', planWhat: '', planDue: '2027-10-01' }}
+        />
+      </div>
+    </LanguageProvider>
+  );
+  const enMeta = await waitForSelector('[data-testid="meta-en"]');
+  const enDiff = await waitForSelector('[data-testid="diff-en"]');
+  assert.match(enMeta.textContent || '', /Not recorded/);
+  assert.match(enMeta.textContent || '', /Reconstructed historical record/);
+  assert.match(enDiff.textContent || '', /Implementation plan/);
+  assert.match(enDiff.textContent || '', /Due date/);
+  assert.match(enDiff.textContent || '', /Removed/);
+  await act(async () => rEn.unmount());
+
+  // 4. Reload bundle roundtrip preserves oee_smed edit AND default_9 9-goal integrity
+  const bundle = createInitialLocalHierarchyBundle('oee_smed');
+  const upd = applyLocalUpdateKpiMonth(bundle.scenarios.oee_smed, ceo, 'kser_smed_changeover_upp_prod_2027', 2, 29, 30, 'Mars verifierad');
+  assert.equal(upd.ok, true);
+  if (!upd.ok) return;
+  saveLocalHierarchyBundle({
+    activeScenario: 'oee_smed',
+    scenarios: { default_9: bundle.scenarios.default_9, oee_smed: upd.next },
+  });
+  const afterReload = loadLocalHierarchyBundle();
+  assert.equal(afterReload.activeScenario, 'oee_smed');
+  assert.equal(afterReload.scenarios.oee_smed.kpiSeries.find((s) => s.id === 'kser_smed_changeover_upp_prod_2027')?.values[2], 29);
+  assert.equal(afterReload.scenarios.default_9.goals.length, 9);
+  assert.equal(countUniqueGoalsById(afterReload.scenarios.default_9.goals), 9);
+});
+
 
 
