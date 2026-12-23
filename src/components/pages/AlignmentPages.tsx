@@ -16,6 +16,7 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
+import { ApprovalSnapshotDiff, HistoricalApprovalMeta } from '../ui/XMatrixEditorPanel';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const CatchballListPage: React.FC = () => {
@@ -808,59 +809,82 @@ export const ApprovalsPage: React.FC = () => {
           <div className="space-y-2.5">
             {pending.map((a) => {
               const g = goalById(goals, a.goal);
+              const goalTitlesById = Object.fromEntries(goals.map((item) => [item.id, item.title]));
+              const fallbackCurr = g
+                ? {
+                    title: g.title,
+                    horizon: g.horizon,
+                    year: g.year,
+                    endYear: g.endYear,
+                    parentGoalId: g.parent || undefined,
+                    alignedStrategyGoalId: g.alignedStrategyGoalId,
+                    baseline: g.baseline,
+                    target: g.target,
+                    unit: g.unit,
+                    ownerName: g.owner,
+                    kpiSeriesId: g.kpi || undefined,
+                    planWhat: g.planWhat,
+                    resources: g.resources,
+                    planDue: g.planDue,
+                    evaluation: g.evaluation,
+                  }
+                : undefined;
+              const propSnap =
+                a.proposedSnapshot ||
+                (a.proposedTarget !== undefined || a.proposedResources !== undefined
+                  ? {
+                      ...(a.currentSnapshot || fallbackCurr || {}),
+                      ...(a.proposedTarget !== undefined ? { target: a.proposedTarget } : {}),
+                      ...(a.proposedResources !== undefined ? { resources: a.proposedResources } : {}),
+                    }
+                  : undefined);
               return (
-                <div key={a.id} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-[var(--muted)]">{a.id}</span>
-                      <StatusBadge label={a.status} />
-                      {a.catchballId && <StatusBadge label={`Catchball ${a.catchballId}`} tone="teal" />}
+                <div key={a.id} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-[var(--muted)]">{a.id}</span>
+                        <StatusBadge label={a.status} />
+                        {a.source === 'catchball' && <StatusBadge label="Catchball" tone="teal" />}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate('goal', a.goal)}
+                        className="mt-1 text-sm font-bold text-[var(--ink)] hover:underline text-left cursor-pointer"
+                      >
+                        {g?.title || a.goal}
+                      </button>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        {t('Requester:', 'Begärd av:')} {a.requester} · {a.date} · {isoShort(isoStandards, g)}
+                        {a.revision !== undefined ? ` · Rev ${a.revision}` : ''}
+                      </div>
+                      {a.comment && <div className="text-[var(--muted)] mt-1">{a.comment}</div>}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate('goal', a.goal)}
-                      className="mt-1 text-sm font-bold text-[var(--ink)] hover:underline text-left cursor-pointer"
-                    >
-                      {a.goal} · {g?.title}
-                    </button>
-                    <div className="text-[11px] text-[var(--muted)]">
-                      {t('Requester:', 'Begärd av:')} {a.requester} · {a.date} · {isoShort(isoStandards, g)}
-                      {a.revision !== undefined ? ` · Rev ${a.revision}` : ''}
-                    </div>
-                    {(a.proposedSnapshot || a.proposedTarget !== undefined || a.proposedResources) && (
-                      <div className="mt-1.5 text-[11px] text-[var(--ink)] tabular-nums space-y-0.5">
-                        <div>
-                          {t('Proposed target', 'Föreslaget mål')}:{' '}
-                          <strong>{a.proposedSnapshot?.target ?? a.proposedTarget ?? '—'} {a.proposedSnapshot?.unit ?? g?.unit ?? ''}</strong>
-                          {a.proposedSnapshot?.baseline !== undefined ? ` · ${t('Baseline', 'Baslinje')}: ${a.proposedSnapshot.baseline} ${a.proposedSnapshot?.unit ?? g?.unit ?? ''}` : ''}
-                        </div>
-                        {(a.proposedSnapshot?.resources || a.proposedResources) && (
-                          <div className="text-[var(--muted)]">
-                            {t('Resources', 'Resurser')}: {a.proposedSnapshot?.resources ?? a.proposedResources}
-                          </div>
-                        )}
+                    {canApprove && (
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => decideApproval(a.id, 'Approved')}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                        >
+                          {t('Approve', 'Godkänn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => decideApproval(a.id, 'Changes requested')}
+                          className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
+                        >
+                          {t('Request Changes', 'Begär ändringar')}
+                        </button>
                       </div>
                     )}
-                    {a.comment && <div className="text-[var(--muted)] mt-1">{a.comment}</div>}
                   </div>
-                  {canApprove && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => decideApproval(a.id, 'Approved')}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                      >
-                        {t('Approve', 'Godkänn')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => decideApproval(a.id, 'Changes requested')}
-                        className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
-                      >
-                        {t('Request Changes', 'Begär ändringar')}
-                      </button>
-                    </div>
-                  )}
+                  <ApprovalSnapshotDiff
+                    current={a.currentSnapshot || fallbackCurr}
+                    proposed={propSnap}
+                    fallbackUnit={g?.unit}
+                    goalTitlesById={goalTitlesById}
+                  />
                 </div>
               );
             })}
@@ -930,12 +954,17 @@ export const ApprovalsPage: React.FC = () => {
           ) : (
             <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
               {revisions.slice().reverse().map((r) => (
-                <div key={r.id} className="rounded-lg border border-[var(--border)] p-2.5">
+                <div key={r.id} className="rounded-lg border border-[var(--border)] p-2.5 space-y-1">
                   <div className="font-semibold">
-                    {String(r.payload?.goalId)} v{String(r.payload?.revision)} · {t('Archived', 'Arkiverad')}{' '}
-                    {String(r.payload?.at)}
+                    {goalById(goals, String(r.payload?.goalId))?.title || String(r.payload?.goalId)} v{String(r.payload?.revision)} ·{' '}
+                    {t('Archived', 'Arkiverad')} {String(r.payload?.at || t('Not recorded', 'Ej dokumenterat'))}
                   </div>
-                  {r.payload?.reason && <div className="text-[var(--muted)]">{String(r.payload.reason)}</div>}
+                  {r.payload?.approvedSnapshot && (
+                    <HistoricalApprovalMeta snapshot={r.payload.approvedSnapshot} />
+                  )}
+                  {(r.payload?.reason || r.payload?.summary) && (
+                    <div className="text-[var(--muted)]">{String(r.payload?.reason || r.payload?.summary)}</div>
+                  )}
                 </div>
               ))}
             </div>

@@ -42,6 +42,7 @@ import {
 } from '../../domain/syncEngine';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { WorkspaceStarterModal } from '../ui/WorkspaceStarterModal';
+import { ApprovalSnapshotDiff } from '../ui/XMatrixEditorPanel';
 
 interface OnboardingStepDef {
   step: number;
@@ -1920,17 +1921,49 @@ export const OnboardingWizardPage: React.FC = () => {
                                   Officiellt godkänt
                                 </span>
                               ) : pendingAp ? (
-                                canApprove ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => decideApproval(pendingAp.id, 'Approved')}
-                                    className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                                  >
-                                    Approve ({pendingAp.id})
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-[var(--muted)]">Väntar GD / QMS auditor</span>
-                                )
+                                <div className="w-full space-y-2">
+                                  <ApprovalSnapshotDiff
+                                    current={
+                                      pendingAp.currentSnapshot || {
+                                        title: g.title,
+                                        horizon: g.horizon,
+                                        year: g.year,
+                                        endYear: g.endYear,
+                                        baseline: g.baseline,
+                                        target: g.target,
+                                        unit: g.unit,
+                                        ownerName: g.owner,
+                                        planWhat: g.planWhat,
+                                        resources: g.resources,
+                                        planDue: g.planDue,
+                                        evaluation: g.evaluation,
+                                      }
+                                    }
+                                    proposed={
+                                      pendingAp.proposedSnapshot ||
+                                      (pendingAp.proposedTarget !== undefined || pendingAp.proposedResources !== undefined
+                                        ? {
+                                            ...(pendingAp.currentSnapshot || {}),
+                                            ...(pendingAp.proposedTarget !== undefined ? { target: pendingAp.proposedTarget } : {}),
+                                            ...(pendingAp.proposedResources !== undefined ? { resources: pendingAp.proposedResources } : {}),
+                                          }
+                                        : undefined)
+                                    }
+                                    fallbackUnit={g.unit}
+                                    goalTitlesById={Object.fromEntries(goals.map((item) => [item.id, item.title]))}
+                                  />
+                                  {canApprove ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => decideApproval(pendingAp.id, 'Approved')}
+                                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                                    >
+                                      Approve ({pendingAp.id})
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-[var(--muted)]">Väntar GD / QMS auditor</span>
+                                  )}
+                                </div>
                               ) : g.level === 'Organization' ? (
                                 <button
                                   type="button"

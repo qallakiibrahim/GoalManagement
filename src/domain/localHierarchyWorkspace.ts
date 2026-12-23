@@ -1486,7 +1486,8 @@ function approvedSnapshotFromGoal(
   goal: InjectedHierarchyGoal,
   revision: number,
   approvedBy?: string,
-  approvedAt?: string
+  approvedAt?: string,
+  provenance: ApprovedGoalSnapshot['provenance'] = 'reconstructed_historical'
 ): ApprovedGoalSnapshot {
   const snap = snapshotFromGoal(goal);
   return {
@@ -1494,6 +1495,7 @@ function approvedSnapshotFromGoal(
     ...snap,
     approvedBy,
     approvedAt,
+    provenance,
   };
 }
 
@@ -1701,7 +1703,10 @@ export function applyLocalSaveGoal(
       .reduce((m, a) => Math.max(m, a.approval.revision || 0), 0);
     const baseNextRev = Math.max(activeRev, existing.pendingRevision?.revision || 0, maxPendingAprRev) + 1;
     const today = nowIsoDate();
-    const preservedSnapshot = existing.approvedSnapshot || approvedSnapshotFromGoal(existing, activeRev, existing.ownerName, today);
+    // Never fabricate historical approver identity or approval date from ownerName or current date
+    const preservedSnapshot =
+      existing.approvedSnapshot ||
+      approvedSnapshotFromGoal(existing, activeRev, undefined, undefined, 'reconstructed_historical');
     const pendingGoal: InjectedHierarchyGoal = {
       ...existing,
       approvedSnapshot: preservedSnapshot,
@@ -1744,6 +1749,7 @@ export function applyLocalSaveGoal(
       date: today,
       proposedTarget: proposedDraftSnap.target,
       proposedResources: proposedDraftSnap.resources,
+      currentSnapshot: cloneProposedSnapshot(activeBaseSnap),
       proposedSnapshot: cloneProposedSnapshot(proposedDraftSnap),
       supersedesApprovalId: lastSupersededId,
       revision: baseNextRev,
@@ -2289,6 +2295,7 @@ export function applyLocalSubmitApproval(
     date: today,
     proposedTarget: proposedSnapshot.target,
     proposedResources: proposedSnapshot.resources,
+    currentSnapshot: cloneProposedSnapshot(activeBaseSnap),
     proposedSnapshot: cloneProposedSnapshot(proposedSnapshot),
     supersedesApprovalId: lastSupersededId,
     revision: targetRevision,
@@ -2432,6 +2439,7 @@ export function applyLocalDecideApproval(
           ...cloneProposedSnapshot(promotedSnap),
           approvedBy: persona.displayName,
           approvedAt: resolvedAt,
+          provenance: 'verified_approval',
         }
       : undefined;
 
@@ -2454,7 +2462,10 @@ export function applyLocalDecideApproval(
     if (decision === 'Approved' && finalApprovedSnapshot) {
       const priorHistory = g.approvedHistory ? [...g.approvedHistory] : [];
       if (g.approval === 'Approved') {
-        const previousSnapshot = g.approvedSnapshot || approvedSnapshotFromGoal(g, activeRev, g.ownerName, g.planDue);
+        // Never fabricate historical approver identity or approval date from ownerName or planDue
+        const previousSnapshot =
+          g.approvedSnapshot ||
+          approvedSnapshotFromGoal(g, activeRev, undefined, undefined, 'reconstructed_historical');
         if (!priorHistory.some((h) => h.revision === previousSnapshot.revision)) {
           priorHistory.push(previousSnapshot);
         }

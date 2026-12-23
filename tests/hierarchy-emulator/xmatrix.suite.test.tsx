@@ -18,6 +18,10 @@ import { XMatrixPage } from '../../src/components/pages/XMatrixPage';
 import { GoalsKpisHubPage } from '../../src/components/pages/GoalsKpisHubPage';
 import { OverviewPage } from '../../src/components/pages/OverviewPage';
 import {
+  ApprovalSnapshotDiff,
+  HistoricalApprovalMeta,
+} from '../../src/components/ui/XMatrixEditorPanel';
+import {
   LOCAL_HIERARCHY_ENABLED_MODULES,
   LOCAL_HIERARCHY_SESSION_KEY,
   LOCAL_HIERARCHY_WORKSPACE_DOC,
@@ -1508,4 +1512,219 @@ test('XM-22: approval preview values in editor match exact immutable snapshot ap
   assert.match(updatedBanner.textContent || '', /32 min/);
   await act(async () => root.unmount());
 });
+
+// -----------------------------------------------------------------------------
+// Traceability & Historical Approval Integrity Tests (XM-23 through XM-25)
+// -----------------------------------------------------------------------------
+
+test('XM-23: changed implementation plan (planWhat) and due date (planDue) are visible before approval and match applied snapshot', async () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+
+  const newPlan = 'Inför förberedelsechecklista + SMED-workshops vecka 12–16 på Linje 1.';
+  const newDue = '2027-11-15';
+  const draftRes = applyLocalSaveGoal(initial, dir, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 28,
+    unit: 'min',
+    ownerName: goal.ownerName,
+    kpiSeriesId: goal.kpiSeriesId,
+    resources: goal.resources,
+    planWhat: newPlan,
+    planDue: newDue,
+    evaluation: goal.evaluation,
+  });
+  assert.equal(draftRes.ok, true);
+  if (!draftRes.ok) return;
+
+  const pendingApr = draftRes.next.approvals.find((a) => a.approval.goal === goal.id && a.approval.status === 'Pending')!.approval;
+  assert.equal(pendingApr.currentSnapshot?.planWhat, goal.planWhat);
+  assert.equal(pendingApr.currentSnapshot?.planDue, goal.planDue);
+  assert.equal(pendingApr.proposedSnapshot?.planWhat, newPlan);
+  assert.equal(pendingApr.proposedSnapshot?.planDue, newDue);
+
+  // Rendered UI check as VD: planWhat, planDue, and target changes MUST be visible before approval
+  const root = await mount(
+    <XMatrixHarness initialPersonaUid="uid_ceo" initialScenario="oee_smed" initialStateOverride={draftRes.next} />
+  );
+  const chainRows = Array.from(document.querySelectorAll('[data-testid="xmatrix-chain-view"] .divide-y > div'));
+  const prodRow = chainRows.find((d) => d.textContent?.includes('Ställtid 45 → 30 min med SMED'));
+  const cbBtn = prodRow
+    ? Array.from(prodRow.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Catchball')
+    : undefined;
+  assert.ok(cbBtn, 'Expected Catchball button');
+  await act(async () => cbBtn.click());
+
+  const diffEl = await waitForSelector(`[data-testid="editor-approval-diff-${pendingApr.id}"]`);
+  const diffText = diffEl.textContent || '';
+  assert.match(diffText, /Genomförandeplan|Implementation plan/);
+  assert.ok(diffText.includes(goal.planWhat || ''), 'Current planWhat must be displayed');
+  assert.ok(diffText.includes(newPlan), 'Proposed planWhat must be displayed');
+  assert.match(diffText, /Måldatum|Due date/);
+  assert.ok(diffText.includes(goal.planDue || ''), 'Current planDue must be displayed');
+  assert.ok(diffText.includes(newDue), 'Proposed planDue must be displayed');
+
+  const approveBtn = await waitForSelector(`[data-testid="editor-approve-btn-${pendingApr.id}"]`);
+  await act(async () => approveBtn.click());
+
+  // Verify active approval metadata shows verified formal approval (not reconstructed)
+  const metaEl = await waitForSelector('[data-testid="xmatrix-active-approval-meta"]');
+  assert.match(metaEl.textContent || '', /Verifierat formellt godkännande|Verified formal approval/);
+  assert.match(metaEl.textContent || '', /Henrik/);
+
+  // Domain check: applied snapshot matches preview
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const approvedState = applyLocalDecideApproval(draftRes.next, ceo, pendingApr.id, 'Approved', pendingApr.revision);
+  assert.equal(approvedState.ok, true);
+  if (approvedState.ok) {
+    const gAfter = approvedState.next.goals.find((g) => g.id === goal.id)!;
+    assert.equal(gAfter.planWhat, newPlan);
+    assert.equal(gAfter.planDue, newDue);
+    assert.equal(gAfter.target, 28);
+    assert.equal(gAfter.approvedSnapshot?.planWhat, newPlan);
+    assert.equal(gAfter.approvedSnapshot?.planDue, newDue);
+    assert.equal(gAfter.approvedSnapshot?.provenance, 'verified_approval');
+  }
+  await act(async () => root.unmount());
+});
+
+test('XM-24: historical records without approval metadata never fabricate approver identity or approval date', async () => {
+  const dir = getLocalPersonaByUid('uid_upp_dir');
+  const ceo = getLocalPersonaByUid('uid_ceo');
+  const initial = createInitialLocalHierarchyState('oee_smed');
+  const goal = initial.goals.find((g) => g.id === 'G_SMED_PROD')!;
+  assert.equal(goal.approvedSnapshot, undefined);
+
+  // 1. Draft save reconstructs missing historical snapshot WITHOUT ownerName or today's date
+  const draftRes = applyLocalSaveGoal(initial, dir, {
+    id: goal.id,
+    unitId: goal.unitId,
+    title: goal.title,
+    horizon: 'annual',
+    year: goal.year,
+    parentGoalId: goal.parentGoalId,
+    alignedStrategyGoalId: goal.alignedStrategyGoalId,
+    baseline: goal.baseline,
+    target: 34,
+    unit: 'min',
+    ownerName: goal.ownerName,
+    kpiSeriesId: goal.kpiSeriesId,
+  });
+  assert.equal(draftRes.ok, true);
+  if (!draftRes.ok) return;
+
+  const afterDraft = draftRes.next.goals.find((g) => g.id === goal.id)!;
+  assert.equal(afterDraft.approvedSnapshot?.provenance, 'reconstructed_historical');
+  assert.equal(afterDraft.approvedSnapshot?.approvedBy, undefined);
+  assert.equal(afterDraft.approvedSnapshot?.approvedAt, undefined);
+  assert.notEqual(afterDraft.approvedSnapshot?.approvedBy, goal.ownerName);
+
+  // 2. Direct Catchball approval archives Rev 1 WITHOUT ownerName or planDue as approval date
+  const cbThread = initial.catchballs.find((c) => c.thread.goal === goal.id)!;
+  const cbUpd = applyLocalCatchballUpdate(initial, dir, cbThread.thread.id, {
+    status: 'Aligned',
+    kind: 'Aligned',
+    text: 'Catchball 32 min',
+    target: 32,
+    resources: goal.resources,
+    expectedRevision: cbThread.thread.revision,
+  });
+  assert.equal(cbUpd.ok, true);
+  if (!cbUpd.ok) return;
+  const sub = applyLocalSubmitApproval(cbUpd.next, ceo, goal.id, cbThread.thread.id);
+  assert.equal(sub.ok, true);
+  if (!sub.ok) return;
+  const appr = applyLocalDecideApproval(sub.next, ceo, sub.approvalId, 'Approved', 2);
+  assert.equal(appr.ok, true);
+  if (!appr.ok) return;
+
+  const updated = appr.next.goals.find((g) => g.id === goal.id)!;
+  const rev1Archived = updated.approvedHistory?.find((h) => h.revision === 1)!;
+  assert.equal(rev1Archived.provenance, 'reconstructed_historical');
+  assert.equal(rev1Archived.approvedBy, undefined);
+  assert.equal(rev1Archived.approvedAt, undefined);
+  assert.notEqual(rev1Archived.approvedAt, goal.planDue);
+
+  // Rev 2 itself IS a verified formal approval with real approver & timestamp
+  assert.equal(updated.approvedSnapshot?.provenance, 'verified_approval');
+  assert.equal(updated.approvedSnapshot?.approvedBy, ceo.displayName);
+  assert.ok(updated.approvedSnapshot?.approvedAt);
+
+  // 3. UI rendering displays "Ej dokumenterat" / "Not recorded" and distinguishes reconstructed records
+  const r = await mount(
+    <LanguageProvider>
+      <HistoricalApprovalMeta snapshot={rev1Archived} testId="hist-meta-test" />
+    </LanguageProvider>
+  );
+  const el = await waitForSelector('[data-testid="hist-meta-test"]');
+  assert.match(el.textContent || '', /Rekonstruerad historisk post|Reconstructed historical record/);
+  assert.match(el.textContent || '', /Ej dokumenterat|Not recorded/);
+  assert.ok(!(el.textContent || '').includes(goal.planDue || '___'));
+  assert.ok(!(el.textContent || '').includes(goal.ownerName || '___'));
+  await act(async () => r.unmount());
+});
+
+test('XM-25: ApprovalSnapshotDiff highlights changed, unchanged, added, and removed controlled values', async () => {
+  const r = await mount(
+    <LanguageProvider>
+      <ApprovalSnapshotDiff
+        testId="diff-matrix-test"
+        current={{
+          title: 'SMED Linje 1',
+          target: 30,
+          baseline: 45,
+          unit: 'min',
+          ownerName: 'Karin',
+          resources: 'Verktygsvagn',
+          planWhat: 'Gammal genomförandeplan',
+          planDue: '2027-09-30',
+          evaluation: 'Månadsvis i Bowling Chart',
+        }}
+        proposed={{
+          title: 'SMED Linje 1',
+          target: 28,
+          baseline: 45,
+          unit: 'min',
+          ownerName: 'Karin',
+          resources: 'Verktygsvagn + snabbkoppling',
+          planWhat: '',
+          planDue: '2027-10-31',
+          evaluation: 'Månadsvis i Bowling Chart',
+          endYear: '2028',
+        }}
+      />
+    </LanguageProvider>
+  );
+
+  const rootEl = await waitForSelector('[data-testid="diff-matrix-test"]');
+  const statusOf = (field: string) =>
+    rootEl.querySelector(`[data-diff-field="${field}"]`)?.getAttribute('data-diff-status');
+
+  assert.equal(statusOf('title'), 'unchanged');
+  assert.equal(statusOf('baseline'), 'unchanged');
+  assert.equal(statusOf('unit'), 'unchanged');
+  assert.equal(statusOf('ownerName'), 'unchanged');
+  assert.equal(statusOf('evaluation'), 'unchanged');
+  assert.equal(statusOf('target'), 'changed');
+  assert.equal(statusOf('resources'), 'changed');
+  assert.equal(statusOf('planDue'), 'changed');
+  assert.equal(statusOf('planWhat'), 'removed');
+  assert.equal(statusOf('endYear'), 'added');
+
+  // Explicit removed value label must appear for planWhat
+  const planWhatEl = rootEl.querySelector('[data-diff-field="planWhat"]')!;
+  assert.ok((planWhatEl.textContent || '').includes('Gammal genomförandeplan'));
+  assert.match(planWhatEl.textContent || '', /Borttagen|Removed/);
+
+  await act(async () => r.unmount());
+});
+
 

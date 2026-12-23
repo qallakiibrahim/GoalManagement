@@ -218,6 +218,7 @@ export interface ApprovedGoalSnapshot {
   isPrivate?: boolean;
   approvedBy?: string;
   approvedAt?: string;
+  provenance?: 'verified_approval' | 'reconstructed_historical' | 'imported';
 }
 
 export interface StrategicGoal extends BaseWorkspaceDoc {
@@ -471,6 +472,7 @@ export interface GoalApproval extends BaseWorkspaceDoc {
   resolvedAt?: string;
   proposedTarget?: number;
   proposedResources?: string;
+  currentSnapshot?: GoalProposedSnapshot;
   proposedSnapshot?: GoalProposedSnapshot;
   supersedesApprovalId?: string;
   supersededReason?: string;
@@ -495,7 +497,8 @@ export interface GoalApproval extends BaseWorkspaceDoc {
     evaluation?: string;
     isPrivate?: boolean;
     approvedBy?: string;
-    approvedAt: string;
+    approvedAt?: string;
+    provenance?: 'verified_approval' | 'reconstructed_historical' | 'imported';
   };
 }
 

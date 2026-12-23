@@ -17,7 +17,14 @@ import {
   InjectedHierarchyKpiSeries,
   useWorkspace,
 } from '../../context/WorkspaceDataContext';
-import type { CatchballThread, GoalHorizon, Initiative } from '../../types/safeqms';
+import type {
+  ApprovedGoalSnapshot,
+  CatchballThread,
+  GoalApproval,
+  GoalHorizon,
+  GoalProposedSnapshot,
+  Initiative,
+} from '../../types/safeqms';
 import {
   buildOrgHierarchyIndex,
   getUnitAncestors,
@@ -55,6 +62,246 @@ const STEP_LABELS: Record<MatrixEditorStep, { en: string; sv: string }> = {
   3: { en: 'Initiative', sv: 'Initiativ' },
   4: { en: 'KPI', sv: 'KPI' },
   5: { en: 'Owner & Review', sv: 'Ägare & Granskning' },
+};
+
+const CONTROLLED_FIELD_META: ReadonlyArray<{
+  key: keyof GoalProposedSnapshot;
+  en: string;
+  sv: string;
+}> = [
+  { key: 'title', en: 'Title', sv: 'Titel' },
+  { key: 'target', en: 'Target', sv: 'Målvärde' },
+  { key: 'baseline', en: 'Baseline', sv: 'Baslinje' },
+  { key: 'unit', en: 'Unit', sv: 'Enhet' },
+  { key: 'ownerName', en: 'Owner', sv: 'Ägare' },
+  { key: 'resources', en: 'Resources', sv: 'Resurser' },
+  { key: 'planWhat', en: 'Implementation plan', sv: 'Genomförandeplan' },
+  { key: 'planDue', en: 'Due date', sv: 'Måldatum' },
+  { key: 'evaluation', en: 'Evaluation method', sv: 'Utvärderingsmetod' },
+  { key: 'horizon', en: 'Horizon', sv: 'Tidshorisont' },
+  { key: 'year', en: 'Year', sv: 'Planår' },
+  { key: 'endYear', en: 'End year', sv: 'Slutår' },
+  { key: 'parentGoalId', en: 'Parent goal', sv: 'Överordnat mål' },
+  { key: 'alignedStrategyGoalId', en: 'Aligned strategy', sv: 'Strategiskt mål' },
+  { key: 'kpiSeriesId', en: 'Linked KPI', sv: 'Kopplad KPI' },
+  { key: 'kpiDefinitionId', en: 'KPI definition', sv: 'KPI-definition' },
+  { key: 'isPrivate', en: 'Private goal', sv: 'Privat mål' },
+];
+
+function isEmptyControlled(val: unknown): boolean {
+  return val === undefined || val === null || val === '';
+}
+
+export const HistoricalApprovalMeta: React.FC<{
+  snapshot?: ApprovedGoalSnapshot | GoalApproval['approvedSnapshot'] | null;
+  testId?: string;
+}> = ({ snapshot, testId }) => {
+  const { t } = useLanguage();
+  const approvedBy = snapshot?.approvedBy?.trim() || undefined;
+  const approvedAt = snapshot?.approvedAt?.trim() || undefined;
+  const isVerified =
+    snapshot?.provenance === 'verified_approval' && Boolean(approvedBy) && Boolean(approvedAt);
+  const isImported = snapshot?.provenance === 'imported';
+  const notRecorded = t('Not recorded', 'Ej dokumenterat');
+
+  return (
+    <div
+      data-testid={testId}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] leading-snug"
+    >
+      <span
+        className={`inline-flex items-center rounded px-1.5 py-0.5 font-semibold border ${
+          isVerified
+            ? 'border-emerald-600/30 bg-emerald-600/10 text-emerald-900 dark:text-emerald-200'
+            : 'border-amber-600/35 bg-amber-500/10 text-amber-950 dark:text-amber-200'
+        }`}
+      >
+        {isVerified
+          ? t('Verified formal approval', 'Verifierat formellt godkännande')
+          : isImported
+            ? t('Imported historical record', 'Importerad historisk post')
+            : t('Reconstructed historical record', 'Rekonstruerad historisk post')}
+      </span>
+      <span className="opacity-85">
+        {t('Approved by', 'Godkänd av')}: <strong>{approvedBy || notRecorded}</strong>
+      </span>
+      <span className="opacity-85">
+        {t('Approved date', 'Godkänd datum')}: <strong>{approvedAt || notRecorded}</strong>
+      </span>
+    </div>
+  );
+};
+
+export interface ApprovalSnapshotDiffProps {
+  current?: Partial<GoalProposedSnapshot> | null;
+  proposed?: Partial<GoalProposedSnapshot> | null;
+  fallbackUnit?: string;
+  goalTitlesById?: Record<string, string>;
+  kpiLabelsById?: Record<string, string>;
+  testId?: string;
+}
+
+export const ApprovalSnapshotDiff: React.FC<ApprovalSnapshotDiffProps> = ({
+  current,
+  proposed,
+  fallbackUnit = '',
+  goalTitlesById = {},
+  kpiLabelsById = {},
+  testId,
+}) => {
+  const { lang, t } = useLanguage();
+
+  const formatFieldVal = (key: keyof GoalProposedSnapshot, val: unknown): string => {
+    if (isEmptyControlled(val)) return '';
+    if (key === 'horizon') {
+      return val === 'strategic'
+        ? t('Strategic', 'Strategiskt')
+        : t('Annual goal', 'Årsmål');
+    }
+    if (key === 'isPrivate') {
+      return val ? t('Yes', 'Ja') : t('No', 'Nej');
+    }
+    if (key === 'target' || key === 'baseline') {
+      const unitLabel = proposed?.unit || current?.unit || fallbackUnit;
+      return unitLabel ? `${String(val)} ${unitLabel}` : String(val);
+    }
+    if (key === 'parentGoalId' || key === 'alignedStrategyGoalId') {
+      return goalTitlesById[String(val)] || String(val);
+    }
+    if (key === 'kpiSeriesId') {
+      return kpiLabelsById[String(val)] || String(val);
+    }
+    return String(val);
+  };
+
+  const rows = CONTROLLED_FIELD_META.map((meta) => {
+    const rawCurr = current?.[meta.key];
+    const rawProp = proposed?.[meta.key];
+    const hasCurr = !isEmptyControlled(rawCurr);
+    const hasProp = !isEmptyControlled(rawProp);
+    if (!hasCurr && !hasProp) return null;
+
+    let status: 'unchanged' | 'changed' | 'added' | 'removed';
+    if (hasCurr && !hasProp) status = 'removed';
+    else if (!hasCurr && hasProp) status = 'added';
+    else if (rawCurr !== rawProp) status = 'changed';
+    else status = 'unchanged';
+
+    return {
+      ...meta,
+      status,
+      currText: hasCurr ? formatFieldVal(meta.key, rawCurr) : '',
+      propText: hasProp ? formatFieldVal(meta.key, rawProp) : '',
+    };
+  }).filter((r): r is NonNullable<typeof r> => r !== null);
+
+  if (rows.length === 0) return null;
+
+  const changedCount = rows.filter((r) => r.status === 'changed').length;
+  const addedCount = rows.filter((r) => r.status === 'added').length;
+  const removedCount = rows.filter((r) => r.status === 'removed').length;
+  const unchangedCount = rows.filter((r) => r.status === 'unchanged').length;
+
+  return (
+    <div data-testid={testId} className="space-y-1.5 w-full min-w-0">
+      <div className="text-[10px] font-medium text-[var(--muted)] flex flex-wrap gap-x-2 gap-y-0.5">
+        {changedCount > 0 && (
+          <span className="text-amber-800 dark:text-amber-300 font-semibold">
+            {changedCount} {t('changed', 'ändrade')}
+          </span>
+        )}
+        {addedCount > 0 && (
+          <span className="text-emerald-800 dark:text-emerald-300 font-semibold">
+            {addedCount} {t('added', 'tillagda')}
+          </span>
+        )}
+        {removedCount > 0 && (
+          <span className="text-rose-800 dark:text-rose-300 font-semibold">
+            {removedCount} {t('removed', 'borttagna')}
+          </span>
+        )}
+        {unchangedCount > 0 && (
+          <span>
+            {unchangedCount} {t('unchanged', 'oförändrade')}
+          </span>
+        )}
+      </div>
+
+      <div className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)] overflow-hidden text-[11px]">
+        {rows.map((row) => {
+          const isModified = row.status !== 'unchanged';
+          const badgeTone =
+            row.status === 'removed'
+              ? 'bg-rose-600/12 text-rose-800 dark:text-rose-200 border-rose-600/30'
+              : row.status === 'added'
+                ? 'bg-emerald-600/12 text-emerald-800 dark:text-emerald-200 border-emerald-600/30'
+                : row.status === 'changed'
+                  ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-600/35'
+                  : 'bg-[var(--surface-subtle)] text-[var(--muted)] border-[var(--border)]';
+          const statusLabel =
+            row.status === 'removed'
+              ? t('Removed', 'Borttagen')
+              : row.status === 'added'
+                ? t('Added', 'Tillagd')
+                : row.status === 'changed'
+                  ? t('Changed', 'Ändrad')
+                  : t('Unchanged', 'Oförändrad');
+          const rowBg =
+            row.status === 'removed'
+              ? 'bg-rose-600/6'
+              : row.status === 'added'
+                ? 'bg-emerald-600/6'
+                : row.status === 'changed'
+                  ? 'bg-amber-500/8'
+                  : 'bg-[var(--surface)]';
+
+          return (
+            <div
+              key={row.key}
+              data-diff-field={row.key}
+              data-diff-status={row.status}
+              className={`p-2 space-y-1 min-w-0 ${rowBg}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className={`font-semibold ${isModified ? 'text-[var(--ink)]' : 'text-[var(--muted)]'}`}>
+                  {lang === 'en' ? row.en : row.sv}
+                </span>
+                <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeTone}`}>
+                  {statusLabel}
+                </span>
+              </div>
+              {isModified ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 min-w-0">
+                  <div className="min-w-0 rounded border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-1">
+                    <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                      {t('Current', 'Nuvarande')}
+                    </div>
+                    <div className={`break-words whitespace-pre-wrap ${row.status === 'removed' ? 'line-through text-rose-800 dark:text-rose-200' : 'text-[var(--muted)]'}`}>
+                      {row.currText || t('— Empty —', '— Tomt —')}
+                    </div>
+                  </div>
+                  <div className="min-w-0 rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1">
+                    <div className="text-[10px] uppercase tracking-wide text-[var(--muted)]">
+                      {t('Proposed', 'Föreslaget')}
+                    </div>
+                    <div className={`break-words whitespace-pre-wrap font-semibold ${row.status === 'removed' ? 'text-rose-800 dark:text-rose-200 italic' : 'text-[var(--ink)]'}`}>
+                      {row.status === 'removed'
+                        ? t('Removed', 'Borttagen')
+                        : row.propText || t('— Empty —', '— Tomt —')}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[var(--muted)] break-words whitespace-pre-wrap">
+                  {row.propText || row.currText}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 };
 
 export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
@@ -818,6 +1065,10 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                 </span>
               )}
             </div>
+            <HistoricalApprovalMeta
+              snapshot={activeGoal.approvedSnapshot}
+              testId="xmatrix-active-approval-meta"
+            />
             {activeGoal.pendingRevision?.status === 'Pending' ? (
               <div className="text-[11px] opacity-90">
                 {t('Pending change draft', 'Begärd ändring (utkast)')} · Rev {activeGoal.pendingRevision.revision}:{' '}
@@ -1541,43 +1792,43 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                         {t('Formal Approvals', 'Formella godkännanden')}
                       </h4>
                       {activeGoalApprovals.map((app) => {
-                        const preview = app.proposedSnapshot;
-                        const previewTarget = preview?.target ?? app.proposedTarget;
-                        const previewUnit = preview?.unit ?? activeGoal?.unit ?? '';
-                        const previewResources = preview?.resources ?? app.proposedResources;
+                        const goalTitlesById = Object.fromEntries(allHierarchyGoals.map((g) => [g.id, g.title]));
+                        const defMap = new Map(kpiDefs.map((d) => [d.id, d.name]));
+                        const kpiLabelsById = Object.fromEntries(
+                          kpiSeries.map((s) => [s.id, defMap.get(s.definitionId) || s.definitionId])
+                        );
+                        const currSnap: Partial<GoalProposedSnapshot> | undefined =
+                          app.currentSnapshot || activeGoal;
+                        const propSnap: Partial<GoalProposedSnapshot> | undefined =
+                          app.proposedSnapshot ||
+                          (app.proposedTarget !== undefined || app.proposedResources !== undefined
+                            ? {
+                                ...(currSnap || {}),
+                                ...(app.proposedTarget !== undefined ? { target: app.proposedTarget } : {}),
+                                ...(app.proposedResources !== undefined ? { resources: app.proposedResources } : {}),
+                              }
+                            : undefined);
                         return (
                           <div
                             key={app.id}
                             data-testid={`editor-approval-card-${app.id}`}
-                            className="rounded-lg border border-[var(--border)] p-3 flex flex-wrap items-start justify-between gap-2"
+                            className="rounded-lg border border-[var(--border)] p-3 space-y-2.5"
                           >
-                            <div className="space-y-1 min-w-0">
-                              <div className="text-[11px] font-bold flex flex-wrap items-center gap-1.5">
-                                <span>
-                                  {t('Revision', 'Revision')} {app.revision ?? 1}
-                                  {app.source === 'catchball'
-                                    ? ' · Catchball'
-                                    : app.source === 'draft'
-                                      ? ` · ${t('Draft', 'Utkast')}`
-                                      : ''}
-                                </span>
-                                <StatusBadge label={tStatus(app.status)} />
-                              </div>
-                              <div className="text-[11px] text-[var(--ink)] space-y-0.5">
-                                {preview?.title && <div className="font-semibold break-words">{preview.title}</div>}
-                                <div className="tabular-nums">
-                                  {t('Target', 'Mål')}: <strong>{previewTarget ?? '—'} {previewUnit}</strong>
-                                  {preview?.baseline !== undefined ? ` · ${t('Baseline', 'Baslinje')}: ${preview.baseline} ${previewUnit}` : ''}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1 min-w-0">
+                                <div className="text-[11px] font-bold flex flex-wrap items-center gap-1.5">
+                                  <span>
+                                    {t('Revision', 'Revision')} {app.revision ?? 1}
+                                    {app.source === 'catchball'
+                                      ? ' · Catchball'
+                                      : app.source === 'draft'
+                                        ? ` · ${t('Draft', 'Utkast')}`
+                                        : ''}
+                                  </span>
+                                  <StatusBadge label={tStatus(app.status)} />
                                 </div>
-                                {previewResources && (
-                                  <div className="text-[var(--muted)] break-words">
-                                    {t('Resources', 'Resurser')}: {previewResources}
-                                  </div>
-                                )}
-                                {preview?.ownerName && (
-                                  <div className="text-[var(--muted)]">
-                                    {t('Owner', 'Ägare')}: {preview.ownerName}
-                                  </div>
+                                {app.status === 'Approved' && (
+                                  <HistoricalApprovalMeta snapshot={app.approvedSnapshot} />
                                 )}
                                 {app.supersededReason && (
                                   <div className="text-[10px] text-amber-800 dark:text-amber-300">
@@ -1585,27 +1836,35 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                                   </div>
                                 )}
                               </div>
+                              {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (
+                                <div className="flex flex-wrap gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    data-testid={`editor-approve-btn-${app.id}`}
+                                    onClick={() => void decideApprovalWithRevision?.(app.id, 'Approved', app.revision)}
+                                    className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
+                                  >
+                                    {t('Approve', 'Godkänn')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`editor-reject-btn-${app.id}`}
+                                    onClick={() => void decideApprovalWithRevision?.(app.id, 'Changes requested', app.revision)}
+                                    className="min-h-[34px] rounded-md border border-[var(--border-strong)] px-2.5 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t('Request changes', 'Begär ändring')}
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                            {app.status === 'Pending' && canWrite && isOrgWideRole(activeRole) && (
-                              <div className="flex gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  data-testid={`editor-approve-btn-${app.id}`}
-                                  onClick={() => void decideApprovalWithRevision?.(app.id, 'Approved', app.revision)}
-                                  className="min-h-[34px] rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white cursor-pointer"
-                                >
-                                  {t('Approve', 'Godkänn')}
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid={`editor-reject-btn-${app.id}`}
-                                  onClick={() => void decideApprovalWithRevision?.(app.id, 'Changes requested', app.revision)}
-                                  className="min-h-[34px] rounded-md border border-[var(--border-strong)] px-2.5 text-[11px] font-semibold cursor-pointer"
-                                >
-                                  {t('Request changes', 'Begär ändring')}
-                                </button>
-                              </div>
-                            )}
+                            <ApprovalSnapshotDiff
+                              current={currSnap}
+                              proposed={propSnap}
+                              fallbackUnit={activeGoal?.unit}
+                              goalTitlesById={goalTitlesById}
+                              kpiLabelsById={kpiLabelsById}
+                              testId={`editor-approval-diff-${app.id}`}
+                            />
                           </div>
                         );
                       })}
