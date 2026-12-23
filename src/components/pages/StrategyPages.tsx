@@ -28,13 +28,15 @@ import {
 } from '../../domain/syncEngine';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
+import { evaluateGoalKpiComparison } from '../../domain/reportingPeriod';
 import { BlockerSection } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
 
 export const PillarsPage: React.FC = () => {
-  const { goals, kpis, initiatives, relations, isoStandards, activeRole, scope, navigate } = useWorkspace();
+  const { goals, kpis, initiatives, relations, isoStandards, activeRole, scope, year, navigate } = useWorkspace();
   const { t, tScope } = useLanguage();
-  const orgGoals = goals.filter((g) => g.level === 'Organization' && visibleToRole(g, activeRole));
+  const visibleAll = goals.filter((g) => visibleToRole(g, activeRole));
+  const orgGoals = visibleAll.filter((g) => g.level === 'Organization');
 
   return (
     <div className="space-y-6">
@@ -62,7 +64,14 @@ export const PillarsPage: React.FC = () => {
 
       <div data-tour="pillars-grid" className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {orgGoals.map((pg) => {
-          const st = computeKpiStatus(kpiById(kpis, pg.kpi));
+          const linkedKpi = kpiById(kpis, pg.kpi);
+          const st = computeKpiStatus(linkedKpi);
+          const cmp = evaluateGoalKpiComparison({
+            goal: pg,
+            kpi: linkedKpi,
+            activePlanYear: year,
+            sharingGoals: linkedKpi ? visibleAll.filter((other) => other.kpi === linkedKpi.id) : [],
+          });
           const childGoals = goals.filter((c) => c.parent === pg.id && visibleToRole(c, activeRole));
           const linkedInits = initiatives.filter(
             (i) =>
@@ -78,7 +87,13 @@ export const PillarsPage: React.FC = () => {
                     <span className="font-mono font-bold text-[var(--muted)]">{pg.id}</span>
                     <span className="text-[var(--muted)]">{pg.year}</span>
                     <StatusBadge label={pg.approval} />
-                    <StatusBadge label={st.label} />
+                    <StatusBadge
+                      label={
+                        !cmp.comparable
+                          ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                          : st.label
+                      }
+                    />
                   </div>
                   <h2 className="mt-1 text-base font-bold text-[var(--ink)]">{pg.title}</h2>
                 </div>
@@ -99,10 +114,15 @@ export const PillarsPage: React.FC = () => {
                   <div className="font-semibold text-[var(--ink)] truncate">{pg.owner}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-[var(--muted)] uppercase font-bold">{t('KPI Pace', 'KPI-takt')}</div>
+                  <div className="text-[10px] text-[var(--muted)] uppercase font-bold">{t('Target', 'Målvärde')}</div>
                   <div className="font-mono font-bold tabular-nums text-[var(--ink)]">
-                    {st.actual ?? '—'} / {pg.target} {pg.unit}
+                    {!cmp.comparable ? `${pg.target} ${pg.unit}` : `${st.actual ?? '—'} / ${pg.target} ${pg.unit}`}
                   </div>
+                  {!cmp.comparable && (
+                    <div className="text-[10px] text-amber-800 dark:text-amber-300 mt-0.5">
+                      {t(cmp.detailEn || 'Not comparable', cmp.detailSv || 'Ej jämförbar')}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[10px] text-[var(--muted)] uppercase font-bold">{t('ISO Links', 'ISO-krav')}</div>
@@ -138,7 +158,7 @@ export const PillarsPage: React.FC = () => {
 };
 
 export const CascadePage: React.FC = () => {
-  const { goals, kpis, initiatives, isoStandards, activeRole, scope, navigate } = useWorkspace();
+  const { goals, kpis, initiatives, isoStandards, activeRole, scope, year, navigate } = useWorkspace();
   const { t, tScope } = useLanguage();
   const [viewMode, setViewMode] = useState<'tree' | 'table'>('tree');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
@@ -158,7 +178,14 @@ export const CascadePage: React.FC = () => {
   const renderNode = (g: StrategicGoal): React.ReactNode => {
     const children = visible.filter((c) => c.parent === g.id);
     const isCollapsed = collapsedIds.has(g.id);
-    const st = computeKpiStatus(kpiById(kpis, g.kpi));
+    const linkedKpi = kpiById(kpis, g.kpi);
+    const st = computeKpiStatus(linkedKpi);
+    const cmp = evaluateGoalKpiComparison({
+      goal: g,
+      kpi: linkedKpi,
+      activePlanYear: year,
+      sharingGoals: linkedKpi ? visible.filter((other) => other.kpi === linkedKpi.id) : [],
+    });
     return (
       <div key={g.id} className="space-y-2">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -178,7 +205,13 @@ export const CascadePage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-mono font-bold text-[var(--muted)]">{g.id}</span>
                 <span className="font-semibold text-teal-700 dark:text-teal-400">{tScope(g.level)}</span>
-                <StatusBadge label={st.label} />
+                <StatusBadge
+                  label={
+                    !cmp.comparable
+                      ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                      : st.label
+                  }
+                />
                 <StatusBadge label={g.approval} />
               </div>
               <button
@@ -189,7 +222,11 @@ export const CascadePage: React.FC = () => {
                 {g.title}
               </button>
               <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                {g.owner} · {st.actual ?? '—'} / {g.target} {g.unit} · {isoShort(isoStandards, g)}
+                {g.owner} ·{' '}
+                {!cmp.comparable
+                  ? `${t('Target', 'Mål')} ${g.target} ${g.unit} (${t(cmp.detailEn || 'Not comparable', cmp.detailSv || 'Ej jämförbar')})`
+                  : `${st.actual ?? '—'} / ${g.target} ${g.unit}`}{' '}
+                · {isoShort(isoStandards, g)}
               </div>
             </div>
           </div>
@@ -279,7 +316,15 @@ export const CascadePage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
-                {visible.map((g) => (
+                {visible.map((g) => {
+                  const linkedKpi = kpiById(kpis, g.kpi);
+                  const cmp = evaluateGoalKpiComparison({
+                    goal: g,
+                    kpi: linkedKpi,
+                    activePlanYear: year,
+                    sharingGoals: linkedKpi ? visible.filter((other) => other.kpi === linkedKpi.id) : [],
+                  });
+                  return (
                   <tr
                     key={g.id}
                     onClick={() => navigate('goal', g.id)}
@@ -297,10 +342,17 @@ export const CascadePage: React.FC = () => {
                       <StatusBadge label={g.approval} />
                     </td>
                     <td className="px-4 py-2.5">
-                      <StatusBadge label={computeKpiStatus(kpiById(kpis, g.kpi)).label} />
+                      <StatusBadge
+                        label={
+                          !cmp.comparable
+                            ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                            : computeKpiStatus(linkedKpi).label
+                        }
+                      />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -935,7 +987,14 @@ export const StrategyA3Page: React.FC = () => {
               02 · {t('Deployed Annual Objectives', 'Nedbrutna årsmål')} ({annualGoals.length})
             </div>
             {annualGoals.map((g) => {
-              const st = computeKpiStatus(kpiById(kpis, g.kpi));
+              const linkedKpi = kpiById(kpis, g.kpi);
+              const st = computeKpiStatus(linkedKpi);
+              const cmp = evaluateGoalKpiComparison({
+                goal: g,
+                kpi: linkedKpi,
+                activePlanYear: year,
+                sharingGoals: linkedKpi ? goals.filter((other) => visibleToRole(other, activeRole) && other.kpi === linkedKpi.id) : [],
+              });
               return (
                 <div key={g.id} className="flex items-center justify-between gap-2 text-xs border-b border-[var(--border)] pb-2 last:border-0 last:pb-0">
                   <div>
@@ -950,8 +1009,14 @@ export const StrategyA3Page: React.FC = () => {
                     <div className="text-[11px] text-[var(--muted)]">{tScope(g.level)} · {g.owner}</div>
                   </div>
                   <div className="text-right font-mono tabular-nums shrink-0">
-                    <div className="font-bold">{st.actual ?? '—'} / {g.target} {g.unit}</div>
-                    <div className="text-[10px] text-[var(--muted)]">{tStatus(st.label)}</div>
+                    <div className="font-bold">
+                      {!cmp.comparable ? `${t('Target', 'Mål')} ${g.target} ${g.unit}` : `${st.actual ?? '—'} / ${g.target} ${g.unit}`}
+                    </div>
+                    <div className="text-[10px] text-[var(--muted)]">
+                      {!cmp.comparable
+                        ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                        : tStatus(st.label)}
+                    </div>
                   </div>
                 </div>
               );

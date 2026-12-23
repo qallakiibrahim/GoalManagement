@@ -242,7 +242,19 @@ export type MatrixCheckCode =
   | 'missing_targets'
   | 'missing_owner'
   | 'multiple_primary_owners'
-  | 'kpi_deviation';
+  | 'kpi_deviation'
+  | 'KPI_UNIT_MISMATCH'
+  | 'SHARED_KPI_TARGET_CONFLICT'
+  | 'SHARED_KPI_SERIES'
+  | 'KPI_UNIT_LABEL_VARIANCE'
+  | 'MULTI_YEAR_STRATEGIC_HORIZON'
+  | 'LEGACY_APPROVAL_SNAPSHOTS'
+  | 'UNMEASURED_PERIOD'
+  | 'GOAL_MISSING_KPI'
+  | 'GOAL_MISSING_INITIATIVE'
+  | 'KPI_MISSING_PRIMARY_OWNER'
+  | 'LEGACY_TEXT_SCOPE'
+  | 'DANGLING_REFERENCE';
 
 export type MatrixEditorStep = 1 | 2 | 3 | 4 | 5;
 

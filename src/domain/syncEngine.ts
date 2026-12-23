@@ -333,8 +333,14 @@ export function xm3OwnerImpact(kpiOwners: KpiOwnerLink[], kpiId: string, ownerNa
 
 export function xm3Data(snap: DomainSnapshot) {
   const kpiIdsSet = new Set(snap.kpis.map((k) => k.id));
-  const isStrategicGoal = (g: StrategicGoal) =>
-    g.horizon === 'strategic' || (!g.horizon && g.level === 'Organization' && !g.parent);
+  const isStrategicGoal = (g: StrategicGoal) => {
+    if (g.horizon === 'strategic') return true;
+    const rawYear = (g.year || '').trim();
+    const rangeMatch = rawYear.match(/^(\d{4})\s*[–\-]\s*(\d{4})$/);
+    if (rangeMatch && Number(rangeMatch[2]) > Number(rangeMatch[1])) return true;
+    if (g.endYear && rawYear && g.endYear.trim() !== rawYear) return true;
+    return !g.horizon && g.level === 'Organization' && !g.parent;
+  };
   const annual = snap.goals.filter(
     (g) =>
       !isStrategicGoal(g) &&

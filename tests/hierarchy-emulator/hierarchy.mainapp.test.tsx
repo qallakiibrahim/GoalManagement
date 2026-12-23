@@ -96,6 +96,15 @@ const LEGACY_NORDIC_DOC: WorkspaceDoc = {
   isoStandards: ISO_EXAMPLE_CATALOG,
 };
 
+interface HarnessControl {
+  openLocal: (uid?: string) => void;
+  exitLocal: () => void;
+  selectPersona: (uid: string) => void;
+  resetLocal: () => void;
+}
+
+let harnessControl: HarnessControl | null = null;
+
 interface HarnessProps {
   initialSignedInLegacy?: boolean;
   initialLocalActive?: boolean;
@@ -297,6 +306,13 @@ const MainAppHarness: React.FC<HarnessProps> = ({
     const resetLocal = () => {
       clearLocalHierarchySessionState();
       setSessionState(createInitialLocalHierarchyState());
+    };
+
+    harnessControl = {
+      openLocal,
+      exitLocal,
+      selectPersona,
+      resetLocal,
     };
 
     const switchWs = async (wsId: string) => {
@@ -759,18 +775,22 @@ beforeEach(() => {
   document.body.innerHTML = '';
 });
 
-test('MA-1: Ordinary login screen opens local ID-hierarchy workspace into AppShell with short Basic menu', async () => {
+test('MA-1: Production login screen exposes zero demo workspace controls and ID-hierarchy Basic user sees short AppShell menu', async () => {
   mount(<MainAppHarness initialLocalActive={false} />);
 
-  const openBtn = await waitForSelector('[data-testid="open-local-hierarchy-btn"]');
-  assert.match(openBtn.textContent || '', /Öppna lokal exempelarbetsyta/i);
+  // Production login screen must NOT expose the removed local example workspace button or banner
+  assert.equal(document.querySelector('[data-testid="open-local-hierarchy-btn"]'), null);
+  assert.equal(document.querySelector('[data-testid="local-example-bar"]'), null);
+  assert.equal(document.querySelector('[data-testid="sidebar-open-local-example-btn"]'), null);
 
+  // Mount isolated ID-hierarchy workspace fixture in test harness -> AppShell stays clean (no demo bar)
   await act(async () => {
-    openBtn.click();
+    harnessControl!.openLocal('uid_upp_basic');
   });
 
-  await waitForSelector('[data-testid="local-example-bar"]');
   await waitForSelector('[data-testid="basic-work-hierarchy-view"]');
+  assert.equal(document.querySelector('[data-testid="local-example-bar"]'), null);
+  assert.equal(document.querySelector('[data-testid="local-persona-select"]'), null);
 
   // Short Basic user sidebar menu: Mitt arbete, Mina mål, Hjälp
   const nav = document.querySelector('nav[aria-label="Vardagsmeny"]');
@@ -847,13 +867,13 @@ test('MA-2: Uppsala Basic user completes own task (persists across reload), open
   );
 });
 
-test('MA-3: Persona switcher isolates Falkenberg vs Uppsala, supports Both sites, and blocks Unassigned user', async () => {
+test('MA-3: Scoped unit-ID isolation separates Falkenberg vs Uppsala, supports Both sites, and blocks Unassigned user', async () => {
   mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_upp_basic" />);
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
+  await waitForSelector('[data-testid="bw-task-row-T_UPP_OWN"]');
 
   // Switch to Falkenberg Basic user (same department name "Produktion", distinct unit ID)
   await act(async () => {
-    setReactSelectValue(select, 'uid_fal_basic');
+    harnessControl!.selectPersona('uid_fal_basic');
   });
   await waitForSelector('[data-testid="bw-task-row-T_FAL_OWN"]');
   assert.equal(document.querySelector('[data-testid="bw-task-row-T_UPP_OWN"]'), null);
@@ -861,7 +881,7 @@ test('MA-3: Persona switcher isolates Falkenberg vs Uppsala, supports Both sites
 
   // Switch to Both sites Basic user
   await act(async () => {
-    setReactSelectValue(select, 'uid_both_basic');
+    harnessControl!.selectPersona('uid_both_basic');
   });
   await waitForSelector('[data-testid="bw-task-row-T_FAL_BOTH"]');
   assert.match(document.body.textContent || '', /Koncern › Uppsala › Produktion/);
@@ -869,7 +889,7 @@ test('MA-3: Persona switcher isolates Falkenberg vs Uppsala, supports Both sites
 
   // Switch to Unassigned Basic user
   await act(async () => {
-    setReactSelectValue(select, 'uid_none_basic');
+    harnessControl!.selectPersona('uid_none_basic');
   });
   const noAssign = await waitForSelector('[data-testid="basic-work-zero-assignment"]');
   assert.match(noAssign.textContent || '', /Ingen tilldelad avdelning|Ingen tilldelad enhet|Ingen enhetstilldelning/i);
@@ -942,9 +962,8 @@ test('MA-4: Department director lands on Min avdelning and completes KPI actual,
   );
 
   // Switch to VD to verify Uppsala = 74 % and Falkenberg untouched = 76 %
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
   await act(async () => {
-    setReactSelectValue(select, 'uid_ceo');
+    harnessControl!.selectPersona('uid_ceo');
   });
   await waitForSelector('[data-testid="vd-overview-page"]');
   assert.match(
@@ -1022,9 +1041,8 @@ test('MA-6: Auditor is strictly read-only and Reset restores all example data cl
   );
 
   // Switch to Auditor
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_auditor');
+    harnessControl!.selectPersona('uid_upp_auditor');
   });
   await waitForSelector('[data-testid="gk-auditor-hierarchy"]');
   const pageContainer = document.querySelector('[data-testid="gk-auditor-hierarchy"]')!;
@@ -1032,15 +1050,15 @@ test('MA-6: Auditor is strictly read-only and Reset restores all example data cl
   assert.equal(pageContainer.querySelectorAll('button').length, 0, 'Auditor must have 0 write buttons');
   assert.doesNotMatch(pageContainer.textContent || '', /Falkenberg/);
 
-  // Click Reset example data in AppShell local bar
-  const resetBtn = await waitForSelector('[data-testid="local-reset-btn"]');
+  // Reset test fixture session state via harness (AppShell exposes no production demo reset button)
+  assert.equal(document.querySelector('[data-testid="local-reset-btn"]'), null);
   await act(async () => {
-    resetBtn.click();
+    harnessControl!.resetLocal();
   });
 
   // Switch back to Department director and verify Uppsala OEE is back to 71
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_dir');
+    harnessControl!.selectPersona('uid_upp_dir');
   });
   await waitForSelector('[data-testid="dept-focus-page"]');
   assert.match(
@@ -1050,7 +1068,7 @@ test('MA-6: Auditor is strictly read-only and Reset restores all example data cl
   );
 });
 
-test('MA-7: Switching back to a legacy workspace (Nordic Operations simulation) renders legacy view with zero auto-writes', async () => {
+test('MA-7: Switching back to a real shared workspace (Nordic Operations simulation) renders shared view with zero auto-writes and zero demo sidebar buttons', async () => {
   const legacyMutations: string[] = [];
   mount(
     <MainAppHarness
@@ -1062,11 +1080,10 @@ test('MA-7: Switching back to a legacy workspace (Nordic Operations simulation) 
   );
 
   await waitForSelector('[data-testid="vd-overview-page"]');
-  const exitBtn = await waitForSelector('[data-testid="local-exit-btn"]');
-  assert.match(exitBtn.textContent || '', /Nordic Operations/);
+  assert.equal(document.querySelector('[data-testid="local-exit-btn"]'), null);
 
   await act(async () => {
-    exitBtn.click();
+    harnessControl!.exitLocal();
   });
 
   await waitForCondition(
@@ -1074,16 +1091,8 @@ test('MA-7: Switching back to a legacy workspace (Nordic Operations simulation) 
     'Legacy overview loaded'
   );
   assert.equal(document.querySelector('[data-testid="local-example-bar"]'), null);
+  assert.equal(document.querySelector('[data-testid="sidebar-open-local-example-btn"]'), null);
   assert.equal(legacyMutations.length, 0, 'Opening legacy workspace must trigger zero automatic writes');
-
-  // From signed-in legacy workspace, the local example workspace is 1 click away in the sidebar without mutating legacy data
-  const sidebarLocalBtn = await waitForSelector('[data-testid="sidebar-open-local-example-btn"]');
-  assert.match(sidebarLocalBtn.textContent || '', /Öppna exempelarbetsyta/i);
-  await act(async () => {
-    sidebarLocalBtn.click();
-  });
-  await waitForSelector('[data-testid="local-example-bar"]');
-  assert.equal(legacyMutations.length, 0, 'Switching to local example workspace must trigger zero legacy writes');
 });
 
 test('MA-8: Don’t Make Me Think — Att göra nu excludes colleague tasks, shows completion confirmation + Klara uppgifter after Klarmarkera', async () => {
@@ -1140,9 +1149,8 @@ test('MA-9: Plain Swedish wording across Basic, Department director, VD, and Rev
   assert.doesNotMatch(basicText, /enhets-ID|sammanhang|site-mål/i);
 
   // 2. Department director view: explicit period + unit + confirmation with saved value
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_dir');
+    harnessControl!.selectPersona('uid_upp_dir');
   });
   const deptView = await waitForSelector('[data-testid="dept-focus-page"]');
   const deptText = deptView.textContent || '';
@@ -1166,7 +1174,7 @@ test('MA-9: Plain Swedish wording across Basic, Department director, VD, and Rev
 
   // 3. VD overview: plain Swedish drill-down heading, full paths for both Produktion, no double-counting statement
   await act(async () => {
-    setReactSelectValue(select, 'uid_ceo');
+    harnessControl!.selectPersona('uid_ceo');
   });
   const vdView = await waitForSelector('[data-testid="vd-overview-page"]');
   const vdText = vdView.textContent || '';
@@ -1178,7 +1186,7 @@ test('MA-9: Plain Swedish wording across Basic, Department director, VD, and Rev
 
   // 4. Revisor view: Swedish "Revisor" label and strictly read-only
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_auditor');
+    harnessControl!.selectPersona('uid_upp_auditor');
   });
   const auditorView = await waitForSelector('[data-testid="gk-auditor-hierarchy"]');
   const auditorText = auditorView.textContent || '';
@@ -1405,16 +1413,16 @@ test('MA-12: Full English bilingual parity across Employee, Department director,
   mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_upp_basic" initialLang="en" />);
   await waitForSelector('[data-testid="basic-work-hierarchy-view"]');
 
-  // 1. Localized English persona options in View as selector
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
-  const optionLabels = Array.from(select.options).map((o) => o.textContent || '');
-  assert.ok(optionLabels.some((l) => l.includes('Employee · Uppsala Production')));
-  assert.ok(optionLabels.some((l) => l.includes('Department director · Uppsala Production')));
-  assert.ok(optionLabels.some((l) => l.includes('CEO · Group')));
-  assert.ok(optionLabels.some((l) => l.includes('Auditor · Uppsala Production')));
+  // 1. Verify English persona metadata (fixture-level; no demo persona switcher rendered in production AppShell)
+  assert.equal(document.querySelector('[data-testid="local-persona-select"]'), null);
+  const enLabels = LOCAL_HIERARCHY_PERSONAS.map((p) => p.labelEn || '');
+  assert.ok(enLabels.some((l) => l.includes('Employee · Uppsala Production')));
+  assert.ok(enLabels.some((l) => l.includes('Department director · Uppsala Production')));
+  assert.ok(enLabels.some((l) => l.includes('CEO · Group')));
+  assert.ok(enLabels.some((l) => l.includes('Auditor · Uppsala Production')));
   assert.ok(
-    optionLabels.every((l) => !/Medarbetare|Avdelningschef|Revisor|VD ·/.test(l)),
-    'English View as selector must not leak Swedish role names'
+    enLabels.every((l) => !/Medarbetare|Avdelningschef|Revisor|VD ·/.test(l)),
+    'English fixture labels must not leak Swedish role names'
   );
 
   // Singular English grammar in BasicWorkPage summary (1 own task · 1 pulse card)
@@ -1423,7 +1431,7 @@ test('MA-12: Full English bilingual parity across Employee, Department director,
 
   // 2. Department director in English: localized aria-label, KPI form submit & blocker confirmation
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_dir');
+    harnessControl!.selectPersona('uid_upp_dir');
   });
   await waitForSelector('[data-testid="dept-focus-page"]');
   const kpiInput = (await waitForSelector(
@@ -1452,7 +1460,7 @@ test('MA-12: Full English bilingual parity across Employee, Department director,
 
   // 3. VD in English: clickable plant summary card + English KPI labels in Goals & KPIs
   await act(async () => {
-    setReactSelectValue(select, 'uid_ceo');
+    harnessControl!.selectPersona('uid_ceo');
   });
   await waitForSelector('[data-testid="vd-overview-page"]');
   const uppCard = (await waitForSelector('[data-testid="vd-site-card-site_uppsala"]')) as HTMLButtonElement;
@@ -1477,7 +1485,7 @@ test('MA-12: Full English bilingual parity across Employee, Department director,
 
   // 4. Auditor in English: English KPI labels and strictly 0 inputs/buttons
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_auditor');
+    harnessControl!.selectPersona('uid_upp_auditor');
   });
   const audView = await waitForSelector('[data-testid="gk-auditor-hierarchy"]');
   assert.match(audView.textContent || '', /Actual:/);
@@ -1488,7 +1496,7 @@ test('MA-12: Full English bilingual parity across Employee, Department director,
   assert.equal(audView.querySelectorAll('button').length, 0);
 });
 
-test('MA-13: Workflow polish & keyboard accessibility — 1-click jump to completed tasks, Escape closes pulse detail & mobile drawer, inline KPI validation, blocker reopen feedback, and reset confirmation', async () => {
+test('MA-13: Workflow polish & keyboard accessibility — 1-click jump to completed tasks, Escape closes pulse detail & mobile drawer, inline KPI validation, blocker reopen feedback, and clean fixture reset', async () => {
   mount(<MainAppHarness initialLocalActive={true} initialPersonaUid="uid_upp_basic" initialLang="sv" />);
   await waitForSelector('[data-testid="basic-work-hierarchy-view"]');
 
@@ -1531,9 +1539,8 @@ test('MA-13: Workflow polish & keyboard accessibility — 1-click jump to comple
   assert.equal(completedDetails.open, true, '1-click jump button must expand Klara uppgifter');
 
   // Switch to Department director -> test empty KPI validation + blocker resolve/reopen feedback + dismiss
-  const select = (await waitForSelector('[data-testid="local-persona-select"]')) as HTMLSelectElement;
   await act(async () => {
-    setReactSelectValue(select, 'uid_upp_dir');
+    harnessControl!.selectPersona('uid_upp_dir');
   });
   await waitForSelector('[data-testid="dept-focus-page"]');
   const kpiInput = (await waitForSelector(
@@ -1567,12 +1574,16 @@ test('MA-13: Workflow polish & keyboard accessibility — 1-click jump to comple
   });
   assert.equal(document.querySelector('[data-testid="dept-kpi-feedback"]'), null);
 
-  // Reset example data shows confirmation banner
+  // Reset via isolated test harness restores task state cleanly (no demo reset button in AppShell)
+  assert.equal(document.querySelector('[data-testid="local-reset-btn"]'), null);
   await act(async () => {
-    (await waitForSelector('[data-testid="local-reset-btn"]')).click();
+    harnessControl!.resetLocal();
   });
-  const resetConfirm = await waitForSelector('[data-testid="local-reset-confirmation"]');
-  assert.match(resetConfirm.textContent || '', /återställts till utgångsläget/i);
+  assert.equal(
+    loadLocalHierarchySessionState().tasks.find((t) => t.id === 'T_UPP_OWN')?.status,
+    'Open',
+    'Harness fixture reset must restore task state cleanly'
+  );
 });
 
 

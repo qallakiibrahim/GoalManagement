@@ -43,7 +43,7 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
 
-import { formatMonthName } from '../../domain/reportingPeriod';
+import { evaluateGoalKpiComparison, formatMonthName } from '../../domain/reportingPeriod';
 
 export const OverviewPage: React.FC = () => {
   const { hierarchyData } = useWorkspace();
@@ -652,6 +652,7 @@ const LegacyOverviewPage: React.FC = () => {
   const { t, tScope } = useLanguage();
   const {
     scope,
+    year,
     goals,
     kpis,
     initiatives,
@@ -675,6 +676,46 @@ const LegacyOverviewPage: React.FC = () => {
   const orgGoals = goals.filter((g) => g.level === 'Organization' && visibleToRole(g, activeRole));
   const summary = managementSummary(domainSnapshot);
   const exceptions = pdcaExceptionQueue(domainSnapshot, scope, true);
+
+  const visibleRoleGoalsAll = useMemo(
+    () => goals.filter((g) => visibleToRole(g, activeRole)),
+    [goals, activeRole]
+  );
+
+  const goalComparisonById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateGoalKpiComparison>>();
+    for (const g of visibleRoleGoalsAll) {
+      const k = kpiById(kpis, g.kpi);
+      const sharing = k ? visibleRoleGoalsAll.filter((other) => other.kpi === k.id) : [];
+      map.set(
+        g.id,
+        evaluateGoalKpiComparison({
+          goal: g,
+          kpi: k,
+          activePlanYear: year,
+          sharingGoals: sharing,
+        })
+      );
+    }
+    return map;
+  }, [visibleRoleGoalsAll, kpis, year]);
+
+  const comparableStats = useMemo(() => {
+    let onTrack = 0;
+    let riskOrOff = 0;
+    let notComparable = 0;
+    for (const g of visibleGoals) {
+      const cmp = goalComparisonById.get(g.id);
+      if (!cmp || !cmp.comparable) {
+        notComparable++;
+        continue;
+      }
+      const st = computeKpiStatus(kpiById(kpis, g.kpi));
+      if (st.label === 'On track') onTrack++;
+      else if (st.label === 'At risk' || st.label === 'Off track') riskOrOff++;
+    }
+    return { onTrack, riskOrOff, notComparable };
+  }, [visibleGoals, goalComparisonById, kpis]);
 
   const actionableCatchballs = catchballs.filter(
     (c) =>
@@ -756,8 +797,11 @@ const LegacyOverviewPage: React.FC = () => {
             {t('Goals in Scope', 'Mål i omfattning')}
           </div>
           <div className="text-2xl font-bold tabular-nums text-[var(--ink)]">{visibleGoals.length}</div>
-          <div className="text-xs text-[var(--muted)]">
-            {summary.on.length} {t('on track', 'i fas')} · {summary.risk.length + summary.off.length} {t('risk/off', 'risk/avvikelse')}
+          <div className="text-xs text-[var(--muted)]" data-testid="overview-goals-status-summary">
+            {comparableStats.onTrack} {t('on track', 'i fas')} · {comparableStats.riskOrOff} {t('risk/off', 'risk/avvikelse')}
+            {comparableStats.notComparable > 0
+              ? ` · ${comparableStats.notComparable} ${t('not comparable', 'ej jämförbara')}`
+              : ''}
           </div>
         </Card>
         <Card className="p-4 space-y-1.5">
@@ -809,6 +853,7 @@ const LegacyOverviewPage: React.FC = () => {
           {orgGoals.map((pg) => {
             const k = kpiById(kpis, pg.kpi);
             const st = computeKpiStatus(k);
+            const cmp = goalComparisonById.get(pg.id);
             const childCount = goals.filter(
               (c) =>
                 c.level !== 'Organization' &&
@@ -820,19 +865,39 @@ const LegacyOverviewPage: React.FC = () => {
               <button
                 key={pg.id}
                 type="button"
+                data-testid={`overview-pillar-card-${pg.id}`}
                 onClick={() => navigate('goal', pg.id)}
                 className="text-left rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--card-shadow)] p-4 hover:border-teal-600/50 dark:hover:border-teal-400/50 transition-colors space-y-2 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-[var(--muted)]">{pg.id}</span>
-                  <StatusBadge label={st.label} />
+                  <StatusBadge
+                    label={
+                      cmp && !cmp.comparable
+                        ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                        : st.label
+                    }
+                  />
                 </div>
                 <div className="text-sm font-bold text-[var(--ink)] line-clamp-2">{pg.title}</div>
                 <div className="text-xs text-[var(--muted)]">
                   {pg.iso || isoShort(isoStandards, pg)} · {childCount} {t('linked goals', 'kopplade mål')}
                 </div>
                 <div className="pt-1 text-xs font-semibold tabular-nums text-[var(--ink)]">
-                  KPI: {st.actual !== undefined ? `${st.actual} ${pg.unit || ''}` : '—'} / {t('Target', 'Mål')} {pg.target} {pg.unit || ''}
+                  {cmp && !cmp.comparable ? (
+                    <div className="space-y-0.5">
+                      <div>
+                        {t('Target', 'Mål')} {pg.target} {pg.unit || ''}
+                      </div>
+                      <div className="text-[11px] font-normal text-[var(--muted)]">
+                        {t(cmp.detailEn || 'Not directly comparable', cmp.detailSv || 'Ej direkt jämförbar')}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      KPI: {st.actual !== undefined ? `${st.actual} ${pg.unit || ''}` : '—'} / {t('Target', 'Mål')} {pg.target} {pg.unit || ''}
+                    </>
+                  )}
                 </div>
               </button>
             );
@@ -908,12 +973,15 @@ const LegacyOverviewPage: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {visibleGoals.map((g) => {
-                  const st = computeKpiStatus(kpiById(kpis, g.kpi));
+                  const linkedKpi = kpiById(kpis, g.kpi);
+                  const st = computeKpiStatus(linkedKpi);
+                  const cmp = goalComparisonById.get(g.id);
                   const plan = goalPlanCheck(g, kpis);
                   const linkedCount = initiatives.filter((i) => initiativeLinkedToGoal(i, g.id, relations)).length;
                   return (
                     <tr
                       key={g.id}
+                      data-testid={`overview-goal-row-${g.id}`}
                       onClick={() => navigate('goal', g.id)}
                       className="hover:bg-[var(--surface-subtle)]/50 cursor-pointer"
                     >
@@ -924,20 +992,38 @@ const LegacyOverviewPage: React.FC = () => {
                         </div>
                         <div className="text-[11px] text-[var(--muted)] mt-0.5">
                           {isoShort(isoStandards, g)} · {linkedCount} {t(linkedCount === 1 ? 'initiative' : 'initiatives', 'initiativ')}
+                          {cmp?.goalPeriodLabel ? ` · ${cmp.goalPeriodLabel}` : ''}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-[var(--muted)]">
                         <div className="font-medium text-[var(--ink)]">{tScope(g.level)}</div>
                         <div>{g.owner}</div>
                       </td>
-                      <td className="px-4 py-3 font-mono tabular-nums">
-                        <div className="font-semibold text-[var(--ink)]">
-                          {st.actual !== undefined ? st.actual : '—'} / {g.target} {g.unit}
-                        </div>
+                      <td className="px-4 py-3 font-mono tabular-nums" data-testid={`overview-goal-target-${g.id}`}>
+                        {cmp && !cmp.comparable ? (
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-[var(--ink)]">
+                              {t('Target', 'Mål')}: {g.target} {g.unit}
+                            </div>
+                            <div className="font-sans text-[10px] text-amber-800 dark:text-amber-300">
+                              {t(cmp.detailEn || 'Not comparable', cmp.detailSv || 'Ej jämförbar')}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="font-semibold text-[var(--ink)]">
+                            {st.actual !== undefined ? st.actual : '—'} / {g.target} {g.unit}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3" data-testid={`overview-goal-status-${g.id}`}>
                         <div className="flex flex-wrap gap-1">
-                          <StatusBadge label={st.label} />
+                          <StatusBadge
+                            label={
+                              cmp && !cmp.comparable
+                                ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
+                                : st.label
+                            }
+                          />
                           <StatusBadge label={g.approval} />
                         </div>
                       </td>

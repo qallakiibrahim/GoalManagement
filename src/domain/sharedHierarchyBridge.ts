@@ -4,6 +4,7 @@
 import type {
   GoalApproval,
   GoalHorizon,
+  Initiative,
   KpiMetric,
   KpiOwnerLink,
   MatrixRelation,
@@ -16,6 +17,7 @@ import {
   type WorkspaceMappingAuditReport,
   auditWorkspaceHierarchyMapping,
 } from './orgHierarchy';
+import type { MatrixCompletenessCheck, MatrixEditorStep } from './planningModel';
 
 export interface LegacyWorkspaceSnapshot extends AuditableWorkspaceSnapshot {
   workspaceId?: string;
@@ -754,4 +756,284 @@ export function applyMigrationPlanInMemory(
  */
 export function rollbackMigrationInMemory(backupSnapshot: LegacyWorkspaceSnapshot): LegacyWorkspaceSnapshot {
   return deepClone(backupSnapshot);
+}
+
+// -----------------------------------------------------------------------------
+// FAS 9B Read-Only UI Bridge Helpers (Zero writes, strictly role-filtered input)
+// -----------------------------------------------------------------------------
+
+export interface ReadOnlyMatrixChecksInput {
+  workspaceId?: string;
+  workspaceName?: string;
+  visibleGoals: StrategicGoal[];
+  visibleInitiatives: Initiative[];
+  visibleKpis: KpiMetric[];
+  visibleRelations: MatrixRelation[];
+  visibleKpiOwners: KpiOwnerLink[];
+  visibleApprovals: GoalApproval[];
+  visibleReviews?: PdcaReview[];
+  activeMonthIndex: number;
+  units?: OrgUnit[];
+}
+
+export interface ReadOnlyBridgeCheckResult {
+  checks: MatrixCompletenessCheck[];
+  report: SharedWorkspaceDiscrepancyReport;
+  unitMismatchGoalIds: Set<string>;
+  sharedKpiIds: Set<string>;
+  multiYearGoalIds: Set<string>;
+}
+
+/**
+ * Projects role- and scope-filtered legacy workspace records into bilingual X-Matrix completeness
+ * and discrepancy checks by reusing buildSharedWorkspaceDiscrepancyReport.
+ * Never mutates inputs, never fabricates missing unit IDs, actuals, or approvals.
+ */
+export function buildReadOnlyMatrixChecks(input: ReadOnlyMatrixChecksInput): ReadOnlyBridgeCheckResult {
+  const {
+    workspaceId = 'shared',
+    workspaceName = 'Workspace',
+    visibleGoals,
+    visibleInitiatives,
+    visibleKpis,
+    visibleRelations,
+    visibleKpiOwners,
+    visibleApprovals,
+    visibleReviews = [],
+    activeMonthIndex,
+    units = [],
+  } = input;
+
+  const report = buildSharedWorkspaceDiscrepancyReport(
+    {
+      workspaceId,
+      workspaceName,
+      goals: visibleGoals,
+      initiatives: visibleInitiatives,
+      kpis: visibleKpis,
+      relations: visibleRelations,
+      kpiOwners: visibleKpiOwners,
+      approvals: visibleApprovals,
+      reviews: visibleReviews,
+    },
+    units
+  );
+
+  const checks: MatrixCompletenessCheck[] = [];
+  const unitMismatchGoalIds = new Set<string>();
+  const sharedKpiIds = new Set<string>();
+  const multiYearGoalIds = new Set<string>();
+
+  const goalById = new Map(visibleGoals.map((g) => [g.id, g]));
+  const kpiById = new Map(visibleKpis.map((k) => [k.id, k]));
+
+  // 1. Critical KPI unit mismatches (e.g. K-003 "h" vs G-012 "stops/wk") — NEVER compared
+  for (const d of report.discrepancies) {
+    if (d.category === 'kpi_unit_mismatch') {
+      const k = kpiById.get(d.recordId);
+      const gid = d.relatedIds[0];
+      const g = gid ? goalById.get(gid) : undefined;
+      if (gid) unitMismatchGoalIds.add(gid);
+      checks.push({
+        id: d.id,
+        severity: 'error',
+        code: 'KPI_UNIT_MISMATCH',
+        entityType: gid ? 'goal' : 'kpi',
+        entityId: gid || d.recordId,
+        targetStep: 4,
+        messageEn: `Unit mismatch (not compared): KPI "${k?.name || d.recordId}" (${k?.unit || '?'}) conflicts with goal "${g?.title || gid}" (${g?.unit || '?'}) — owner decision required.`,
+        messageSv: `Enhetskonflikt (jämförs ej): KPI "${k?.name || d.recordId}" (${k?.unit || '?'}) matchar inte mål "${g?.title || gid}" (${g?.unit || '?'}) — kräver ägarbeslut.`,
+      });
+    }
+  }
+
+  // 2. Shared KPIs with conflicting targets or shared actuals across multiple goals
+  for (const d of report.discrepancies) {
+    if (d.category === 'shared_kpi_target_conflict' || d.category === 'shared_kpi_across_units') {
+      sharedKpiIds.add(d.recordId);
+      const k = kpiById.get(d.recordId);
+      const linked = d.relatedIds
+        .map((gid) => goalById.get(gid))
+        .filter((g): g is StrategicGoal => Boolean(g));
+      const targetsText = linked
+        .map((g) => `${g.id}: ${g.target ?? '—'} ${g.unit || k?.unit || ''}`)
+        .join(', ');
+      const isConflict = d.category === 'shared_kpi_target_conflict';
+      checks.push({
+        id: d.id,
+        severity: isConflict ? 'error' : 'warning',
+        code: isConflict ? 'SHARED_KPI_TARGET_CONFLICT' : 'SHARED_KPI_SERIES',
+        entityType: 'kpi',
+        entityId: d.recordId,
+        targetStep: 4,
+        messageEn: isConflict
+          ? `Shared KPI "${k?.name || d.recordId}" has conflicting targets (${targetsText}) on one shared actuals series — never picks first goal.`
+          : `Shared KPI "${k?.name || d.recordId}" is linked to ${linked.length} goals (${targetsText}) — historical actuals are shared, not split per unit.`,
+        messageSv: isConflict
+          ? `Delad KPI "${k?.name || d.recordId}" har olika mål (${targetsText}) men bara en gemensam utfallsserie — väljer aldrig första målet godtyckligt.`
+          : `Delad KPI "${k?.name || d.recordId}" används av ${linked.length} mål (${targetsText}) — historiska utfall är gemensamma, inte uppdelade per enhet.`,
+      });
+    }
+  }
+
+  // 3. KPI unit label variances (e.g. K-005 "index" vs G-006 "kWh/unit index")
+  for (const d of report.discrepancies) {
+    if (d.category === 'kpi_unit_label_variance') {
+      const k = kpiById.get(d.recordId);
+      const gid = d.relatedIds[0];
+      const g = gid ? goalById.get(gid) : undefined;
+      checks.push({
+        id: d.id,
+        severity: 'warning',
+        code: 'KPI_UNIT_LABEL_VARIANCE',
+        entityType: gid ? 'goal' : 'kpi',
+        entityId: gid || d.recordId,
+        targetStep: 4,
+        messageEn: `Unit label differs: KPI "${k?.name || d.recordId}" uses "${k?.unit || ''}", goal "${g?.title || gid}" uses "${g?.unit || ''}".`,
+        messageSv: `Enhetsetikett skiljer sig: KPI "${k?.name || d.recordId}" anger "${k?.unit || ''}", mål "${g?.title || gid}" anger "${g?.unit || ''}".`,
+      });
+    }
+  }
+
+  // 4. Multi-year strategic goals stored as text ranges ("2027–2029")
+  const multiYearDiscs = report.discrepancies.filter((d) => d.category === 'multi_year_string_horizon');
+  for (const d of multiYearDiscs) {
+    multiYearGoalIds.add(d.recordId);
+  }
+  if (multiYearDiscs.length > 0) {
+    const idsList = multiYearDiscs.map((d) => d.recordId).join(', ');
+    checks.push({
+      id: 'chk-bridge-multiyear-summary',
+      severity: 'warning',
+      code: 'MULTI_YEAR_STRATEGIC_HORIZON',
+      entityType: 'goal',
+      entityId: multiYearDiscs[0].recordId,
+      targetStep: 1,
+      messageEn: `${multiYearDiscs.length} multi-year strategic goal(s) (${idsList}) are kept separate from annual goals and stepped KPI plans.`,
+      messageSv: `${multiYearDiscs.length} fleråriga strategiska mål (${idsList}) lagras som textintervall och hålls åtskilda från årsmål och stegvis KPI-plan.`,
+    });
+  }
+
+  // 5. Legacy approvals lacking immutable snapshots (grouped cleanly so strip stays scannable)
+  const incompleteApprovals = report.discrepancies.filter((d) => d.category === 'incomplete_approval_snapshot');
+  if (incompleteApprovals.length > 0) {
+    const firstGoalId = incompleteApprovals[0].relatedIds[0] || visibleGoals[0]?.id || '';
+    checks.push({
+      id: 'chk-bridge-legacy-approvals',
+      severity: 'warning',
+      code: 'LEGACY_APPROVAL_SNAPSHOTS',
+      entityType: 'goal',
+      entityId: firstGoalId,
+      targetStep: 5,
+      messageEn: `${incompleteApprovals.length} historical approval record(s) lack complete snapshots — missing metadata is shown as "Not recorded".`,
+      messageSv: `${incompleteApprovals.length} äldre godkännandeposter saknar fullständiga snapshots — saknade fält visas som "Ej dokumenterat" (gissas aldrig).`,
+    });
+  }
+
+  // 6. Incomplete KPI actuals / missing selected-month measurement
+  const unmeasuredKpis = visibleKpis.filter((k) => {
+    const val = k.values?.[activeMonthIndex];
+    return val === null || val === undefined;
+  });
+  if (unmeasuredKpis.length > 0) {
+    checks.push({
+      id: `chk-bridge-unmeasured-m${activeMonthIndex}`,
+      severity: 'warning',
+      code: 'UNMEASURED_PERIOD',
+      entityType: 'kpi',
+      entityId: unmeasuredKpis[0].id,
+      targetStep: 4,
+      messageEn: `${unmeasuredKpis.length} KPI(s) have no recorded actual for the selected reporting month (shown as "—", never 0).`,
+      messageSv: `${unmeasuredKpis.length} KPI:er saknar registrerat utfall för vald rapportmånad (visas som "—", aldrig 0).`,
+    });
+  }
+
+  // 7. Standard structural completeness checks on visible records (missing KPI, missing initiative, missing primary owner)
+  for (const g of visibleGoals) {
+    const parsed = parseLegacyGoalHorizon(g.year, g.horizon, g.endYear);
+    if (parsed.horizon !== 'strategic' && !g.kpi) {
+      checks.push({
+        id: `chk-legacy-no-kpi-${g.id}`,
+        severity: 'warning',
+        code: 'GOAL_MISSING_KPI',
+        entityType: 'goal',
+        entityId: g.id,
+        targetStep: 4,
+        messageEn: `Goal "${g.title}" has no linked KPI.`,
+        messageSv: `Målet "${g.title}" saknar kopplad KPI.`,
+      });
+    }
+    const hasInit =
+      visibleInitiatives.some((i) => i.goal === g.id) ||
+      visibleRelations.some((r) => r.from === g.id && r.strength > 0 && visibleInitiatives.some((i) => i.id === r.to));
+    const hasChildGoal = visibleGoals.some((other) => other.parent === g.id || other.alignedStrategyGoalId === g.id);
+    if (!hasInit && !hasChildGoal) {
+      checks.push({
+        id: `chk-legacy-no-init-${g.id}`,
+        severity: 'warning',
+        code: 'GOAL_MISSING_INITIATIVE',
+        entityType: 'goal',
+        entityId: g.id,
+        targetStep: 3,
+        messageEn: `Goal "${g.title}" has no linked initiative.`,
+        messageSv: `Målet "${g.title}" saknar kopplat initiativ.`,
+      });
+    }
+  }
+
+  for (const k of visibleKpis) {
+    const hasPrimary = visibleKpiOwners.some((o) => o.kpi === k.id && o.strength === 2);
+    if (!hasPrimary) {
+      checks.push({
+        id: `chk-legacy-no-owner-${k.id}`,
+        severity: 'warning',
+        code: 'KPI_MISSING_PRIMARY_OWNER',
+        entityType: 'kpi',
+        entityId: k.id,
+        targetStep: 5,
+        messageEn: `KPI "${k.name}" has no primary accountable owner (●).`,
+        messageSv: `KPI "${k.name}" saknar primär ansvarig ägare (●).`,
+      });
+    }
+  }
+
+  // 8. Explicit transparent notice when legacy workspace lacks ID-based orgUnits (no fabricated units)
+  if (units.length === 0 && visibleGoals.some((g) => !(g as StrategicGoal & { unitId?: string }).unitId)) {
+    const targetGoalId = visibleGoals[0]?.id || '';
+    checks.push({
+      id: 'chk-bridge-legacy-scope-notice',
+      severity: 'warning',
+      code: 'LEGACY_TEXT_SCOPE',
+      entityType: 'goal',
+      entityId: targetGoalId,
+      targetStep: 1,
+      messageEn: 'Workspace uses legacy text scopes without explicit unit IDs — read-only inspection active while owner decisions remain open.',
+      messageSv: 'Arbetsytan använder äldre text-scope utan enhets-ID — läsläge aktivt medan integrationsrapportens ägarbeslut är öppna.',
+    });
+  }
+
+  // 9. Dangling references
+  for (const d of report.discrepancies) {
+    if (d.category === 'dangling_reference') {
+      const targetStep: MatrixEditorStep = d.collection === 'kpiOwners' ? 5 : 3;
+      checks.push({
+        id: d.id,
+        severity: 'warning',
+        code: 'DANGLING_REFERENCE',
+        entityType: d.collection === 'kpiOwners' ? 'kpi' : 'goal',
+        entityId: d.relatedIds[0] || d.recordId,
+        targetStep,
+        messageEn: `Unresolved link in ${d.collection} (${d.recordId}): ${d.relatedIds.join(' → ')}.`,
+        messageSv: d.summary,
+      });
+    }
+  }
+
+  return {
+    checks,
+    report,
+    unitMismatchGoalIds,
+    sharedKpiIds,
+    multiYearGoalIds,
+  };
 }

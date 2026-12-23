@@ -40,12 +40,17 @@ import {
 } from '../../domain/planningModel';
 import {
   analyzeGoalKpiTargetAlignment,
+  formatGoalPeriodLabel,
   formatMonthName,
   formatPeriodLabel,
+  hasStrictUnitMismatch,
+  hasUnitLabelVariance,
+  isStrategicOrMultiYearGoal,
   parseDecimalInput,
   resolveFirstEditableFutureMonth,
 } from '../../domain/reportingPeriod';
-import { cbCanAct, cbCanRead, cbTurn } from '../../domain/syncEngine';
+import { parseLegacyGoalHorizon } from '../../domain/sharedHierarchyBridge';
+import { cbCanAct, cbCanRead, cbTurn, visibleInitiative, xm3Data } from '../../domain/syncEngine';
 import { StatusBadge } from './Badge';
 
 export type XMatrixEditorMode = 'guided' | 'direct';
@@ -397,18 +402,21 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   activeChecks = [],
   returnFocusRef,
 }) => {
-  const { lang, t, tStatus } = useLanguage();
+  const { lang, t, tScope, tStatus } = useLanguage();
   const {
     activeRole,
     hierarchyData,
     matrixPlanningWriteEnabled,
+    scope,
     year,
     reportingMonth = 1,
     goals,
     initiatives,
+    relations,
     kpiOwners,
     catchballs,
     approvals,
+    domainSnapshot,
     saveLocalHierarchyGoal,
     saveLocalInitiative,
     createLocalUnitKpi,
@@ -489,9 +497,86 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
 
   const units = hierarchyData?.units || [];
   const index = useMemo(() => buildOrgHierarchyIndex(units), [units]);
-  const allHierarchyGoals: InjectedHierarchyGoal[] = hierarchyData?.allGoals || [];
-  const kpiDefs = hierarchyData?.kpiDefinitions || [];
-  const kpiSeries: InjectedHierarchyKpiSeries[] = hierarchyData?.kpiSeries || [];
+  const isLegacyReadOnlyBridge = !hierarchyData;
+
+  // Backward-compatible read-only projection for real shared workspaces (hierarchyData === undefined)
+  const legacyBridge = useMemo(() => {
+    if (hierarchyData || !domainSnapshot) {
+      return {
+        goals: [] as InjectedHierarchyGoal[],
+        kpiDefs: [] as NonNullable<typeof hierarchyData>['kpiDefinitions'],
+        kpiSeries: [] as InjectedHierarchyKpiSeries[],
+        scopeByGoalId: new Map<string, string>(),
+      };
+    }
+    const xData = xm3Data(domainSnapshot);
+    const seenGoalIds = new Set<string>();
+    const visibleLegacyGoals = [...xData.org, ...xData.annual].filter((g) => {
+      if (seenGoalIds.has(g.id)) return false;
+      seenGoalIds.add(g.id);
+      return true;
+    });
+    const scopeByGoalId = new Map<string, string>();
+    const projectedGoals: InjectedHierarchyGoal[] = visibleLegacyGoals.map((g) => {
+      const parsed = parseLegacyGoalHorizon(g.year, g.horizon, g.endYear);
+      scopeByGoalId.set(g.id, g.level || '');
+      const rawUnitId = (g as typeof g & { unitId?: string }).unitId || '';
+      return {
+        id: g.id,
+        unitId: rawUnitId,
+        title: g.title,
+        approval: g.approval,
+        horizon: parsed.horizon,
+        year: parsed.year || year || '',
+        endYear: parsed.endYear,
+        parentGoalId: g.parent || '',
+        alignedStrategyGoalId: g.alignedStrategyGoalId,
+        baseline: g.baseline,
+        target: g.target,
+        unit: g.unit,
+        ownerName: g.owner,
+        kpiSeriesId: g.kpi,
+        planWhat: g.planWhat,
+        resources: g.resources,
+        planDue: g.planDue,
+        evaluation: g.evaluation,
+        revision: g.revision,
+        approvedSnapshot: g.approvedSnapshot,
+        pendingRevision: g.pendingRevision,
+      };
+    });
+
+    const projectedDefs = xData.kpis.map((k) => ({
+      id: k.id,
+      code: k.id,
+      name: k.name,
+      unit: k.unit || '',
+      direction: k.direction || 'higher',
+      tolerance: Number(k.tolerance ?? 0),
+    }));
+
+    // Preserve exact stored values and pad missing months (< 12) with null in memory only (never 0)
+    const projectedSeries: InjectedHierarchyKpiSeries[] = xData.kpis.map((k) => ({
+      id: k.id,
+      workspaceId: k.workspaceId || 'shared',
+      definitionId: k.id,
+      unitId: '',
+      year: year || '2027',
+      targets: Array.from({ length: 12 }, (_, idx) => (idx < (k.targets?.length || 0) ? k.targets[idx] ?? null : null)),
+      values: Array.from({ length: 12 }, (_, idx) => (idx < (k.values?.length || 0) ? k.values[idx] ?? null : null)),
+    }));
+
+    return {
+      goals: projectedGoals,
+      kpiDefs: projectedDefs,
+      kpiSeries: projectedSeries,
+      scopeByGoalId,
+    };
+  }, [hierarchyData, domainSnapshot, year]);
+
+  const allHierarchyGoals: InjectedHierarchyGoal[] = hierarchyData?.allGoals || legacyBridge.goals;
+  const kpiDefs = hierarchyData?.kpiDefinitions || legacyBridge.kpiDefs;
+  const kpiSeries: InjectedHierarchyKpiSeries[] = hierarchyData?.kpiSeries || legacyBridge.kpiSeries;
   const canWrite = Boolean(matrixPlanningWriteEnabled) && activeRole !== 'Basic user' && activeRole !== 'Auditor';
 
   const writableUnits = useMemo(() => {
@@ -509,45 +594,41 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
     return Array.from(names).sort();
   }, [goals, initiatives, kpiOwners, hierarchyData?.memberDisplayName]);
 
-  // Hydrate form when opened or target entity changes
-  useEffect(() => {
-    if (!open) return;
-    setStep(initialStep);
-    setTab(initialTab);
-    setDirty(false);
-    setConfirmDiscard(false);
-    setFeedback(null);
-
-    const existingGoal = initialGoalId
-      ? allHierarchyGoals.find((g) => g.id === initialGoalId)
-      : initialSeriesId
-        ? allHierarchyGoals.find((g) => g.kpiSeriesId === initialSeriesId)
-        : undefined;
-
+  const hydrateGoalFields = (
+    existingGoal: InjectedHierarchyGoal | undefined,
+    preferredSeriesId?: string,
+    preferredInitId?: string,
+    fallbackStep: MatrixEditorStep = 2
+  ) => {
     if (existingGoal) {
       setGoalId(existingGoal.id);
       setGoalTitle(existingGoal.title);
       setGoalUnitId(existingGoal.unitId);
-      setGoalHorizon(existingGoal.horizon || (existingGoal.unitId === 'org_koncern' && !existingGoal.parentGoalId ? 'strategic' : 'annual'));
+      setGoalHorizon(
+        existingGoal.horizon ||
+          (isStrategicOrMultiYearGoal(existingGoal) || (existingGoal.unitId === 'org_koncern' && !existingGoal.parentGoalId)
+            ? 'strategic'
+            : 'annual')
+      );
       setGoalYear(existingGoal.year || year || '2027');
       setGoalEndYear(existingGoal.endYear || '2029');
       setGoalParentId(existingGoal.parentGoalId || '');
       setGoalAlignedStrategyId(existingGoal.alignedStrategyGoalId || '');
       setGoalBaseline(existingGoal.baseline !== undefined ? String(existingGoal.baseline) : '');
       setGoalTarget(existingGoal.target !== undefined ? String(existingGoal.target) : '');
-      setGoalUnitLabel(existingGoal.unit || '%');
+      setGoalUnitLabel(existingGoal.unit || '');
       setGoalOwnerName(existingGoal.ownerName || hierarchyData?.memberDisplayName || '');
       setGoalPlanWhat(existingGoal.planWhat || '');
       setGoalResources(existingGoal.resources || '');
       setGoalPlanDue(existingGoal.planDue || '');
-      setSelectedSeriesId(initialSeriesId || existingGoal.kpiSeriesId || '');
+      setSelectedSeriesId(preferredSeriesId || existingGoal.kpiSeriesId || '');
       setCbTarget(existingGoal.target !== undefined ? String(existingGoal.target) : '');
       setCbResources(existingGoal.resources || '');
     } else {
       setGoalId('');
       setGoalTitle('');
-      setGoalUnitId(writableUnits[0]?.id || 'org_koncern');
-      setGoalHorizon(initialStep === 1 ? 'strategic' : 'annual');
+      setGoalUnitId(writableUnits[0]?.id || (hierarchyData ? 'org_koncern' : ''));
+      setGoalHorizon(fallbackStep === 1 ? 'strategic' : 'annual');
       setGoalYear(year || '2027');
       setGoalEndYear('2029');
       setGoalParentId('');
@@ -559,15 +640,20 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setGoalPlanWhat('');
       setGoalResources('');
       setGoalPlanDue(`${year || '2027'}-12-31`);
-      setSelectedSeriesId(initialSeriesId || '');
+      setSelectedSeriesId(preferredSeriesId || '');
       setCbTarget('');
       setCbResources('');
     }
 
-    const existingInit = initialInitiativeId
-      ? initiatives.find((i) => i.id === initialInitiativeId)
+    const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
+    const existingInit = preferredInitId
+      ? visibleInits.find((i) => i.id === preferredInitId)
       : existingGoal
-        ? initiatives.find((i) => i.goal === existingGoal.id)
+        ? visibleInits.find(
+            (i) =>
+              i.goal === existingGoal.id ||
+              relations.some((r) => r.from === existingGoal.id && r.to === i.id && r.strength > 0)
+          )
         : undefined;
     if (existingInit) {
       setInitId(existingInit.id);
@@ -583,7 +669,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setInitStrength(2);
     }
 
-    const targetSer = initialSeriesId || existingGoal?.kpiSeriesId || '';
+    const targetSer = preferredSeriesId || existingGoal?.kpiSeriesId || '';
     if (targetSer) {
       const prim = kpiOwners.find((o) => o.kpi === targetSer && o.strength === 2);
       const supp = kpiOwners.find((o) => o.kpi === targetSer && o.strength === 1);
@@ -593,6 +679,37 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setPrimaryOwnerName(existingGoal?.ownerName || hierarchyData?.memberDisplayName || '');
       setSupportOwnerName('');
     }
+  };
+
+  // Hydrate form when opened or target entity changes
+  useEffect(() => {
+    if (!open) return;
+    setStep(initialStep);
+    setTab(initialTab);
+    setDirty(false);
+    setConfirmDiscard(false);
+    setFeedback(null);
+
+    // Never arbitrarily pick the first goal when inspecting a shared KPI (multiple linked goals)
+    const matchingBySeries = initialSeriesId
+      ? allHierarchyGoals.filter((g) => g.kpiSeriesId === initialSeriesId)
+      : [];
+    const matchingByInit = initialInitiativeId
+      ? (() => {
+          const init = initiatives.find((i) => i.id === initialInitiativeId);
+          return init?.goal ? allHierarchyGoals.find((g) => g.id === init.goal) : undefined;
+        })()
+      : undefined;
+    const existingGoal = initialGoalId
+      ? allHierarchyGoals.find((g) => g.id === initialGoalId)
+      : matchingByInit
+        ? matchingByInit
+        : matchingBySeries.length === 1
+          ? matchingBySeries[0]
+          : undefined;
+
+    hydrateGoalFields(existingGoal, initialSeriesId, initialInitiativeId, initialStep);
+
     setKpiMode('existing');
     setNewKpiCode('');
     setNewKpiName('');
@@ -727,7 +844,28 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
 
   if (!open) return null;
 
-  const sameUnitSeries = kpiSeries.filter((s) => s.unitId === goalUnitId);
+  const sameUnitSeries = hierarchyData ? kpiSeries.filter((s) => s.unitId === goalUnitId) : kpiSeries;
+  const inspectedSeries =
+    activeGoalSeries || (selectedSeriesId ? kpiSeries.find((s) => s.id === selectedSeriesId) : undefined);
+  const inspectedKpiDef = inspectedSeries
+    ? kpiDefs.find((d) => d.id === inspectedSeries.definitionId)
+    : undefined;
+  const inspectedSharingGoals = inspectedSeries
+    ? allHierarchyGoals.filter((g) => g.kpiSeriesId === inspectedSeries.id)
+    : [];
+  const strictUnitConflict = Boolean(
+    activeGoal && inspectedKpiDef && hasStrictUnitMismatch(activeGoal.unit, inspectedKpiDef.unit)
+  );
+  const labelVarianceNotice = Boolean(
+    activeGoal && inspectedKpiDef && hasUnitLabelVariance(activeGoal.unit, inspectedKpiDef.unit)
+  );
+  const linkedVisibleInitiatives: Initiative[] = goalId
+    ? initiatives.filter(
+        (i) =>
+          visibleInitiative(i, goals, activeRole) &&
+          (i.goal === goalId || relations.some((r) => r.from === goalId && r.to === i.id && r.strength > 0))
+      )
+    : [];
   const strategyCandidates = allHierarchyGoals.filter(
     (g) => g.id !== goalId && (g.horizon === 'strategic' || g.unitId === 'org_koncern' || !g.parentGoalId)
   );
@@ -1131,14 +1269,22 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
             <h2 className="text-sm font-bold text-[var(--ink)] truncate">
               {activeGoal
                 ? activeGoal.title
-                : goalId
-                  ? t('Plan & Edit Goal', 'Planera & redigera mål')
-                  : t('Add to X-Matrix Plan', 'Lägg till i X-Matrix')}
+                : inspectedKpiDef
+                  ? inspectedKpiDef.name
+                  : !canWrite
+                    ? t('Inspect X-Matrix Plan', 'Granska X-matrisplan')
+                    : goalId
+                      ? t('Plan & Edit Goal', 'Planera & redigera mål')
+                      : t('Add to X-Matrix Plan', 'Lägg till i X-Matrix')}
             </h2>
             <p className="text-[11px] text-[var(--muted)] truncate">
-              {units.length > 0 && goalUnitId ? getUnitBreadcrumb(index, goalUnitId) : t('Local planning editor', 'Lokal planeringsredigerare')}
+              {units.length > 0 && goalUnitId
+                ? getUnitBreadcrumb(index, goalUnitId)
+                : isLegacyReadOnlyBridge
+                  ? `${tScope(legacyBridge.scopeByGoalId.get(goalId) || scope)} · ${t('Read-only inspection', 'Granskning (läsläge)')}`
+                  : t('Planning panel', 'Planeringspanel')}
               {' · '}
-              {formatPeriodLabel(goalYear, reportingMonth, lang, true)}
+              {formatPeriodLabel(activeGoal ? formatGoalPeriodLabel(activeGoal) || goalYear : year || goalYear, reportingMonth, lang, true)}
             </p>
           </div>
           <button
@@ -1146,7 +1292,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
             type="button"
             data-testid="xmatrix-editor-close"
             onClick={requestClose}
-            aria-label={t('Close editor panel', 'Stäng redigeringspanel')}
+            aria-label={!canWrite ? t('Close inspection panel', 'Stäng granskningspanel') : t('Close editor panel', 'Stäng redigeringspanel')}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -1199,10 +1345,46 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
               {activeRole === 'Auditor' || activeRole === 'Basic user'
                 ? t('Read-only access for your role.', 'Endast läsläge för din roll.')
                 : t(
-                    'New X-Matrix planning edits are not yet enabled in shared workspaces. This workspace remains read-only here until database rules are reviewed.',
-                    'Nya planeringsändringar i X-matrisen är ännu inte aktiverade i delade arbetsytor. Arbetsytan är skrivskyddad här tills säkerhetsreglerna är granskade.'
+                    'Shared workspace read-only inspection. Existing goals, KPIs, Catchball threads and approvals can be inspected here without making changes.',
+                    'Delad arbetsyta i läsläge. Befintliga mål, KPI:er, Catchball-trådar och godkännanden kan granskas här utan att data ändras.'
                   )}
             </span>
+          </div>
+        )}
+
+        {/* Read-only goal switcher so any visible goal can be inspected directly from the panel */}
+        {!canWrite && allHierarchyGoals.length > 0 && (
+          <div className="px-4 pt-2.5 shrink-0">
+            <label className="block space-y-1 text-[11px]">
+              <span className="font-semibold text-[var(--muted)]">
+                {t('Inspect visible goal', 'Välj synligt mål att granska')} ({allHierarchyGoals.length})
+              </span>
+              <select
+                data-testid="editor-readonly-goal-select"
+                value={goalId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const found = allHierarchyGoals.find((g) => g.id === nextId);
+                  hydrateGoalFields(found, found?.kpiSeriesId || '', undefined, step);
+                }}
+                className="min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+              >
+                <option value="">
+                  {selectedSeriesId
+                    ? t(`— Inspecting KPI ${selectedSeriesId} (select a goal) —`, `— Granskar KPI ${selectedSeriesId} (välj ett mål) —`)
+                    : t('— Select a goal to inspect —', '— Välj ett mål att granska —')}
+                </option>
+                {allHierarchyGoals.map((g) => {
+                  const period = formatGoalPeriodLabel(g);
+                  return (
+                    <option key={g.id} value={g.id}>
+                      {g.id} · {g.title} ({g.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual', 'Årsmål')}
+                      {period ? ` ${period}` : ''})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
           </div>
         )}
 
@@ -1234,10 +1416,17 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
           {tab === 'editor' && (
             <button
               type="button"
+              data-testid="xmatrix-panel-mode-toggle"
               onClick={() => setMode((m) => (m === 'guided' ? 'direct' : 'guided'))}
               className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
             >
-              {mode === 'guided' ? t('Direct edit', 'Direktredigera') : t('5-step guide', '5-stegsguide')}
+              {canWrite
+                ? mode === 'guided'
+                  ? t('Direct edit', 'Direktredigera')
+                  : t('5-step guide', '5-stegsguide')
+                : mode === 'guided'
+                  ? t('View all steps', 'Visa alla steg')
+                  : t('Step-by-step', 'Steg för steg')}
             </button>
           )}
         </div>
@@ -1318,11 +1507,18 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                 </strong>{' '}
                 — {t('awaiting formal approval. Previous approved target stays active.', 'inväntar formellt godkännande. Tidigare godkänt mål fortsätter gälla.')}
               </div>
-            ) : (
+            ) : canWrite ? (
               <div className="text-[11px] opacity-85">
                 {t(
                   'Saving edits to an approved goal creates a new draft revision for formal approval.',
                   'Om du ändrar ett godkänt mål skapas ett nytt utkast (nästa revision) som kräver godkännande.'
+                )}
+              </div>
+            ) : (
+              <div className="text-[11px] opacity-85">
+                {t(
+                  'Read-only inspection of the active approved goal.',
+                  'Skrivskyddad granskning av aktivt godkänt mål.'
                 )}
               </div>
             )}
@@ -1340,26 +1536,38 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                     {t('1. Strategy & Horizon', '1. Strategi & tidshorisont')}
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--ink)]">{t('Owning unit', 'Ansvarig enhet')}</span>
-                      <select
-                        disabled={!canWrite}
-                        data-testid="editor-unit-select"
-                        value={goalUnitId}
-                        onChange={(e) => {
-                          setGoalUnitId(e.target.value);
-                          setSelectedSeriesId('');
-                          setDirty(true);
-                        }}
-                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
-                      >
-                        {(writableUnits.length ? writableUnits : units).map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {getUnitBreadcrumb(index, u.id)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {units.length > 0 ? (
+                      <label className="space-y-1">
+                        <span className="font-semibold text-[var(--ink)]">{t('Owning unit', 'Ansvarig enhet')}</span>
+                        <select
+                          disabled={!canWrite}
+                          data-testid="editor-unit-select"
+                          value={goalUnitId}
+                          onChange={(e) => {
+                            setGoalUnitId(e.target.value);
+                            setSelectedSeriesId('');
+                            setDirty(true);
+                          }}
+                          className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                        >
+                          {(writableUnits.length ? writableUnits : units).map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {getUnitBreadcrumb(index, u.id)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : (
+                      <div className="space-y-1" data-testid="editor-legacy-scope-box">
+                        <span className="font-semibold text-[var(--ink)]">{t('Stored scope', 'Lagrad nivå / scope')}</span>
+                        <div className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-2 text-xs text-[var(--ink)]">
+                          <div>{tScope(legacyBridge.scopeByGoalId.get(goalId) || scope) || t('Not recorded', 'Ej dokumenterat')}</div>
+                          <div className="text-[10px] text-[var(--muted)]">
+                            {t('Unit ID not assigned yet (legacy text scope)', 'Enhets-ID ej tilldelat ännu (äldre text-scope)')}
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     <label className="space-y-1">
                       <span className="font-semibold text-[var(--ink)]">{t('Horizon', 'Tidshorisont')}</span>
@@ -1379,6 +1587,18 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                     </label>
                   </div>
 
+                  {goalHorizon === 'strategic' && (
+                    <div
+                      data-testid="editor-strategic-horizon-badge"
+                      className="rounded-lg border border-teal-700/25 bg-teal-700/8 px-2.5 py-1.5 text-[11px] text-teal-900 dark:text-teal-200"
+                    >
+                      {t(
+                        `Multi-year strategic goal (${goalYear}${goalEndYear && goalEndYear !== goalYear ? `–${goalEndYear}` : ''}) — kept distinct from annual goals and stepped KPI plans.`,
+                        `Flerårigt strategiskt mål (${goalYear}${goalEndYear && goalEndYear !== goalYear ? `–${goalEndYear}` : ''}) — hålls åtskilt från årsmål och stegvis KPI-plan.`
+                      )}
+                    </div>
+                  )}
+
                   <label className="block space-y-1">
                     <span className="font-semibold text-[var(--ink)]">
                       {t('Aligned strategic goal (optional)', 'Kopplat strategiskt mål (valfritt)')}
@@ -1396,7 +1616,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <option value="">{t('— None selected —', '— Ingen vald —')}</option>
                       {strategyCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                          {g.title} ({units.length && g.unitId ? getUnitBreadcrumb(index, g.unitId) : tScope(legacyBridge.scopeByGoalId.get(g.id) || g.unitId || '')})
                         </option>
                       ))}
                     </select>
@@ -1419,7 +1639,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <option value="">{t('— Top level (no parent) —', '— Toppnivå (inget överordnat mål) —')}</option>
                       {parentCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.title} ({units.length ? getUnitBreadcrumb(index, g.unitId) : g.unitId})
+                          {g.title} ({units.length && g.unitId ? getUnitBreadcrumb(index, g.unitId) : tScope(legacyBridge.scopeByGoalId.get(g.id) || g.unitId || '')})
                         </option>
                       ))}
                     </select>
@@ -1580,63 +1800,94 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
                     {t('3. Linked Initiative', '3. Kopplat initiativ')}
                   </h3>
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--ink)]">{t('Initiative title', 'Initiativtitel')}</span>
-                    <input
-                      type="text"
-                      disabled={!canWrite}
-                      data-testid="editor-init-title"
-                      value={initTitle}
-                      onChange={(e) => {
-                        setInitTitle(e.target.value);
-                        setDirty(true);
-                      }}
-                      placeholder={t('e.g. SMED changeover workshop Line 2', 't.ex. SMED-projekt för omställning Linje 2')}
-                      className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--ink)]">{t('Owner', 'Ansvarig')}</span>
-                      <input
-                        type="text"
-                        disabled={!canWrite}
-                        value={initOwner}
-                        onChange={(e) => {
-                          setInitOwner(e.target.value);
-                          setDirty(true);
-                        }}
-                        list="safeqms-known-owners"
-                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--ink)]">{t('Influence strength', 'Påverkansstyrka')}</span>
-                      <select
-                        disabled={!canWrite}
-                        value={initStrength}
-                        onChange={(e) => setInitStrength(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
-                        className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
-                      >
-                        <option value={2}>{t('Strong ●', 'Stark ●')}</option>
-                        <option value={1}>{t('Medium ◐', 'Medel ◐')}</option>
-                        <option value={0.5}>{t('Weak ○', 'Svag ○')}</option>
-                      </select>
-                    </label>
-                  </div>
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-[var(--ink)]">{t('Description', 'Beskrivning')}</span>
-                    <textarea
-                      rows={2}
-                      disabled={!canWrite}
-                      value={initDesc}
-                      onChange={(e) => {
-                        setInitDesc(e.target.value);
-                        setDirty(true);
-                      }}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
-                    />
-                  </label>
+                  {!canWrite && goalId && (
+                    <div data-testid="editor-readonly-initiatives" className="space-y-1.5">
+                      {linkedVisibleInitiatives.length > 0 ? (
+                        linkedVisibleInitiatives.map((init) => (
+                          <div
+                            key={init.id}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-3 py-2 space-y-0.5"
+                          >
+                            <div className="font-semibold text-[var(--ink)] flex items-center justify-between gap-2">
+                              <span>{init.title}</span>
+                              <StatusBadge label={tStatus(init.status)} />
+                            </div>
+                            <div className="text-[11px] text-[var(--muted)]">
+                              {t('Owner', 'Ansvarig')}: <span className="text-[var(--ink)]">{init.owner || t('Not recorded', 'Ej dokumenterat')}</span>
+                            </div>
+                            {init.description && (
+                              <div className="text-[11px] text-[var(--muted)]">{init.description}</div>
+                            )}
+                          </div>
+                        ))
+                      ) : (
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 px-3 py-2 text-[11px] text-[var(--muted)]">
+                          {t('No linked initiatives recorded for this goal.', 'Inga kopplade initiativ dokumenterade för detta mål.')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(canWrite || !goalId) && (
+                    <>
+                      <label className="block space-y-1">
+                        <span className="font-semibold text-[var(--ink)]">{t('Initiative title', 'Initiativtitel')}</span>
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          data-testid="editor-init-title"
+                          value={initTitle}
+                          onChange={(e) => {
+                            setInitTitle(e.target.value);
+                            setDirty(true);
+                          }}
+                          placeholder={t('e.g. SMED changeover workshop Line 2', 't.ex. SMED-projekt för omställning Linje 2')}
+                          className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--ink)]">{t('Owner', 'Ansvarig')}</span>
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            value={initOwner}
+                            onChange={(e) => {
+                              setInitOwner(e.target.value);
+                              setDirty(true);
+                            }}
+                            list="safeqms-known-owners"
+                            className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--ink)]">{t('Influence strength', 'Påverkansstyrka')}</span>
+                          <select
+                            disabled={!canWrite}
+                            value={initStrength}
+                            onChange={(e) => setInitStrength(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
+                            className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                          >
+                            <option value={2}>{t('Strong ●', 'Stark ●')}</option>
+                            <option value={1}>{t('Medium ◐', 'Medel ◐')}</option>
+                            <option value={0.5}>{t('Weak ○', 'Svag ○')}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label className="block space-y-1">
+                        <span className="font-semibold text-[var(--ink)]">{t('Description', 'Beskrivning')}</span>
+                        <textarea
+                          rows={2}
+                          disabled={!canWrite}
+                          value={initDesc}
+                          onChange={(e) => {
+                            setInitDesc(e.target.value);
+                            setDirty(true);
+                          }}
+                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
+                        />
+                      </label>
+                    </>
+                  )}
                   {canWrite && (
                     <button
                       type="button"
@@ -1682,7 +1933,9 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                   {kpiMode === 'existing' ? (
                     <label className="block space-y-1">
                       <span className="font-semibold text-[var(--ink)]">
-                        {t('KPI series for', 'KPI-serie för')} {units.length ? getUnitBreadcrumb(index, goalUnitId) : goalUnitId}
+                        {units.length && goalUnitId
+                          ? `${t('KPI series for', 'KPI-serie för')} ${getUnitBreadcrumb(index, goalUnitId)}`
+                          : t('Linked KPI series', 'Kopplad KPI-serie')}
                       </span>
                       <select
                         disabled={!canWrite}
@@ -1699,14 +1952,16 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                           const def = kpiDefs.find((d) => d.id === s.definitionId);
                           return (
                             <option key={s.id} value={s.id}>
-                              {def?.name || def?.code || t('Unit KPI', 'Enhets-KPI')} ({def?.unit || ''}, {s.year})
+                              {def?.name || def?.code || t('Unit KPI', 'Enhets-KPI')} ({def?.unit || ''}{hierarchyData ? `, ${s.year}` : ''})
                             </option>
                           );
                         })}
                       </select>
                       {sameUnitSeries.length === 0 && (
                         <p className="text-[11px] text-[var(--muted)]">
-                          {t('No KPI series exist for this unit yet. Switch to "Create new".', 'Ingen KPI-serie finns för denna enhet ännu. Välj "Skapa ny".')}
+                          {canWrite
+                            ? t('No KPI series exist for this unit yet. Switch to "Create new".', 'Ingen KPI-serie finns för denna enhet ännu. Välj "Skapa ny".')
+                            : t('No KPI series linked.', 'Ingen KPI-serie kopplad.')}
                         </p>
                       )}
                     </label>
@@ -1810,8 +2065,76 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                     </button>
                   )}
 
+                  {/* Transparent unit-mismatch block (e.g. K-003 "h" vs G-012 "stops/wk") — NEVER compared */}
+                  {strictUnitConflict && activeGoal && inspectedSeries && inspectedKpiDef && (
+                    <div
+                      data-testid="editor-kpi-unit-mismatch"
+                      className="rounded-lg border border-rose-600/40 bg-rose-600/10 p-3 text-[11px] text-rose-950 dark:text-rose-200 space-y-1"
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('Unit mismatch — goal and KPI are not compared', 'Enhetskonflikt — mål och KPI jämförs ej')}</span>
+                      </div>
+                      <div>
+                        {t(
+                          `Goal "${activeGoal.title}" uses unit "${activeGoal.unit}", while linked KPI "${inspectedKpiDef.name}" (${inspectedSeries.id}) uses "${inspectedKpiDef.unit}". Targets and actuals are kept strictly separated until resolved by owner decision.`,
+                          `Målet "${activeGoal.title}" använder enheten "${activeGoal.unit}", medan kopplad KPI "${inspectedKpiDef.name}" (${inspectedSeries.id}) mäts i "${inspectedKpiDef.unit}". Målvärden och utfall jämförs inte förrän ägarbeslut fattats.`
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {labelVarianceNotice && activeGoal && inspectedKpiDef && !strictUnitConflict && (
+                    <div className="rounded-lg border border-amber-600/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-950 dark:text-amber-200">
+                      {t(
+                        `Unit label variance: goal specifies "${activeGoal.unit}", KPI specifies "${inspectedKpiDef.unit}".`,
+                        `Enhetsetikett skiljer sig: målet anger "${activeGoal.unit}", KPI:n anger "${inspectedKpiDef.unit}".`
+                      )}
+                    </div>
+                  )}
+
+                  {/* Transparent shared KPI disclosure (never picks first goal or attributes shared actuals to one unit) */}
+                  {inspectedSeries && inspectedKpiDef && inspectedSharingGoals.length > 1 && (
+                    <div
+                      data-testid="editor-shared-kpi-disclosure"
+                      className="rounded-lg border border-amber-600/35 bg-amber-500/10 p-3 text-[11px] text-amber-950 dark:text-amber-200 space-y-1.5"
+                    >
+                      <div className="font-bold">
+                        {t(
+                          `Shared KPI series (${inspectedSharingGoals.length} visible goals) — historical actuals are shared, not split per unit`,
+                          `Delad KPI-serie (${inspectedSharingGoals.length} synliga mål) — historiska utfall är gemensamma, inte uppdelade per enhet`
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        {inspectedSharingGoals.map((sg) => {
+                          const sgPeriod = formatGoalPeriodLabel(sg);
+                          const sgMismatch = hasStrictUnitMismatch(sg.unit, inspectedKpiDef.unit);
+                          return (
+                            <div key={sg.id} className="flex flex-wrap items-center justify-between gap-1 rounded border border-amber-600/20 bg-[var(--surface)]/70 px-2 py-1 text-[var(--ink)]">
+                              <span className="truncate">
+                                <strong>{sg.id}</strong> · {sg.title}{' '}
+                                <span className="text-[var(--muted)]">
+                                  ({sg.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual', 'Årsmål')}
+                                  {sgPeriod ? ` ${sgPeriod}` : ''})
+                                </span>
+                              </span>
+                              <span className="font-mono font-semibold shrink-0">
+                                {sg.target ?? '—'} {sg.unit || inspectedKpiDef.unit}
+                                {sgMismatch && (
+                                  <span className="ml-1 text-rose-700 dark:text-rose-300">
+                                    ({t('unit mismatch', 'enhetskonflikt')})
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Explicit review & alignment of future KPI monthly targets vs approved goal (horizon-aware Hoshin rule) */}
-                  {activeGoal && activeGoalSeries && activeGoalKpiDef && kpiPlanAlignment && activeGoal.approval === 'Approved' && (
+                  {!strictUnitConflict && activeGoal && activeGoalSeries && activeGoalKpiDef && kpiPlanAlignment && activeGoal.approval === 'Approved' && (
                     <div
                       data-testid="editor-kpi-plan-review"
                       className={`rounded-lg border p-3 space-y-2.5 text-[11px] ${
@@ -2080,6 +2403,48 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Transparent 12-month KPI plan & actuals read-only preview (missing months shown as "—", never 0) */}
+                  {inspectedSeries && inspectedKpiDef && !strictUnitConflict && (
+                    <div
+                      data-testid="editor-kpi-monthly-preview"
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 p-3 space-y-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-bold text-[var(--ink)]">
+                          {t('Monthly KPI plan & recorded actuals', 'Månadsvis KPI-plan & registrerade utfall')} ({inspectedKpiDef.unit})
+                        </span>
+                        <span className="text-[10px] text-[var(--muted)]">
+                          {t('Unrecorded months shown as —', 'Ej mätta månader visas som —')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 tabular-nums">
+                        {Array.from({ length: 12 }, (_, mIdx) => {
+                          const tgt = inspectedSeries.targets[mIdx];
+                          const act = inspectedSeries.values[mIdx];
+                          const isSelectedMonth = mIdx === reportingMonth;
+                          return (
+                            <div
+                              key={mIdx}
+                              className={`rounded border px-2 py-1 ${
+                                isSelectedMonth
+                                  ? 'border-teal-700/50 bg-teal-700/10'
+                                  : 'border-[var(--border)] bg-[var(--surface)]'
+                              }`}
+                            >
+                              <div className="text-[10px] font-semibold text-[var(--muted)]">
+                                {formatMonthName(mIdx, lang, true)}
+                              </div>
+                              <div className="text-[11px] font-mono">
+                                <strong className="text-[var(--ink)]">{act ?? '—'}</strong>
+                                <span className="text-[var(--muted)]"> / {tgt ?? '—'}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -2140,11 +2505,24 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                       <div className="text-[11px] font-bold text-[var(--ink)]">
                         {t('Completeness checks for visible plan', 'Kontroller för synlig plan')}
                       </div>
-                      {activeChecks.slice(0, 5).map((chk) => (
+                      {activeChecks.slice(0, 6).map((chk) => (
                         <button
                           key={chk.id}
                           type="button"
-                          onClick={() => setStep(chk.targetStep)}
+                          onClick={() => {
+                            if (chk.entityType === 'goal') {
+                              const found = allHierarchyGoals.find((g) => g.id === chk.entityId);
+                              if (found) hydrateGoalFields(found, found.kpiSeriesId || '', undefined, chk.targetStep);
+                            } else if (chk.entityType === 'kpi') {
+                              const matching = allHierarchyGoals.filter((g) => g.kpiSeriesId === chk.entityId);
+                              hydrateGoalFields(matching.length === 1 ? matching[0] : undefined, chk.entityId, undefined, chk.targetStep);
+                            }
+                            if (chk.code === 'LEGACY_APPROVAL_SNAPSHOTS') {
+                              setTab('catchball');
+                            } else {
+                              setStep(chk.targetStep);
+                            }
+                          }}
                           className="w-full text-left flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-[var(--surface)] text-[11px] cursor-pointer"
                         >
                           <AlertTriangle className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${chk.severity === 'error' ? 'text-rose-600' : 'text-amber-600'}`} />
@@ -2194,7 +2572,9 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
 
               {!goalId ? (
                 <p className="text-xs text-[var(--muted)]">
-                  {t('Select or save a goal in the Plan tab first.', 'Välj eller spara ett mål under Plan-fliken först.')}
+                  {canWrite
+                    ? t('Select or save a goal in the Plan tab first.', 'Välj eller spara ett mål under Plan-fliken först.')
+                    : t('Select a goal above to inspect its Catchball threads and approvals.', 'Välj ett mål ovan för att granska dess Catchball-trådar och godkännanden.')}
                 </p>
               ) : (
                 <>
@@ -2380,6 +2760,15 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {!canWrite && activeGoalCatchballs.length === 0 && activeGoalApprovals.length === 0 && (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 p-3 text-xs text-[var(--muted)]">
+                      {t(
+                        'No Catchball threads or formal approval records are recorded for this goal yet.',
+                        'Inga Catchball-trådar eller godkännandeposter är dokumenterade för detta mål ännu.'
+                      )}
                     </div>
                   )}
 

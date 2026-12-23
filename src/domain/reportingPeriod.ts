@@ -382,6 +382,7 @@ export type SeriesAnnualTargetContext =
 
 /**
  * Returns true when a goal represents a strategic or multi-year horizon rather than a single annual target.
+ * Also detects legacy multi-year ranges stored in `year` such as "2027–2029" or "2027-2029".
  */
 export function isStrategicOrMultiYearGoal(goal: {
   horizon?: string;
@@ -392,6 +393,10 @@ export function isStrategicOrMultiYearGoal(goal: {
   const startY = goal.year?.trim();
   const endY = goal.endYear?.trim();
   if (startY && endY && endY !== startY) return true;
+  if (startY) {
+    const rangeMatch = startY.match(/^(\d{4})\s*[–\-]\s*(\d{4})$/);
+    if (rangeMatch && Number(rangeMatch[2]) > Number(rangeMatch[1])) return true;
+  }
   return false;
 }
 
@@ -402,8 +407,36 @@ export function formatGoalPeriodLabel(goal: {
 }): string {
   const startY = goal.year?.trim() || '';
   const endY = goal.endYear?.trim() || '';
+  const rangeMatch = startY.match(/^(\d{4})\s*[–\-]\s*(\d{4})$/);
+  if (rangeMatch) return `${rangeMatch[1]}–${rangeMatch[2]}`;
   if (startY && endY && endY !== startY) return `${startY}–${endY}`;
   return startY || endY || '';
+}
+
+function normalizeUnitToken(u?: string): string {
+  return (u || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * True when goal and KPI units are strictly incompatible (e.g. "stops/wk" vs "h", or "min" vs "s").
+ * Label variants where one contains the other (e.g. "kWh/unit index" vs "index") are NOT strict mismatches.
+ */
+export function hasStrictUnitMismatch(goalUnit?: string, kpiUnit?: string): boolean {
+  const a = normalizeUnitToken(goalUnit);
+  const b = normalizeUnitToken(kpiUnit);
+  if (!a || !b || a === b) return false;
+  if (a.includes(b) || b.includes(a)) return false;
+  return true;
+}
+
+/**
+ * True when goal and KPI unit labels differ only by descriptive qualification (e.g. "kWh/unit index" vs "index").
+ */
+export function hasUnitLabelVariance(goalUnit?: string, kpiUnit?: string): boolean {
+  const a = normalizeUnitToken(goalUnit);
+  const b = normalizeUnitToken(kpiUnit);
+  if (!a || !b || a === b) return false;
+  return a.includes(b) || b.includes(a);
 }
 
 /**
@@ -632,13 +665,15 @@ export function analyzeGoalKpiTargetAlignment(params: {
     goal.approval === 'Approved' && isValidMeasurement(goal.target) ? Number(goal.target) : null;
   const approvedGoalUnit = (goal.unit || kpi.unit || '').trim();
   const kpiUnit = (kpi.unit || '').trim();
+  const strictUnitIncompatible = hasStrictUnitMismatch(goal.unit, kpiUnit);
   const unitMismatch =
-    !horizonMismatch &&
-    !yearMismatch &&
-    approvedGoalTarget !== null &&
-    Boolean(goal.unit?.trim()) &&
-    Boolean(kpiUnit) &&
-    goal.unit!.trim() !== kpiUnit;
+    strictUnitIncompatible ||
+    (!horizonMismatch &&
+      !yearMismatch &&
+      approvedGoalTarget !== null &&
+      Boolean(goal.unit?.trim()) &&
+      Boolean(kpiUnit) &&
+      goal.unit!.trim() !== kpiUnit);
 
   const summary = getKpiPeriodSummary(kpi, selectedMonthIndex);
   const protectedFloor = clampMonthIndex(
@@ -752,13 +787,14 @@ export function analyzeGoalKpiTargetAlignment(params: {
     : [];
 
   const needsReview =
-    !horizonMismatch &&
-    !yearMismatch &&
-    approvedGoalTarget !== null &&
-    (unitMismatch || endYearMismatch || missingEndTarget);
+    strictUnitIncompatible ||
+    (!horizonMismatch &&
+      !yearMismatch &&
+      approvedGoalTarget !== null &&
+      (unitMismatch || endYearMismatch || missingEndTarget));
 
   return {
-    aligned: !horizonMismatch && !yearMismatch && approvedGoalTarget !== null && !needsReview,
+    aligned: !strictUnitIncompatible && !horizonMismatch && !yearMismatch && approvedGoalTarget !== null && !needsReview,
     needsReview,
     goalHorizon,
     goalPeriodLabel,
@@ -787,3 +823,197 @@ export function analyzeGoalKpiTargetAlignment(params: {
     hasSharedTargetConflict,
   };
 }
+
+export type GoalKpiComparisonIssue =
+  | 'no_kpi'
+  | 'unit_mismatch'
+  | 'multi_year_horizon'
+  | 'period_mismatch'
+  | 'shared_kpi';
+
+export interface GoalKpiComparisonResult {
+  /** True only when the linked KPI actual/status can be compared directly to this goal's target & plan year. */
+  comparable: boolean;
+  /** Primary blocking issue when comparable === false. */
+  issue: GoalKpiComparisonIssue | null;
+  unitMismatch: boolean;
+  multiYearHorizon: boolean;
+  periodMismatch: boolean;
+  sharedKpi: boolean;
+  sharedGoalCount: number;
+  goalPeriodLabel: string;
+  activePlanYear: string;
+  goalUnit: string;
+  kpiUnit: string;
+  /** Concise localized badge label when not directly comparable. */
+  statusLabelEn: string | null;
+  statusLabelSv: string | null;
+  /** Detailed localized explanation preserving source data without fabricating splits or status. */
+  detailEn: string | null;
+  detailSv: string | null;
+}
+
+/**
+ * Single shared comparability guard for goal-to-KPI displays across Overview, Pillars, Cascade,
+ * Strategy A3, and X-Matrix views.
+ * - Blocks numeric comparison and misleading status whenever units are incompatible (e.g. stops/wk vs h),
+ *   when a goal is a multi-year strategic goal (e.g. 2027–2029), when a single-year goal belongs to a
+ *   different year than the active plan year (e.g. 2027 goal viewed under 2029), or when the linked KPI
+ *   is a shared non-unit-specific series across multiple goals.
+ * - Never mutates inputs or fabricates unit splits or actuals.
+ */
+export function evaluateGoalKpiComparison(params: {
+  goal: {
+    id: string;
+    horizon?: string;
+    year?: string;
+    endYear?: string;
+    unit?: string;
+    kpi?: string;
+  };
+  kpi?: Pick<KpiMetric, 'id' | 'unit' | 'name'> | null;
+  activePlanYear?: string;
+  sharingGoals?: ReadonlyArray<{ id: string }>;
+}): GoalKpiComparisonResult {
+  const { goal, kpi, activePlanYear = '', sharingGoals = [] } = params;
+  const goalPeriodLabel = formatGoalPeriodLabel(goal);
+  const goalUnit = (goal.unit || '').trim();
+  const kpiUnit = (kpi?.unit || '').trim();
+  const planYear = activePlanYear.trim();
+  const sharedGoalCount = sharingGoals.length > 0 ? sharingGoals.length : 1;
+  const sharedKpi = sharedGoalCount > 1;
+
+  if (!kpi) {
+    return {
+      comparable: false,
+      issue: 'no_kpi',
+      unitMismatch: false,
+      multiYearHorizon: isStrategicOrMultiYearGoal(goal),
+      periodMismatch: false,
+      sharedKpi: false,
+      sharedGoalCount: 0,
+      goalPeriodLabel,
+      activePlanYear: planYear,
+      goalUnit,
+      kpiUnit: '',
+      statusLabelEn: 'No KPI',
+      statusLabelSv: 'Saknar KPI',
+      detailEn: 'No KPI linked',
+      detailSv: 'Ingen KPI kopplad',
+    };
+  }
+
+  const unitMismatch = hasStrictUnitMismatch(goalUnit, kpiUnit);
+  const multiYearHorizon = isStrategicOrMultiYearGoal(goal);
+  const goalSingleYear = !multiYearHorizon ? (goal.year || '').trim() : '';
+  const periodMismatch = Boolean(
+    !multiYearHorizon && planYear && goalSingleYear && goalSingleYear !== planYear
+  );
+
+  if (unitMismatch) {
+    return {
+      comparable: false,
+      issue: 'unit_mismatch',
+      unitMismatch: true,
+      multiYearHorizon,
+      periodMismatch,
+      sharedKpi,
+      sharedGoalCount,
+      goalPeriodLabel,
+      activePlanYear: planYear,
+      goalUnit,
+      kpiUnit,
+      statusLabelEn: 'Not comparable',
+      statusLabelSv: 'Ej jämförbar',
+      detailEn: `Unit mismatch: goal "${goalUnit}" vs KPI "${kpiUnit}" — not compared`,
+      detailSv: `Enhetskonflikt: mål "${goalUnit}" mot KPI "${kpiUnit}" — jämförs ej`,
+    };
+  }
+
+  if (multiYearHorizon) {
+    return {
+      comparable: false,
+      issue: 'multi_year_horizon',
+      unitMismatch: false,
+      multiYearHorizon: true,
+      periodMismatch: false,
+      sharedKpi,
+      sharedGoalCount,
+      goalPeriodLabel,
+      activePlanYear: planYear,
+      goalUnit,
+      kpiUnit,
+      statusLabelEn: `Strategic (${goalPeriodLabel || 'multi-year'})`,
+      statusLabelSv: `Strategiskt (${goalPeriodLabel || 'flerårigt'})`,
+      detailEn: sharedKpi
+        ? `Multi-year goal (${goalPeriodLabel}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
+        : `Multi-year strategic goal (${goalPeriodLabel}) — tracked via annual goals`,
+      detailSv: sharedKpi
+        ? `Flerårigt mål (${goalPeriodLabel}) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
+        : `Flerårigt strategiskt mål (${goalPeriodLabel}) — följs upp via årsmål`,
+    };
+  }
+
+  if (periodMismatch) {
+    return {
+      comparable: false,
+      issue: 'period_mismatch',
+      unitMismatch: false,
+      multiYearHorizon: false,
+      periodMismatch: true,
+      sharedKpi,
+      sharedGoalCount,
+      goalPeriodLabel,
+      activePlanYear: planYear,
+      goalUnit,
+      kpiUnit,
+      statusLabelEn: `Historical (${goalSingleYear})`,
+      statusLabelSv: `Historiskt (${goalSingleYear})`,
+      detailEn: sharedKpi
+        ? `${goalSingleYear} annual goal (not evaluated as ${planYear}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
+        : `${goalSingleYear} annual goal — not evaluated as a ${planYear} annual goal`,
+      detailSv: sharedKpi
+        ? `Årsmål ${goalSingleYear} (bedöms ej som ${planYear}-årsmål) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
+        : `Årsmål ${goalSingleYear} — bedöms ej som ${planYear}-årsmål`,
+    };
+  }
+
+  if (sharedKpi) {
+    return {
+      comparable: false,
+      issue: 'shared_kpi',
+      unitMismatch: false,
+      multiYearHorizon: false,
+      periodMismatch: false,
+      sharedKpi: true,
+      sharedGoalCount,
+      goalPeriodLabel,
+      activePlanYear: planYear,
+      goalUnit,
+      kpiUnit,
+      statusLabelEn: 'Shared KPI',
+      statusLabelSv: 'Gemensam KPI',
+      detailEn: `Shared KPI series (${sharedGoalCount} goals, not unit-specific)`,
+      detailSv: `Gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`,
+    };
+  }
+
+  return {
+    comparable: true,
+    issue: null,
+    unitMismatch: false,
+    multiYearHorizon: false,
+    periodMismatch: false,
+    sharedKpi: false,
+    sharedGoalCount,
+    goalPeriodLabel,
+    activePlanYear: planYear,
+    goalUnit,
+    kpiUnit,
+    statusLabelEn: null,
+    statusLabelSv: null,
+    detailEn: null,
+    detailSv: null,
+  };
+}
+

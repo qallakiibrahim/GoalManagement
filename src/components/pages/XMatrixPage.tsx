@@ -4,6 +4,7 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardList,
+  Eye,
   Lock,
   MessageSquareMore,
   Plus,
@@ -26,9 +27,12 @@ import {
   formatMonthName,
   formatPeriodLabel,
   getKpiPeriodSummary,
+  hasStrictUnitMismatch,
+  hasUnitLabelVariance,
   isStrategicOrMultiYearGoal,
   resolveSeriesAnnualTargetContext,
 } from '../../domain/reportingPeriod';
+import { buildReadOnlyMatrixChecks } from '../../domain/sharedHierarchyBridge';
 import {
   goalById,
   initById,
@@ -77,6 +81,8 @@ export const XMatrixPage: React.FC = () => {
     initiatives,
     relations,
     kpiOwners,
+    approvals = [],
+    reviews = [],
     kpiCorrectionHistory = [],
     localNotificationIntents = [],
     domainSnapshot,
@@ -93,6 +99,7 @@ export const XMatrixPage: React.FC = () => {
 
   const [strongOnly, setStrongOnly] = useState(false);
   const [showTables, setShowTables] = useState(false);
+  const [showAllChecks, setShowAllChecks] = useState(false);
   const [viewMode, setViewMode] = useState<'both' | 'matrix' | 'chain'>('both');
   const [selection, setSelection] = useState<Selection>({ kind: 'none' });
   const [editorOpen, setEditorOpen] = useState(false);
@@ -173,22 +180,77 @@ export const XMatrixPage: React.FC = () => {
   const units = hierarchyData?.units || [];
   const unitIndex = useMemo(() => buildOrgHierarchyIndex(units), [units]);
 
-  // Completeness checks strictly over already-visible records
+  // Completeness & discrepancy checks strictly over already-visible, role- and scope-filtered records
   const completenessChecks: MatrixCompletenessCheck[] = useMemo(() => {
-    if (!hierarchyData) return [];
-    const visibleGoals = hierarchyData.allGoals;
-    const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
-    return runMatrixCompletenessChecks({
+    if (hierarchyData) {
+      const visibleGoals = hierarchyData.allGoals;
+      const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
+      return runMatrixCompletenessChecks({
+        visibleGoals,
+        visibleInitiatives: visibleInits,
+        visibleSeries: hierarchyData.kpiSeries,
+        kpiDefinitions: hierarchyData.kpiDefinitions,
+        relations,
+        kpiOwners,
+        activeMonthIndex: reportingMonth,
+        index: unitIndex,
+      });
+    }
+
+    // Real shared workspace read-only bridge (reusing sharedHierarchyBridge strictly on visible records)
+    const visibleGoalMap = new Map<string, (typeof goals)[number]>();
+    for (const g of [...xData.org, ...xData.annual]) {
+      if (visibleToRole(g, activeRole) && !visibleGoalMap.has(g.id)) {
+        visibleGoalMap.set(g.id, g);
+      }
+    }
+    const visibleGoals = Array.from(visibleGoalMap.values());
+    const visibleGoalIds = new Set(visibleGoals.map((g) => g.id));
+    const visibleInits = xData.initiatives;
+    const visibleInitIds = new Set(visibleInits.map((i) => i.id));
+    const visibleKpis = xData.kpis;
+    const visibleKpiIds = new Set(visibleKpis.map((k) => k.id));
+    const visibleEntityIds = new Set([...visibleGoalIds, ...visibleInitIds, ...visibleKpiIds]);
+
+    const visibleRelations = relations.filter(
+      (r) => visibleEntityIds.has(r.from) && visibleEntityIds.has(r.to)
+    );
+    const visibleKpiOwners = kpiOwners.filter((o) => visibleKpiIds.has(o.kpi));
+    const visibleApprovals = approvals.filter((a) => visibleGoalIds.has(a.goal));
+    const visibleReviews = reviews.filter((rev) =>
+      scope === 'Organization' ? true : rev.scope === scope
+    );
+
+    return buildReadOnlyMatrixChecks({
+      workspaceId: activeWorkspace?.id,
+      workspaceName: activeWorkspace?.name,
       visibleGoals,
       visibleInitiatives: visibleInits,
-      visibleSeries: hierarchyData.kpiSeries,
-      kpiDefinitions: hierarchyData.kpiDefinitions,
-      relations,
-      kpiOwners,
+      visibleKpis,
+      visibleRelations,
+      visibleKpiOwners,
+      visibleApprovals,
+      visibleReviews,
       activeMonthIndex: reportingMonth,
-      index: unitIndex,
-    });
-  }, [hierarchyData, initiatives, goals, activeRole, relations, kpiOwners, reportingMonth, unitIndex]);
+      units,
+    }).checks;
+  }, [
+    hierarchyData,
+    initiatives,
+    goals,
+    activeRole,
+    relations,
+    kpiOwners,
+    approvals,
+    reviews,
+    reportingMonth,
+    unitIndex,
+    xData,
+    scope,
+    activeWorkspace?.id,
+    activeWorkspace?.name,
+    units,
+  ]);
 
   const activeInfluence = useMemo(() => {
     if (selection.kind === 'node') {
@@ -226,12 +288,14 @@ export const XMatrixPage: React.FC = () => {
   };
 
   const handleCheckClick = (chk: MatrixCompletenessCheck) => {
+    const tab: 'editor' | 'catchball' =
+      chk.code === 'LEGACY_APPROVAL_SNAPSHOTS' ? 'catchball' : 'editor';
     if (chk.entityType === 'goal') {
-      openEditor({ step: chk.targetStep, goalId: chk.entityId });
+      openEditor({ step: chk.targetStep, tab, goalId: chk.entityId });
     } else if (chk.entityType === 'kpi') {
-      openEditor({ step: chk.targetStep, seriesId: chk.entityId });
+      openEditor({ step: chk.targetStep, tab, seriesId: chk.entityId });
     } else {
-      openEditor({ step: chk.targetStep, initiativeId: chk.entityId });
+      openEditor({ step: chk.targetStep, tab, initiativeId: chk.entityId });
     }
   };
 
@@ -316,6 +380,34 @@ export const XMatrixPage: React.FC = () => {
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('Add / Edit Plan', 'Lägg till / redigera')}</span>
+              </button>
+            )}
+            {!canPlan && !isBasic && (
+              <button
+                ref={addButtonRef}
+                type="button"
+                data-testid="xmatrix-inspect-panel-btn"
+                onClick={() => {
+                  const defaultGoalId =
+                    selection.kind === 'node' && (selection.type === 'annual' || selection.type === 'corp')
+                      ? selection.id
+                      : chainGoals[0]?.id;
+                  const defaultSeriesId =
+                    selection.kind === 'node' && selection.type === 'kpi' ? selection.id : undefined;
+                  const defaultInitId =
+                    selection.kind === 'node' && selection.type === 'initiative' ? selection.id : undefined;
+                  openEditor({
+                    step: defaultSeriesId ? 4 : defaultInitId ? 3 : 2,
+                    tab: 'editor',
+                    goalId: defaultGoalId,
+                    seriesId: defaultSeriesId,
+                    initiativeId: defaultInitId,
+                  });
+                }}
+                className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{t('Plan Panel (Read-only)', 'Planeringspanel (läsläge)')}</span>
               </button>
             )}
             <button
@@ -442,23 +534,32 @@ export const XMatrixPage: React.FC = () => {
                 {t('Completeness & Exception Checks', 'Kontroller & avvikelser')} ({completenessChecks.length})
               </span>
             </h2>
-            <span className="text-[11px] text-[var(--muted)]">
-              {t('Period', 'Period')}: {activePeriodText}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] text-[var(--muted)]">
+                {t('Period', 'Period')}: {activePeriodText}
+              </span>
+              {completenessChecks.length > 6 && (
+                <button
+                  type="button"
+                  data-testid="xmatrix-checks-toggle"
+                  onClick={() => setShowAllChecks((v) => !v)}
+                  className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {showAllChecks
+                    ? t('Show fewer', 'Visa färre')
+                    : t(`Show all (${completenessChecks.length})`, `Visa alla (${completenessChecks.length})`)}
+                </button>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {completenessChecks.slice(0, 6).map((chk) => (
+            {(showAllChecks ? completenessChecks : completenessChecks.slice(0, 6)).map((chk) => (
               <button
                 key={chk.id}
                 type="button"
-                disabled={isAuditor}
                 data-testid={`xmatrix-check-${chk.code}-${chk.entityId}`}
-                onClick={() => !isAuditor && handleCheckClick(chk)}
-                className={`text-left rounded-lg border px-3 py-2 text-xs flex items-start gap-2 transition-colors ${
-                  isAuditor
-                    ? 'border-[var(--border)] bg-[var(--surface-subtle)]/30 cursor-default'
-                    : 'border-[var(--border)] bg-[var(--surface-subtle)]/40 hover:border-teal-600/50 cursor-pointer'
-                }`}
+                onClick={() => handleCheckClick(chk)}
+                className="text-left rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 hover:border-teal-600/50 px-3 py-2 text-xs flex items-start gap-2 transition-colors cursor-pointer"
               >
                 <span
                   className={`mt-0.5 shrink-0 font-bold ${
@@ -595,10 +696,17 @@ export const XMatrixPage: React.FC = () => {
                 <span>{t('Matrix Legend', 'Teckenförklaring')}</span>
                 <HelpTip
                   title={t('How to use X-Matrix', 'Så använder du X-matrisen')}
-                  body={t(
-                    'Click any node or cell to highlight the entire chain. Authorized roles can change strength in one click inside the inspector panel below.',
-                    'Klicka på en nod eller ruta för att lysa upp hela kedjan. Behöriga roller ändrar styrkan med ett klick i panelen under matrisen.'
-                  )}
+                  body={
+                    canPlan
+                      ? t(
+                          'Click any node or cell to highlight the entire chain. Authorized roles can change strength in one click inside the inspector panel below.',
+                          'Klicka på en nod eller ruta för att lysa upp hela kedjan. Behöriga roller ändrar styrkan med ett klick i panelen under matrisen.'
+                        )
+                      : t(
+                          'Click any node or cell to highlight and inspect the entire chain in read-only mode.',
+                          'Klicka på en nod eller ruta för att lysa upp och granska hela kedjan i läsläge.'
+                        )
+                  }
                   note={t(
                     'SW blue marks come from goal cascade & strategic alignment links.',
                     'Blå symboler i sydväst (SW) visar hierarki och strategisk koppling.'
@@ -769,12 +877,17 @@ export const XMatrixPage: React.FC = () => {
       {/* Rich Selection Inspector with single-click strength controls */}
       <Card className="p-5 space-y-3" data-testid="xmatrix-inspector">
         {selection.kind === 'none' && (
-          <div className="text-xs text-[var(--muted)]">
+          <div className="text-xs text-[var(--muted)]" data-testid="xmatrix-inspector-hint">
             <strong className="text-[var(--ink)]">{t('Interactive Inspector:', 'Interaktiv inspektör:')}</strong>{' '}
-            {t(
-              'Select any goal, initiative, KPI, owner, or matrix cell to trace its chain and adjust strength with one click.',
-              'Välj ett mål, initiativ, KPI, ägare eller matrisruta för att spåra kedjan och ändra styrka med ett klick.'
-            )}
+            {canPlan
+              ? t(
+                  'Select any goal, initiative, KPI, owner, or matrix cell to trace its chain and adjust strength with one click.',
+                  'Välj ett mål, initiativ, KPI, ägare eller matrisruta för att spåra kedjan och ändra styrka med ett klick.'
+                )
+              : t(
+                  'Select any goal, initiative, KPI, owner, or matrix cell to trace and inspect its chain (read-only).',
+                  'Välj ett mål, initiativ, KPI, ägare eller matrisruta för att spåra och granska kedjan (läsläge).'
+                )}
           </div>
         )}
 
@@ -806,20 +919,29 @@ export const XMatrixPage: React.FC = () => {
                         : selection.id}
                 </div>
                 {isGoalNode && (() => {
-                  const selGoal = goalById(goals, selection.id);
+                  const selGoal = goalById(chainGoals, selection.id) || goalById(goals, selection.id);
                   const selGoalKpi = selGoal?.kpi ? kpiById(domainSnapshot.kpis, selGoal.kpi) : undefined;
                   if (!selGoal) return null;
                   const isStratGoal = isStrategicOrMultiYearGoal(selGoal);
                   const goalPeriod = formatGoalPeriodLabel(selGoal);
+                  const strictUnitConflict = Boolean(selGoalKpi && hasStrictUnitMismatch(selGoal.unit, selGoalKpi.unit));
+                  const labelVariance = Boolean(selGoalKpi && hasUnitLabelVariance(selGoal.unit, selGoalKpi.unit));
+                  const visibleSharingGoals = selGoalKpi
+                    ? chainGoals.filter((other) => other.kpi === selGoalKpi.id)
+                    : [];
                   const align = selGoalKpi
                     ? analyzeGoalKpiTargetAlignment({
                         goal: selGoal,
                         kpi: { ...selGoalKpi, year },
                         selectedMonthIndex: reportingMonth,
-                        sharingGoals: goals.filter((other) => other.kpi === selGoalKpi.id),
-                        allGoals: goals,
+                        sharingGoals: visibleSharingGoals,
+                        allGoals: chainGoals,
                       })
                     : null;
+                  const isLegacySharedSeries = Boolean(
+                    !hierarchyData && selGoalKpi && visibleSharingGoals.length > 1
+                  );
+                  const isHistoricalYear = Boolean(align?.yearMismatch);
                   return (
                     <div className="space-y-1 text-xs tabular-nums text-[var(--muted)]">
                       <div>
@@ -829,12 +951,18 @@ export const XMatrixPage: React.FC = () => {
                               `Strategiskt mål${goalPeriod ? ` (${goalPeriod})` : ''}`
                             )
                           : selGoal.approval === 'Approved'
-                            ? t('Approved year target', 'Godkänt årsmål')
-                            : t('Goal year target', 'Målvärde (årsmål)')}:{' '}
+                            ? t(
+                                `Approved year target${goalPeriod ? ` (${goalPeriod})` : ''}`,
+                                `Godkänt årsmål${goalPeriod ? ` (${goalPeriod})` : ''}`
+                              )
+                            : t(
+                                `Goal year target${goalPeriod ? ` (${goalPeriod})` : ''}`,
+                                `Målvärde${goalPeriod ? ` (${goalPeriod})` : ''}`
+                              )}:{' '}
                         <strong className="text-[var(--ink)]">
                           {selGoal.target ?? '—'} {selGoal.unit || selGoalKpi?.unit || ''}
                         </strong>
-                        {selGoalKpi && align && (
+                        {selGoalKpi && align && !strictUnitConflict && !isLegacySharedSeries && !isHistoricalYear && (
                           <>
                             {' · '}
                             {t('KPI plan', 'KPI-plan')} ({activePeriodText}):{' '}
@@ -849,6 +977,65 @@ export const XMatrixPage: React.FC = () => {
                           </>
                         )}
                       </div>
+                      {selGoalKpi && align && !strictUnitConflict && isLegacySharedSeries && (
+                        <div
+                          data-testid={`xmatrix-inspector-shared-kpi-series-${selGoal.id}`}
+                          className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--muted)]"
+                        >
+                          <span className="font-medium text-[var(--ink)]">
+                            {t(
+                              `Shared KPI series (not unit-specific · ${visibleSharingGoals.length} goals)`,
+                              `Gemensam KPI-serie (ej enhetsspecifik · ${visibleSharingGoals.length} mål)`
+                            )}
+                          </span>
+                          {' · '}
+                          {t('Series plan', 'Gemensam serieplan')} ({activePeriodText}):{' '}
+                          <strong className="text-[var(--ink)]">
+                            {align.kpiSelectedMonthTarget ?? '—'} {selGoalKpi.unit}
+                          </strong>
+                          {' · '}
+                          {t(`Series year-end (${year})`, `Gemensamt årsslut (${year})`)}:{' '}
+                          {align.kpiEndOfYearTarget ?? '—'} {selGoalKpi.unit}
+                        </div>
+                      )}
+                      {isHistoricalYear && (
+                        <div
+                          data-testid={`xmatrix-inspector-historical-year-${selGoal.id}`}
+                          className="text-[11px] text-[var(--muted)]"
+                        >
+                          {t(
+                            `Historical annual goal (${goalPeriod || 'previous year'}) — kept traceable and not evaluated as a ${year} annual goal.`,
+                            `Historiskt årsmål (${goalPeriod || 'tidigare år'}) — behålls spårbart och bedöms inte som ${year}-årsmål.`
+                          )}
+                        </div>
+                      )}
+                      {strictUnitConflict && selGoalKpi && (
+                        <div
+                          data-testid={`xmatrix-inspector-unit-mismatch-${selGoal.id}`}
+                          className="rounded border border-rose-600/35 bg-rose-600/10 px-2 py-1 text-[11px] font-medium text-rose-900 dark:text-rose-200"
+                        >
+                          {t(
+                            `Unit mismatch — not compared: goal uses "${selGoal.unit}", linked KPI "${selGoalKpi.name}" uses "${selGoalKpi.unit}".`,
+                            `Enhetskonflikt — jämförs ej: målet anges i "${selGoal.unit}", kopplad KPI "${selGoalKpi.name}" mäts i "${selGoalKpi.unit}".`
+                          )}
+                        </div>
+                      )}
+                      {labelVariance && selGoalKpi && (
+                        <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                          {t(
+                            `Unit label differs: goal "${selGoal.unit}" vs KPI "${selGoalKpi.unit}".`,
+                            `Enhetsetikett skiljer sig: mål "${selGoal.unit}" mot KPI "${selGoalKpi.unit}".`
+                          )}
+                        </div>
+                      )}
+                      {selGoalKpi && visibleSharingGoals.length > 1 && !strictUnitConflict && !isLegacySharedSeries && (
+                        <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                          {t(
+                            `Shared KPI (${visibleSharingGoals.length} goals) — historical actuals are shared, not split per unit.`,
+                            `Delad KPI (${visibleSharingGoals.length} mål) — historiska utfall är gemensamma, inte uppdelade per enhet.`
+                          )}
+                        </div>
+                      )}
                       {isStratGoal && align && align.linkedAnnualGoals.length > 0 && (
                         <div className="text-[11px] text-[var(--ink)]">
                           {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
@@ -857,7 +1044,7 @@ export const XMatrixPage: React.FC = () => {
                             .join(' · ')}
                         </div>
                       )}
-                      {align?.needsReview && (
+                      {!strictUnitConflict && !isLegacySharedSeries && !isHistoricalYear && align?.needsReview && (
                         <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           {align.unitMismatch
                             ? t(
@@ -874,8 +1061,8 @@ export const XMatrixPage: React.FC = () => {
                   );
                 })()}
                 {periodSummary && selectedKpi && (() => {
-                  const linkedGoals = goals.filter((other) => other.kpi === selectedKpi.id);
-                  const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, selectedKpi.unit, year, goals);
+                  const linkedGoals = chainGoals.filter((other) => other.kpi === selectedKpi.id);
+                  const targetCtx = resolveSeriesAnnualTargetContext(linkedGoals, selectedKpi.unit, year, chainGoals);
                   const align =
                     targetCtx.mode === 'single'
                       ? analyzeGoalKpiTargetAlignment({
@@ -883,7 +1070,7 @@ export const XMatrixPage: React.FC = () => {
                           kpi: { ...selectedKpi, year },
                           selectedMonthIndex: reportingMonth,
                           sharingGoals: linkedGoals,
-                          allGoals: goals,
+                          allGoals: chainGoals,
                         })
                       : null;
                   return (
@@ -899,7 +1086,7 @@ export const XMatrixPage: React.FC = () => {
                           `KPI-plan ${year} (årsslut)`
                         )}: {periodSummary.annualTarget ?? '—'} {selectedKpi.unit}
                       </div>
-                      {targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 && (
+                      {targetCtx.mode === 'none' && targetCtx.strategicGoals.length > 0 && linkedGoals.length <= 1 && (
                         <div data-testid={`xmatrix-inspector-strategic-${selectedKpi.id}`} className="space-y-0.5">
                           {targetCtx.strategicGoals.map((sg) => {
                             const sgPeriod = formatGoalPeriodLabel(sg);
@@ -927,17 +1114,12 @@ export const XMatrixPage: React.FC = () => {
                           )}
                         </div>
                       )}
-                      {targetCtx.mode === 'single' && (
+                      {targetCtx.mode === 'single' && linkedGoals.length <= 1 && (
                         <div>
                           {t('Approved year target', 'Godkänt årsmål')}:{' '}
                           <strong className="text-[var(--ink)]">
                             {targetCtx.goal.target ?? '—'} {targetCtx.goal.unit || selectedKpi.unit}
                           </strong>
-                          {linkedGoals.length > 1 && (
-                            <span className="ml-1.5 text-amber-800 dark:text-amber-300">
-                              ({t(`shared by ${linkedGoals.length} goals`, `delas av ${linkedGoals.length} mål`)})
-                            </span>
-                          )}
                         </div>
                       )}
                       {targetCtx.mode === 'conflict' && (
@@ -958,7 +1140,42 @@ export const XMatrixPage: React.FC = () => {
                           ))}
                         </div>
                       )}
-                      {align?.needsReview && (
+                      {linkedGoals.length > 1 && (
+                        <div
+                          data-testid={`xmatrix-inspector-shared-kpi-${selectedKpi.id}`}
+                          className="rounded border border-amber-600/35 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-950 dark:text-amber-200 space-y-1"
+                        >
+                          <div className="font-semibold">
+                            {t(
+                              `Shared KPI series (${linkedGoals.length} linked goals) — historical actuals are shared, not split per unit:`,
+                              `Delad KPI-serie (${linkedGoals.length} kopplade mål) — historiska utfall är gemensamma, inte uppdelade per enhet:`
+                            )}
+                          </div>
+                          {linkedGoals.map((lg) => {
+                            const lgPeriod = formatGoalPeriodLabel(lg);
+                            const lgStrat = isStrategicOrMultiYearGoal(lg);
+                            const lgMismatch = hasStrictUnitMismatch(lg.unit, selectedKpi.unit);
+                            return (
+                              <div key={lg.id} className="flex flex-wrap items-center gap-x-1.5">
+                                <span>{lg.title}</span>
+                                <span className="opacity-75">
+                                  ({lgStrat ? t('Strategic', 'Strategiskt') : t('Annual', 'Årsmål')}
+                                  {lgPeriod ? ` ${lgPeriod}` : ''})
+                                </span>
+                                <strong>
+                                  {lg.target ?? '—'} {lg.unit || selectedKpi.unit}
+                                </strong>
+                                {lgMismatch && (
+                                  <span className="font-semibold text-rose-800 dark:text-rose-300">
+                                    · {t('Unit mismatch — not compared', 'Enhetskonflikt — jämförs ej')}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {align?.needsReview && !align.unitMismatch && (
                         <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
                           {t(
                             'KPI plan differs from approved year target — review future periods in the editor.',
@@ -1004,11 +1221,43 @@ export const XMatrixPage: React.FC = () => {
                     </span>
                   )
                 )}
+                {!canPlan && !isBasic && (isGoalNode || selection.type === 'kpi' || selection.type === 'initiative') && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="inspector-inspect-panel-btn"
+                      onClick={() =>
+                        openEditor({
+                          step: selection.type === 'kpi' ? 4 : selection.type === 'initiative' ? 3 : 2,
+                          tab: 'editor',
+                          goalId: isGoalNode ? selection.id : undefined,
+                          seriesId: selection.type === 'kpi' ? selection.id : undefined,
+                          initiativeId: selection.type === 'initiative' ? selection.id : undefined,
+                        })
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{t('Inspect in Panel', 'Granska i panel')}</span>
+                    </button>
+                    {isGoalNode && (
+                      <button
+                        type="button"
+                        data-testid="inspector-catchball-btn"
+                        onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: selection.id })}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <MessageSquareMore className="w-3.5 h-3.5" />
+                        <span>Catchball</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 {selection.type === 'kpi' && (
                   <button
                     type="button"
                     onClick={() => navigate('goalskpis')}
-                    className="min-h-[40px] rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white cursor-pointer"
+                    className="min-h-[40px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                   >
                     {t('Log KPI Result', 'Rapportera utfall')}
                   </button>
@@ -1217,28 +1466,59 @@ export const XMatrixPage: React.FC = () => {
                 );
                 const parentGoal = g.parent ? goalById(chainGoals, g.parent) : undefined;
                 const kpi = g.kpi ? kpiById(domainSnapshot.kpis, g.kpi) : undefined;
-                const kpiSum = kpi ? getKpiPeriodSummary(kpi, reportingMonth) : null;
+                const strictUnitConflict = Boolean(kpi && hasStrictUnitMismatch(g.unit, kpi.unit));
+                const kpiSum = kpi && !strictUnitConflict ? getKpiPeriodSummary(kpi, reportingMonth) : null;
                 const kpiStatus = kpiSum?.selectedStatus.label;
+
+                const isStratRow = isStrategicOrMultiYearGoal(g);
+                const gPeriod = formatGoalPeriodLabel(g);
+                const sharingGoals = kpi ? chainGoals.filter((other) => other.kpi === kpi.id) : [];
+                const isLegacySharedSeries = Boolean(!hierarchyData && kpi && sharingGoals.length > 1);
+                const align =
+                  kpi && kpiSum
+                    ? analyzeGoalKpiTargetAlignment({
+                        goal: g,
+                        kpi: { ...kpi, year },
+                        selectedMonthIndex: reportingMonth,
+                        sharingGoals,
+                        allGoals: chainGoals,
+                      })
+                    : null;
+                const isHistoricalYear = Boolean(align?.yearMismatch);
 
                 const isParentContext = directGoalIdSet !== null && !directGoalIdSet.has(g.id);
                 const isEditableGoal = canEditGoal(g.id);
 
                 const nextAction = isParentContext
                   ? t('Supports your unit goal (read-only)', 'Stödjer din enhets mål (skrivskyddat)')
-                  : g.pendingRevision?.status === 'Pending'
-                    ? t(`Review pending change (Rev ${g.pendingRevision.revision})`, `Granska begärd ändring (rev ${g.pendingRevision.revision})`)
-                    : kpiStatus === 'Off track'
-                      ? t('Analyze deviation in A3 / PDCA', 'Analysera avvikelsen i A3 / PDCA')
-                      : kpiStatus === 'At risk'
-                        ? t('Follow up risk & actions', 'Följ upp risk och åtgärder')
-                        : directInits.length === 0 && childInits.length === 0
-                          ? t('Link an initiative', 'Koppla ett förbättringsinitiativ')
-                          : !kpi
-                            ? t('Link a unit KPI', 'Koppla enhetsbunden KPI')
-                            : t('Monitor monthly outcome', 'Följ upp månadsutfall');
+                  : strictUnitConflict
+                    ? t('Resolve KPI unit mismatch (owner decision)', 'Lös enhetskonflikt i KPI-koppling (ägarbeslut)')
+                    : isHistoricalYear
+                      ? t(
+                          `Historical ${gPeriod} goal (traceable — not evaluated against ${year} plan)`,
+                          `Historiskt ${gPeriod}-mål (spårbart — bedöms ej mot ${year}-plan)`
+                        )
+                      : isLegacySharedSeries
+                        ? t(
+                            'Shared non-unit-specific KPI — keep traceable until unit split decision',
+                            'Gemensam KPI-serie (ej enhetsspecifik) — inväntar ägarbeslut om uppdelning'
+                          )
+                        : isStratRow
+                          ? t('Track via linked annual goals', 'Följ upp via kopplade årsmål')
+                          : g.pendingRevision?.status === 'Pending'
+                            ? t(`Review pending change (Rev ${g.pendingRevision.revision})`, `Granska begärd ändring (rev ${g.pendingRevision.revision})`)
+                            : kpiStatus === 'Off track'
+                              ? t('Analyze deviation in A3 / PDCA', 'Analysera avvikelsen i A3 / PDCA')
+                              : kpiStatus === 'At risk'
+                                ? t('Follow up risk & actions', 'Följ upp risk och åtgärder')
+                                : directInits.length === 0 && childInits.length === 0
+                                  ? t('Link an initiative', 'Koppla ett förbättringsinitiativ')
+                                  : !kpi
+                                    ? t('Link a unit KPI', 'Koppla enhetsbunden KPI')
+                                    : t('Monitor monthly outcome', 'Följ upp månadsutfall');
 
                 return (
-                  <div key={g.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+                  <div key={g.id} data-testid={`xmatrix-chain-row-${g.id}`} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
                     <div className="space-y-1.5 min-w-0">
                       {parentGoal && (
                         <div className="text-[11px] text-[var(--muted)] truncate">
@@ -1255,9 +1535,19 @@ export const XMatrixPage: React.FC = () => {
                         )}
                       </div>
                       <div className="text-[11px] text-[var(--muted)] break-words">
-                        <strong className="text-[var(--ink)]">{g.horizon === 'strategic' ? t('Strategic', 'Strategiskt') : t('Annual goal', 'Årsmål')}</strong>
+                        <strong className="text-[var(--ink)]">
+                          {isStratRow
+                            ? t(`Strategic${gPeriod ? ` (${gPeriod})` : ''}`, `Strategiskt${gPeriod ? ` (${gPeriod})` : ''}`)
+                            : t(`Annual goal${gPeriod ? ` (${gPeriod})` : ''}`, `Årsmål${gPeriod ? ` (${gPeriod})` : ''}`)}
+                        </strong>
                         {' · '}
                         {t('Responsible', 'Ansvarig')}: <span className="text-[var(--ink)]">{g.owner || '—'}</span>
+                        {!hierarchyData && g.level ? (
+                          <>
+                            {' · '}
+                            <span>{tScope(g.level)}</span>
+                          </>
+                        ) : null}
                       </div>
                       <div className="text-[11px] text-[var(--muted)] break-words">
                         {t('Initiatives', 'Initiativ')}:{' '}
@@ -1272,41 +1562,85 @@ export const XMatrixPage: React.FC = () => {
                         )}
                       </div>
                       <div className="text-[11px] tabular-nums text-[var(--ink)] break-words space-y-1">
-                        {(() => {
-                          const isStratRow = isStrategicOrMultiYearGoal(g);
-                          const gPeriod = formatGoalPeriodLabel(g);
-                          return (
-                            <div>
-                              <span className="text-[var(--muted)]">
-                                {isStratRow
-                                  ? t(
-                                      `Strategic goal${gPeriod ? ` (${gPeriod})` : ''}`,
-                                      `Strategiskt mål${gPeriod ? ` (${gPeriod})` : ''}`
-                                    )
-                                  : g.approval === 'Approved'
-                                    ? t('Approved year target', 'Godkänt årsmål')
-                                    : t('Year target', 'Årsmål')}:{' '}
-                              </span>
-                              <strong data-testid={`xmatrix-goal-annual-target-${g.id}`}>
-                                {g.target ?? '—'} {g.unit || kpi?.unit || ''}
-                              </strong>
-                              {g.revision ? (
-                                <span className="text-[var(--muted)]"> · Rev {g.revision}</span>
-                              ) : null}
-                            </div>
-                          );
-                        })()}
-                        {kpi && kpiSum ? (() => {
-                          const sharingGoals = goals.filter((other) => other.kpi === kpi.id);
-                          const align = analyzeGoalKpiTargetAlignment({
-                            goal: g,
-                            kpi: { ...kpi, year },
-                            selectedMonthIndex: reportingMonth,
-                            sharingGoals,
-                            allGoals: goals,
-                          });
-                          return (
-                            <>
+                        <div>
+                          <span className="text-[var(--muted)]">
+                            {isStratRow
+                              ? t(
+                                  `Strategic goal${gPeriod ? ` (${gPeriod})` : ''}`,
+                                  `Strategiskt mål${gPeriod ? ` (${gPeriod})` : ''}`
+                                )
+                              : g.approval === 'Approved'
+                                ? t(
+                                    isHistoricalYear ? `Approved annual goal (${gPeriod})` : 'Approved year target',
+                                    isHistoricalYear ? `Godkänt årsmål (${gPeriod})` : 'Godkänt årsmål'
+                                  )
+                                : t(
+                                    isHistoricalYear ? `Annual goal (${gPeriod})` : 'Year target',
+                                    isHistoricalYear ? `Årsmål (${gPeriod})` : 'Årsmål'
+                                  )}:{' '}
+                          </span>
+                          <strong data-testid={`xmatrix-goal-annual-target-${g.id}`}>
+                            {g.target ?? '—'} {g.unit || kpi?.unit || ''}
+                          </strong>
+                          {g.revision ? (
+                            <span className="text-[var(--muted)]"> · Rev {g.revision}</span>
+                          ) : null}
+                        </div>
+                        {kpi && strictUnitConflict ? (
+                          <div
+                            data-testid={`xmatrix-unit-mismatch-${g.id}`}
+                            className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-rose-600/35 bg-rose-600/10 px-2 py-1 text-[10px] font-medium text-rose-900 dark:text-rose-200"
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>
+                              {t(
+                                `Unit mismatch — not compared: goal uses "${g.unit}", linked KPI "${kpi.name}" uses "${kpi.unit}".`,
+                                `Enhetskonflikt — jämförs ej: målet anges i "${g.unit}", kopplad KPI "${kpi.name}" mäts i "${kpi.unit}".`
+                              )}
+                            </span>
+                          </div>
+                        ) : kpi && kpiSum && align ? (
+                          <>
+                            {isLegacySharedSeries ? (
+                              <div data-testid={`xmatrix-shared-kpi-series-${g.id}`}>
+                                <span className="font-semibold text-amber-900 dark:text-amber-200">
+                                  {t('Shared KPI series (not unit-specific)', 'Gemensam KPI-serie (ej enhetsspecifik)')}:
+                                </span>{' '}
+                                <strong>{kpi.name.split(' · ')[0]}</strong> ·{' '}
+                                {t('Shared actual', 'Gemensamt utfall')} ({activePeriodText}):{' '}
+                                <span className="font-mono font-bold text-[var(--ink)]">
+                                  {kpiSum.selectedActual ?? '—'} {kpi.unit}
+                                </span>{' '}
+                                ·{' '}
+                                <span className="text-[var(--muted)]">
+                                  {t('Shared series plan', 'Gemensam serieplan')}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
+                                </span>
+                              </div>
+                            ) : isHistoricalYear ? (
+                              <div className="text-[var(--muted)]" data-testid={`xmatrix-historical-kpi-ref-${g.id}`}>
+                                {t('Linked KPI series', 'Kopplad KPI-serie')}:{' '}
+                                <strong className="text-[var(--ink)]">{kpi.name.split(' · ')[0]}</strong> ·{' '}
+                                {t('Latest recorded', 'Senaste registrerade')} ({activePeriodText}):{' '}
+                                <span className="font-mono text-[var(--ink)]">
+                                  {kpiSum.selectedActual ?? '—'} {kpi.unit}
+                                </span>
+                              </div>
+                            ) : isStratRow ? (
+                              <div>
+                                <span className="text-[var(--muted)]">
+                                  {t('Linked KPI series', 'Kopplad KPI-serie')}:
+                                </span>{' '}
+                                <strong>{kpi.name.split(' · ')[0]}</strong> ({activePeriodText}):{' '}
+                                <span className="font-mono font-bold text-[var(--ink)]">
+                                  {kpiSum.selectedActual ?? '—'} {kpi.unit}
+                                </span>{' '}
+                                / {kpiSum.selectedTarget ?? '—'} {kpi.unit} ·{' '}
+                                <span className="text-[var(--muted)]">
+                                  {t(`Series plan ${year} (year-end)`, `Serieplan ${year} (årsslut)`)}:{' '}
+                                  {kpiSum.annualTarget ?? '—'} {kpi.unit}
+                                </span>
+                              </div>
+                            ) : (
                               <div>
                                 <strong>{kpi.name.split(' · ')[0]}</strong> ({activePeriodText}):{' '}
                                 <span
@@ -1330,60 +1664,82 @@ export const XMatrixPage: React.FC = () => {
                                   )}: {kpiSum.annualTarget ?? '—'} {kpi.unit}
                                 </span>
                               </div>
-                              {align.horizonMismatch && align.linkedAnnualGoals.length > 0 && (
-                                <div className="text-[10px] text-[var(--muted)]">
-                                  {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
-                                  {align.linkedAnnualGoals
-                                    .map((ag) => `${ag.title} (${ag.target} ${ag.unit || kpi.unit})`)
-                                    .join(' · ')}
-                                </div>
-                              )}
-                              {!align.horizonMismatch && !align.yearMismatch && align.aligned && align.isSteppedPlan && (
-                                <div
-                                  data-testid={`xmatrix-kpi-plan-aligned-${g.id}`}
-                                  className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium"
-                                >
-                                  {t(
-                                    `Stepped plan reaches ${align.approvedGoalTarget} ${align.approvedGoalUnit} in Dec`,
-                                    `Stegvis plan når ${align.approvedGoalTarget} ${align.approvedGoalUnit} i dec`
-                                  )}
-                                </div>
-                              )}
-                              {align.needsReview && (
-                                <div
-                                  data-testid={`xmatrix-kpi-plan-mismatch-${g.id}`}
-                                  className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-amber-600/35 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-950 dark:text-amber-200"
-                                >
-                                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                                  <span>
-                                    {align.unitMismatch
-                                      ? t(
-                                          `KPI plan unit mismatch (${align.approvedGoalUnit} vs ${align.kpiUnit})`,
-                                          `Enhetsavvikelse i KPI-plan (${align.approvedGoalUnit} mot ${align.kpiUnit})`
-                                        )
-                                      : t(
-                                          `KPI plan differs from approved year target (${align.approvedGoalTarget} ${align.approvedGoalUnit} vs KPI plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`,
-                                          `KPI-plan avviker från godkänt årsmål (${align.approvedGoalTarget} ${align.approvedGoalUnit} mot KPI-plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`
-                                        )}
-                                    {align.isSharedSeries
-                                      ? ` · ${t(`shared by ${align.sharedGoalCount} goals`, `delas av ${align.sharedGoalCount} mål`)}`
-                                      : ''}
-                                  </span>
-                                  {canPlan && isEditableGoal && (
-                                    <button
-                                      type="button"
-                                      data-testid={`xmatrix-review-kpi-plan-btn-${g.id}`}
-                                      onClick={() => openEditor({ step: 4, tab: 'editor', goalId: g.id, seriesId: kpi.id })}
-                                      className="underline font-semibold text-amber-950 dark:text-amber-100 cursor-pointer"
-                                    >
-                                      {t('Review KPI plan', 'Granska KPI-plan')}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </>
-                          );
-                        })() : (
+                            )}
+                            {sharingGoals.length > 1 && (
+                              <div
+                                data-testid={`xmatrix-shared-kpi-note-${g.id}`}
+                                className="text-[10px] text-amber-800 dark:text-amber-300 font-medium"
+                              >
+                                {t(
+                                  `Shared KPI (${sharingGoals.length} goals) — plan and actuals are shared (not unit-specific), not this goal's own plan or deviation.`,
+                                  `Delad KPI (${sharingGoals.length} mål) — plan och utfall är gemensamma (ej enhetsspecifika), inte målets egen plan eller avvikelse.`
+                                )}
+                              </div>
+                            )}
+                            {isHistoricalYear && (
+                              <div
+                                data-testid={`xmatrix-historical-year-note-${g.id}`}
+                                className="text-[10px] text-[var(--muted)] font-medium"
+                              >
+                                {t(
+                                  `Historical annual goal (${gPeriod}) — kept traceable and not evaluated as a ${year} annual goal.`,
+                                  `Historiskt årsmål (${gPeriod}) — behålls spårbart och bedöms inte som ${year}-årsmål.`
+                                )}
+                              </div>
+                            )}
+                            {align.horizonMismatch && align.linkedAnnualGoals.length > 0 && (
+                              <div className="text-[10px] text-[var(--muted)]">
+                                {t(`Linked ${year} annual goal`, `Kopplat årsmål ${year}`)}:{' '}
+                                {align.linkedAnnualGoals
+                                  .map((ag) => `${ag.title} (${ag.target} ${ag.unit || kpi.unit})`)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                            {!align.horizonMismatch && !align.yearMismatch && !isLegacySharedSeries && align.aligned && align.isSteppedPlan && (
+                              <div
+                                data-testid={`xmatrix-kpi-plan-aligned-${g.id}`}
+                                className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium"
+                              >
+                                {t(
+                                  `Stepped plan reaches ${align.approvedGoalTarget} ${align.approvedGoalUnit} in Dec`,
+                                  `Stegvis plan når ${align.approvedGoalTarget} ${align.approvedGoalUnit} i dec`
+                                )}
+                              </div>
+                            )}
+                            {align.needsReview && !isLegacySharedSeries && (
+                              <div
+                                data-testid={`xmatrix-kpi-plan-mismatch-${g.id}`}
+                                className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-amber-600/35 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-950 dark:text-amber-200"
+                              >
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {align.unitMismatch
+                                    ? t(
+                                        `KPI plan unit mismatch (${align.approvedGoalUnit} vs ${align.kpiUnit})`,
+                                        `Enhetsavvikelse i KPI-plan (${align.approvedGoalUnit} mot ${align.kpiUnit})`
+                                      )
+                                    : t(
+                                        `KPI plan differs from approved year target (${align.approvedGoalTarget} ${align.approvedGoalUnit} vs KPI plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`,
+                                        `KPI-plan avviker från godkänt årsmål (${align.approvedGoalTarget} ${align.approvedGoalUnit} mot KPI-plan ${align.kpiEndOfYearTarget ?? '—'} ${align.kpiUnit})`
+                                      )}
+                                  {align.isSharedSeries
+                                    ? ` · ${t(`shared by ${align.sharedGoalCount} goals`, `delas av ${align.sharedGoalCount} mål`)}`
+                                    : ''}
+                                </span>
+                                {canPlan && isEditableGoal && (
+                                  <button
+                                    type="button"
+                                    data-testid={`xmatrix-review-kpi-plan-btn-${g.id}`}
+                                    onClick={() => openEditor({ step: 4, tab: 'editor', goalId: g.id, seriesId: kpi.id })}
+                                    className="underline font-semibold text-amber-950 dark:text-amber-100 cursor-pointer"
+                                  >
+                                    {t('Review KPI plan', 'Granska KPI-plan')}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        ) : (
                           <span className="text-amber-700 dark:text-amber-400">
                             {t('Missing unit-bound KPI', 'Saknar kopplad enhets-KPI')}
                           </span>
@@ -1394,7 +1750,7 @@ export const XMatrixPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {canPlan && (
+                    {canPlan ? (
                       isEditableGoal ? (
                         <div className="flex flex-wrap gap-2 shrink-0">
                           <button
@@ -1419,7 +1775,28 @@ export const XMatrixPage: React.FC = () => {
                           {t('Parent goal (read-only)', 'Överordnat mål (skrivskyddat)')}
                         </span>
                       )
-                    )}
+                    ) : !isBasic ? (
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`chain-inspect-goal-btn-${g.id}`}
+                          onClick={() => openEditor({ step: strictUnitConflict ? 4 : 2, tab: 'editor', goalId: g.id })}
+                          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{t('Inspect', 'Granska')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`chain-catchball-goal-btn-${g.id}`}
+                          onClick={() => openEditor({ step: 5, tab: 'catchball', goalId: g.id })}
+                          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                        >
+                          <MessageSquareMore className="w-3.5 h-3.5" />
+                          <span>Catchball</span>
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

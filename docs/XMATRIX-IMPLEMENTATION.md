@@ -142,18 +142,30 @@ Full read-only discrepancy analysis, integration plan, and dry-run migration saf
   - Added `tests/hierarchy-emulator/nordicOpsFixture.mjs` and Test 8 in `tests/hierarchy-emulator/hierarchy.rules.test.mjs` (**unrun here — Java missing**).
   - Added `tests/hierarchy-emulator/phase9.integration.test.tsx` (**5/5 passed** without Java).
 
-### Latest Automated Verification Totals (60 / 60 Passed)
+### Latest Automated Verification Totals (72 / 72 Passed — Phase 9B Acceptance Fix)
 - `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
-- `node --import tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed**
-- `node --import tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed**
-- `node --import tsx --test tests/hierarchy-emulator/phase9.integration.test.tsx`: **5/5 passed**
+- `tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (`MA-1` through `MA-13`, restored using isolated test-harness controls while verifying zero production demo UI controls)
+- `tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed** (`XM-1` through `XM-39`)
+- `tsx --test tests/hierarchy-emulator/phase9.integration.test.tsx`: **12/12 passed** (`P9-1` through `P9-5`, `P9B-1` through `P9B-4`, plus acceptance regression tests `P9B-5` through `P9B-7`)
+- `tsx --test tests/hierarchy-emulator/production.session.test.tsx`: **5/5 passed** (`PROD-1` through `PROD-5`)
 - **Failed:** **0**
-- **Unrun / Blocked:** Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`, including new Test 8) — Java JDK 11+ is not installed in this container. New visual Chromium verification across SV/EN, light/dark, and 320–1366 px has not been re-run after Phase 8/9 edits.
+- **Unrun / Blocked:** Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`, including Test 8) — Java JDK 11+ is not installed in this container. Live headless Chromium visual verification across SV/EN, light/dark, and 320–1366 px — Chromium/Chrome is not installed in this container.
+
+## Phase 9B — Read-Only X-Matrix Bridge & Acceptance Fixes (2026-12-23)
+
+- **Scope & safety:** Connected `src/domain/sharedHierarchyBridge.ts` into the real logged-in shared workspace view (`XMatrixPage.tsx` + `XMatrixEditorPanel.tsx`) in strict **read-only mode** (`matrixPlanningWriteEnabled === false`, zero new writes, zero live Firebase/rules/blueprint edits, zero demo UI restored).
+- **Visible in `SafeQMS · Nordic Operations` (plan year `2029`, 14 goals):**
+  - Header button `Planeringspanel (läsläge)` / `Plan Panel (Read-only)` and clickable `Kontroller & avvikelser` / `Completeness & Exception Checks` strip powered by `buildReadOnlyMatrixChecks` strictly over role- and scope-filtered records.
+  - Multi-year strategic goals (`G-001`, `G-005`, `G-008`, `G-009` with `'2027–2029'`) separated into the South strategic quadrant (`Strategiskt (2027–2029)`) and never compared against single-year stepped KPI plans (`syncEngine.ts`, `reportingPeriod.ts`).
+  - `K-003` (`h`) vs `G-012` (`stops/wk`) strictly blocked from numeric comparison across Overview, Strategy pages (Pillars/Cascade/Strategy A3), X-Matrix Chain View, Inspector, and Panel Step 4 via shared `evaluateGoalKpiComparison` / `hasStrictUnitMismatch`.
+  - Shared KPIs (`K-001`, `K-006`, `K-007`) in X-Matrix Chain View and Inspector are explicitly labeled as `Gemensam KPI-serie (ej enhetsspecifik)` / `Shared KPI series (not unit-specific)` rather than each goal's own KPI plan or deviation, and historical `2027` annual goals remain traceable without being evaluated as `2029` annual goals.
+  - Read-only `XMatrixEditorPanel` and `XMatrixPage` Inspector copy cleaned in SV & EN (replaced `Direct edit`/`Direktredigera`, `Saving edits to an approved goal...`, and one-click matrix strength hints with accurate read-only inspection text).
+  - Inspectable right-hand `XMatrixEditorPanel` (Steps 1–5 + Catchball & Approval tab) with read-only goal switcher, honest legacy scope disclosure (`Enhets-ID ej tilldelat ännu`), 12-month preview padding unrecorded months as `—` (never `0`), and `ApprovalSnapshotDiff` / `HistoricalApprovalMeta` showing `Ej dokumenterat` on legacy approvals (`AP-001..AP-007`).
 
 ## Files Added & Modified
 
-- **New (Phases 0–9):** `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
-- **Modified:** `src/types/safeqms.ts`, `src/context/WorkspaceDataContext.tsx`, `src/context/WorkspaceContext.tsx`, `src/domain/localHierarchyWorkspace.ts`, `src/domain/syncEngine.ts`, `src/components/ui/Badge.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/pages/AlignmentPages.tsx`, `src/components/pages/OnboardingWizardPage.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/GoalsKpisHubPage.tsx`, `src/components/pages/PerformancePages.tsx`, `tests/hierarchy-emulator/firestore.hierarchy.rules`, `tests/hierarchy-emulator/hierarchy.rules.test.mjs`.
+- **New (Phases 0–9B):** `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `tests/hierarchy-emulator/production.session.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
+- **Modified (including Phase 9B acceptance fixes):** `src/domain/reportingPeriod.ts`, `src/domain/syncEngine.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/pages/OverviewPage.tsx`, `src/components/pages/StrategyPages.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md` (plus Phase 0–9 files listed above).
 
 ## Proposed Future Decisions (Shared Firestore Workspaces)
 
