@@ -27,16 +27,24 @@ import { OnboardingWizardPage } from './components/pages/OnboardingWizardPage';
 import { GoalsKpisHubPage } from './components/pages/GoalsKpisHubPage';
 import { GovernanceHubPage } from './components/pages/GovernanceHubPage';
 import { QuickCreateDrawer } from './components/ui/QuickCreateDrawer';
+import {
+  canAccessAdminOnboardingView,
+  resolveOnboardingAccessFallback,
+} from './domain/defaultLandingRoute';
 
-const RouteView: React.FC = () => {
-  const { route, activeRole, isActualAdmin } = useWorkspace();
+export const RouteView: React.FC = () => {
+  const { route, activeRole, isActualAdmin, enabledModules } = useWorkspace();
   const isBasic = activeRole === 'Basic user';
 
   if (route === 'settings') {
     return isActualAdmin ? <SettingsPage /> : <OverviewPage />;
   }
   if (route === 'onboarding') {
-    return isActualAdmin ? <OnboardingWizardPage /> : <MyFocusPage />;
+    if (canAccessAdminOnboardingView(isActualAdmin, activeRole)) {
+      return <OnboardingWizardPage />;
+    }
+    const fallback = resolveOnboardingAccessFallback({ activeRole, enabledModules });
+    return fallback === 'overview' ? <OverviewPage /> : <MyFocusPage />;
   }
   if (isBasic && ['catchball', 'catchballnew', 'catchballitem', 'approvals', 'iso', 'evidence', 'management'].includes(route)) {
     return <MyFocusPage />;

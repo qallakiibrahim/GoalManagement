@@ -1,0 +1,226 @@
+// =============================================================================
+// SOURCE / EMULATOR DRAFT ONLY — DO NOT DEPLOY DIRECTLY TO LIVE `peppy-subset-1mln4`
+// =============================================================================
+// Target subcollection:
+//   /workspaces/{workspaceId}/pulseCards/{cardId}/events/{eventId}
+//
+// Enforces the Eight Pillars of Hardened Rules:
+// 1. Master Gate: get() parent PulseCard + member doc (synchronous revocation).
+// 2. Validation Blueprint: standalone isValidPulseCardEvent() with hasAll + hasOnly.
+// 3. Path Variable Hardening: isValidId() on workspaceId, cardId, eventId.
+// 4. Tiered Identity Logic: Auditor read-only; non-Auditor members append-only.
+// 5. Append-Only Immutability: allow update: if false; allow delete: if false;.
+// 6. Real Auth Identity: actorUid == request.auth.uid, email_verified == true,
+//    actorRole == member.data.safeqmsRole (UI rolePreview can NEVER escalate).
+// 7. Temporal Integrity: createdAt == request.time (server timestamp only).
+// 8. Secure List Queries: resource.data.workspaceId == workspaceId && resource.data.cardId == cardId
+//    plus parent card + member scope gate.
+// =============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null
+        && request.auth.uid is string
+        && request.auth.uid.size() > 0
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEventId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 96 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function wsDoc(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function memberDoc(workspaceId, uid) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(uid));
+    }
+
+    function parentCardDoc(workspaceId, cardId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/pulseCards/$(cardId));
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      let ws = wsDoc(workspaceId);
+      return ws.exists()
+        && (ws.data.ownerUid == request.auth.uid || request.auth.uid in ws.data.memberUids)
+        && memberDoc(workspaceId, request.auth.uid).exists();
+    }
+
+    function memberRole(workspaceId) {
+      return memberDoc(workspaceId, request.auth.uid).data.safeqmsRole;
+    }
+
+    function isWsAdmin(workspaceId) {
+      return isWorkspaceMember(workspaceId) && memberRole(workspaceId) == 'Administratör';
+    }
+
+    function isWsNonAuditor(workspaceId) {
+      return isWorkspaceMember(workspaceId) && memberRole(workspaceId) != 'Auditor';
+    }
+
+    function memberCanAccessCardScope(workspaceId, cardScope) {
+      let m = memberDoc(workspaceId, request.auth.uid).data;
+      let role = m.safeqmsRole;
+      return role == 'Administratör'
+        || role == 'General director'
+        || role == 'QMS auditor'
+        || role == 'Auditor'
+        || (
+          'assignedDepartment' in m
+          && m.assignedDepartment is string
+          && m.assignedDepartment == cardScope
+        )
+        || (
+          'assignedSite' in m
+          && m.assignedSite is string
+          && m.assignedSite == cardScope
+        );
+    }
+
+    function canReadParentCard(workspaceId, cardId) {
+      let card = parentCardDoc(workspaceId, cardId);
+      return isWorkspaceMember(workspaceId)
+        && card.exists()
+        && card.data.workspaceId == workspaceId
+        && (
+          isWsAdmin(workspaceId)
+          || (
+            (card.data.ownerUid == request.auth.uid || request.auth.uid in card.data.memberUids)
+            && memberCanAccessCardScope(workspaceId, card.data.scope)
+          )
+        );
+    }
+
+    function isValidPulseCardEvent(data, workspaceId, cardId, eventId) {
+      return data.keys().hasAll([
+          'eventId',
+          'workspaceId',
+          'cardId',
+          'eventType',
+          'source',
+          'text',
+          'actorUid',
+          'actorDisplayName',
+          'actorRole',
+          'idempotencyKey',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId',
+          'workspaceId',
+          'cardId',
+          'eventType',
+          'source',
+          'text',
+          'actorUid',
+          'actorDisplayName',
+          'actorRole',
+          'idempotencyKey',
+          'createdAt',
+          'cardStatusAfter',
+          'blockerId',
+          'delegatedToScope',
+          'delegatedToOwner',
+          'legacyIndex',
+          'legacyAt',
+          'legacyBy',
+          'legacyFingerprint'
+        ])
+        && data.eventId == eventId
+        && data.workspaceId == workspaceId
+        && data.cardId == cardId
+        && isValidEventId(data.eventId)
+        && data.eventType in [
+          'comment',
+          'status_change',
+          'completed',
+          'reopened',
+          'escalated',
+          'delegated',
+          'blocker_sync',
+          'legacy_unclassified'
+        ]
+        && data.source == 'subcollection'
+        && isStr(data.text, 1, 1000)
+        // Strict real actor integrity (never client-forged or UI rolePreview)
+        && data.actorUid == request.auth.uid
+        && isStr(data.actorDisplayName, 1, 120)
+        && data.actorRole == memberRole(workspaceId)
+        && isStr(data.idempotencyKey, 6, 80)
+        && data.idempotencyKey.matches('^[a-zA-Z0-9_\\-]+$')
+        // Strict server timestamp integrity
+        && data.createdAt == request.time
+        && (!('cardStatusAfter' in data) || data.cardStatusAfter in ['Team action', 'Escalated', 'Done'])
+        && isOptStr(data, 'blockerId', 128)
+        && isOptStr(data, 'delegatedToScope', 120)
+        && isOptStr(data, 'delegatedToOwner', 120)
+        // Legacy backfill metadata fields are forbidden on normal client creates
+        && !('legacyIndex' in data)
+        && !('legacyAt' in data)
+        && !('legacyBy' in data)
+        && !('legacyFingerprint' in data);
+    }
+
+    match /workspaces/{workspaceId}/pulseCards/{cardId}/events/{eventId} {
+      // Authorized read (includes read-only Auditor within authorized workspace & scope)
+      allow get: if isSignedInVerified()
+        && isValidId(workspaceId)
+        && isValidId(cardId)
+        && isValidEventId(eventId)
+        && canReadParentCard(workspaceId, cardId)
+        && existing().workspaceId == workspaceId
+        && existing().cardId == cardId;
+
+      // Secure list query: enforces bound workspaceId + cardId on every returned doc + parent gate
+      allow list: if isSignedInVerified()
+        && isValidId(workspaceId)
+        && isValidId(cardId)
+        && canReadParentCard(workspaceId, cardId)
+        && existing().workspaceId == workspaceId
+        && existing().cardId == cardId;
+
+      // Append-only create: verified non-Auditor member with valid parent card & scope
+      allow create: if isSignedInVerified()
+        && isValidId(workspaceId)
+        && isValidId(cardId)
+        && isValidEventId(eventId)
+        && isValidPulseCardEvent(incoming(), workspaceId, cardId, eventId)
+        && isWsNonAuditor(workspaceId)
+        && canReadParentCard(workspaceId, cardId);
+
+      // Strictly append-only: no direct client edits or deletions ever permitted
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

@@ -792,13 +792,23 @@ test('MA-1: Production login screen exposes zero demo workspace controls and ID-
   assert.equal(document.querySelector('[data-testid="local-example-bar"]'), null);
   assert.equal(document.querySelector('[data-testid="local-persona-select"]'), null);
 
-  // Short Basic user sidebar menu: Mitt arbete, Mina mål, Hjälp
+  // Short Basic user sidebar menu: Mitt arbete, Mina mål (Hjälp moved to top-right profile menu)
   const nav = document.querySelector('nav[aria-label="Vardagsmeny"]');
   assert.ok(nav, 'Basic user short navigation should render inside ordinary AppShell');
   assert.match(nav.textContent || '', /Mitt arbete/);
   assert.match(nav.textContent || '', /Mina mål/);
-  assert.match(nav.textContent || '', /Hjälp/);
+  assert.doesNotMatch(nav.textContent || '', /Hjälp|Kom igång/);
   assert.doesNotMatch(nav.textContent || '', /Catchball/);
+
+  const profileTrigger = document.querySelector('[data-testid="profile-menu-trigger"]') as HTMLButtonElement;
+  assert.ok(profileTrigger, 'Expected top-right profile menu trigger');
+  await act(async () => {
+    profileTrigger.click();
+  });
+  const profileMenu = document.querySelector('[data-testid="profile-account-menu"]');
+  assert.ok(profileMenu, 'Expected profile menu to open');
+  assert.match(profileMenu.textContent || '', /Hjälp & SOP-guide/);
+  assert.equal(profileMenu.querySelector('[data-testid="profile-menu-onboarding"]'), null);
 });
 
 test('MA-2: Uppsala Basic user completes own task (persists across reload), opens pulse card read-only, sees separated goals', async () => {

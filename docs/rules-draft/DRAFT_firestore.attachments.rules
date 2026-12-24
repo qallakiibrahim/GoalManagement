@@ -1,0 +1,193 @@
+// ============================================================================
+// DRAFT / EMULATOR-ONLY FIRESTORE RULES FOR PULSECARD ATTACHMENTS SUBCOLLECTION
+// ============================================================================
+// STATUS: SOURCE / EMULATOR DRAFT — NOT DEPLOYED TO LIVE FIREBASE.
+// Live `firestore.rules` and `firebase-blueprint.json` remain untouched until
+// a separate staging project, Admin IAM, and GO verification are approved.
+//
+// Intended placement inside:
+//   match /workspaces/{workspaceId} {
+//     match /pulseCards/{cardId} {
+//       ... (insert attachment rules below) ...
+//     }
+//   }
+// ============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidMemberUids(data) {
+      return data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 50
+        && data.memberUids[0] is string;
+    }
+
+    function wsExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function wsData(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+    }
+
+    function isWsMember(workspaceId) {
+      return isSignedIn() && wsExists(workspaceId) && (
+        wsData(workspaceId).ownerUid == request.auth.uid ||
+        request.auth.uid in wsData(workspaceId).memberUids
+      );
+    }
+
+    function memberExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function memberData(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data;
+    }
+
+    function wsRole(workspaceId) {
+      return memberExists(workspaceId) ? memberData(workspaceId).safeqmsRole
+        : (wsExists(workspaceId) && wsData(workspaceId).ownerUid == request.auth.uid) ? 'Administratör'
+        : 'Basic user';
+    }
+
+    function isWsAdmin(workspaceId) {
+      return isWsMember(workspaceId) && (wsData(workspaceId).ownerUid == request.auth.uid || wsRole(workspaceId) == 'Administratör');
+    }
+
+    function isWsNonAuditor(workspaceId) {
+      return isWsMember(workspaceId) && wsRole(workspaceId) != 'Auditor';
+    }
+
+    function parentCardExists(workspaceId, cardId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)/pulseCards/$(cardId));
+    }
+
+    function parentCardData(workspaceId, cardId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/pulseCards/$(cardId)).data;
+    }
+
+    function canAccessCardUnitScope(workspaceId, cardScope) {
+      let role = wsRole(workspaceId);
+      return !(role in ['Department director', 'Basic user']) || (
+        cardScope == 'Organization' ||
+        (memberExists(workspaceId) && (
+          ('assignedDepartment' in memberData(workspaceId) && cardScope == memberData(workspaceId).assignedDepartment) ||
+          ('assignedSite' in memberData(workspaceId) && cardScope == memberData(workspaceId).assignedSite)
+        ))
+      );
+    }
+
+    function hasParentCardReadAccess(workspaceId, cardId) {
+      return isWsMember(workspaceId)
+        && parentCardExists(workspaceId, cardId)
+        && (
+          isWsAdmin(workspaceId) ||
+          parentCardData(workspaceId, cardId).ownerUid == request.auth.uid ||
+          request.auth.uid in parentCardData(workspaceId, cardId).memberUids
+        )
+        && canAccessCardUnitScope(workspaceId, parentCardData(workspaceId, cardId).scope);
+    }
+
+    // Strict Metadata-Only Attachment Validator (ZERO base64, ZERO public URLs, canonical storagePath)
+    function isValidPulseCardAttachment(data, workspaceId, cardId, attachmentId) {
+      return data.keys().hasAll([
+          'attachmentId', 'workspaceId', 'cardId', 'parentScope', 'ownerUid', 'memberUids',
+          'storagePath', 'safeFileName', 'mimeType', 'sizeBytes', 'sha256Hex', 'status',
+          'uploadedByUid', 'uploadedByRole', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'attachmentId', 'workspaceId', 'cardId', 'parentScope', 'ownerUid', 'memberUids',
+          'storagePath', 'safeFileName', 'mimeType', 'sizeBytes', 'sha256Hex', 'expectedSha256Hex',
+          'status', 'uploadedByUid', 'uploadedByRole', 'createdAt', 'updatedAt',
+          'expiresAt', 'finalizedAt', 'deletedAt', 'deletedByUid', 'deletedReason'
+        ])
+        && data.attachmentId == attachmentId
+        && data.workspaceId == workspaceId
+        && data.cardId == cardId
+        && isValidId(data.attachmentId)
+        && isValidId(data.workspaceId)
+        && isValidId(data.cardId)
+        && isStr(data.parentScope, 1, 120)
+        && isValidId(data.ownerUid)
+        && isValidMemberUids(data)
+        && isStr(data.storagePath, 10, 420)
+        && data.storagePath.matches('^workspaces/' + workspaceId + '/pulseCards/' + cardId + '/attachments/' + attachmentId + '\\.(png|jpg|webp|gif)$')
+        && isStr(data.safeFileName, 5, 80)
+        && data.safeFileName.matches('^[a-zA-Z0-9_-]+\\.(png|jpg|webp|gif)$')
+        && data.mimeType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 5242880
+        && data.sha256Hex is string && (data.sha256Hex == '' || data.sha256Hex.matches('^[a-f0-9]{64}$'))
+        && (!('expectedSha256Hex' in data) || (data.expectedSha256Hex is string && data.expectedSha256Hex.matches('^[a-f0-9]{64}$')))
+        && data.status in ['pending', 'ready', 'deleted']
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByRole in ['Administratör', 'General director', 'Department director', 'QMS auditor', 'Basic user']
+        && isOptStr(data, 'expiresAt', 40)
+        && isOptStr(data, 'finalizedAt', 40)
+        && isOptStr(data, 'deletedAt', 40)
+        && isOptStr(data, 'deletedByUid', 128)
+        && isOptStr(data, 'deletedReason', 80);
+    }
+
+    match /workspaces/{workspaceId}/pulseCards/{cardId}/attachments/{attachmentId} {
+      // Authenticated read requires parent card membership + unit scope + ready status
+      allow get: if isValidId(workspaceId)
+        && isValidId(cardId)
+        && isValidId(attachmentId)
+        && existing().status == 'ready'
+        && existing().workspaceId == workspaceId
+        && existing().cardId == cardId
+        && hasParentCardReadAccess(workspaceId, cardId);
+
+      // Secure list query: explicitly evaluates resource.data (never delegates to client)
+      allow list: if isValidId(workspaceId)
+        && isValidId(cardId)
+        && existing().status == 'ready'
+        && existing().workspaceId == workspaceId
+        && existing().cardId == cardId
+        && (isWsAdmin(workspaceId) || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids)
+        && hasParentCardReadAccess(workspaceId, cardId);
+
+      // Server-mediated writes ONLY (all client SDK writes denied; server uses Admin SDK after full magic-byte + SHA-256 verification)
+      allow create, update, delete: if false;
+    }
+
+    // Append-only attachment audit log (Admin read only, server-written only)
+    match /workspaces/{workspaceId}/attachmentAudit/{eventId} {
+      allow get: if isValidId(workspaceId) && isValidId(eventId) && isWsAdmin(workspaceId);
+      allow list: if isValidId(workspaceId) && isWsAdmin(workspaceId) && existing().workspaceId == workspaceId;
+      allow create, update, delete: if false;
+    }
+  }
+}

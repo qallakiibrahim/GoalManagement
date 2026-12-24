@@ -38,6 +38,10 @@ import { hasAnyGovernanceModule } from '../../domain/moduleConfig';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceDataContext';
 import { isInjectedHierarchyDataActive } from '../../domain/hierarchyDevFlag';
+import {
+  canAccessAdminOnboardingView,
+  resolveOnboardingAccessFallback,
+} from '../../domain/defaultLandingRoute';
 import { useWalkthrough } from '../../context/WalkthroughContext';
 import {
   cbCanRead,
@@ -125,6 +129,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [quickSearchIdx, setQuickSearchIdx] = useState(0);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -183,7 +188,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setUserMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setUserMenuOpen(false);
+        setTimeout(() => userMenuBtnRef.current?.focus(), 0);
+      }
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -230,7 +239,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       ? t('Group Overview', 'Koncernöversikt')
       : t('Overview', 'Översikt');
 
-  const showAdminOnboarding = isActualAdmin && activeRole === 'Administratör';
+  const showAdminOnboarding = canAccessAdminOnboardingView(isActualAdmin, activeRole);
+  const effectiveHeaderRoute: AppRoute =
+    route === 'onboarding' && !showAdminOnboarding
+      ? resolveOnboardingAccessFallback({ activeRole, enabledModules })
+      : route;
 
   const sections: NavSection[] = [
     {
@@ -239,8 +252,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       items: [
         { route: 'myfocus', label: myFocusNavLabel, icon: Compass },
         { route: 'overview', label: overviewNavLabel, icon: LayoutDashboard },
-        { route: 'sop', label: t('Help & SOP Guide', 'Hjälp & SOP-guide'), icon: BookOpen },
-        { route: 'onboarding', label: t('Get Started', 'Kom igång'), icon: Rocket, hidden: !showAdminOnboarding },
       ],
     },
     {
@@ -326,8 +337,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         : isAuditor
           ? []
           : [{ route: 'overview' as AppRoute, label: overviewNavLabel, icon: LayoutDashboard }]),
-      { route: 'onboarding' as AppRoute, label: t('Get Started', 'Kom igång'), icon: Rocket, hidden: !showAdminOnboarding },
-      { route: 'sop' as AppRoute, label: t('Help & SOP Guide', 'Hjälp & SOP-guide'), icon: BookOpen },
     ] as NavItem[]
   ).filter((item) => !item.hidden);
 
@@ -441,6 +450,22 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         }
       }
     }
+    if (showAdminOnboarding) {
+      list.push({
+        key: 'nav-onboarding',
+        category: t('View', 'Vy'),
+        label: t('Get Started', 'Kom igång'),
+        meta: t('Account & Help', 'Konto & Hjälp'),
+        route: 'onboarding',
+      });
+    }
+    list.push({
+      key: 'nav-sop',
+      category: t('View', 'Vy'),
+      label: t('Help & SOP Guide', 'Hjälp & SOP-guide'),
+      meta: t('Account & Help', 'Konto & Hjälp'),
+      route: 'sop',
+    });
     if (isActualAdmin) {
       list.push({
         key: 'nav-settings',
@@ -728,28 +753,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               );
             })}
           </div>
-
-          <div className="pt-3 border-t border-[var(--border)]">
-            <button
-              type="button"
-              title={collapsed ? t('Help', 'Hjälp') : undefined}
-              aria-label={t('Help', 'Hjälp')}
-              onClick={() => {
-                navigate('sop');
-                setMobileOpen(false);
-              }}
-              className={`w-full min-h-[44px] flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)] ${
-                collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-2'
-              } ${
-                route === 'sop'
-                  ? 'bg-teal-600/10 text-teal-800 ring-1 ring-inset ring-teal-700/15 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20'
-                  : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
-              }`}
-            >
-              <BookOpen className={`${collapsed ? 'w-[18px] h-[18px]' : 'w-4 h-4'} shrink-0`} />
-              {!collapsed && <span className="truncate">{t('Help', 'Hjälp')}</span>}
-            </button>
-          </div>
         </nav>
       );
     }
@@ -817,36 +820,40 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             })}
           </div>
 
-          <div className="mx-2 border-t border-[var(--border)]" />
+          {focusSecondaryItems.length > 0 && (
+            <>
+              <div className="mx-2 border-t border-[var(--border)]" />
 
-          <div className="space-y-0.5">
-            {focusSecondaryItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = route === item.route;
-              return (
-                <button
-                  key={item.route}
-                  type="button"
-                  title={collapsed ? item.label : undefined}
-                  aria-label={item.label}
-                  onClick={() => {
-                    navigate(item.route);
-                    setMobileOpen(false);
-                  }}
-                  className={`w-full flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-2'
-                  } ${
-                    isActive
-                      ? 'bg-teal-600/10 text-teal-800 ring-1 ring-inset ring-teal-700/15 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20'
-                      : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  <Icon className={`${collapsed ? 'w-[18px] h-[18px]' : 'w-4 h-4'} shrink-0`} />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
-                </button>
-              );
-            })}
-          </div>
+              <div className="space-y-0.5">
+                {focusSecondaryItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = route === item.route;
+                  return (
+                    <button
+                      key={item.route}
+                      type="button"
+                      title={collapsed ? item.label : undefined}
+                      aria-label={item.label}
+                      onClick={() => {
+                        navigate(item.route);
+                        setMobileOpen(false);
+                      }}
+                      className={`w-full flex items-center rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        collapsed ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-2'
+                      } ${
+                        isActive
+                          ? 'bg-teal-600/10 text-teal-800 ring-1 ring-inset ring-teal-700/15 dark:bg-teal-400/10 dark:text-teal-300 dark:ring-teal-400/20'
+                          : 'text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <Icon className={`${collapsed ? 'w-[18px] h-[18px]' : 'w-4 h-4'} shrink-0`} />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       ) : (
         sections
@@ -980,12 +987,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="hidden md:flex items-center justify-center min-w-0">
           <span className="text-[13px] font-semibold tracking-tight text-[var(--ink)] truncate">
             {isBasic
-              ? basicPageTitle(route)
-              : isDeptDirectorHierarchy && route === 'myfocus'
+              ? basicPageTitle(effectiveHeaderRoute)
+              : isDeptDirectorHierarchy && effectiveHeaderRoute === 'myfocus'
                 ? t('My Department', 'Min avdelning')
-                : isExecutiveHierarchy && route === 'overview'
+                : isExecutiveHierarchy && effectiveHeaderRoute === 'overview'
                   ? t('Group Overview', 'Koncernöversikt')
-                  : routeTitle(route)}
+                  : routeTitle(effectiveHeaderRoute)}
           </span>
         </div>
 
@@ -1064,12 +1071,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </button>
           <div ref={userMenuRef} className="relative sm:pl-2 sm:border-l sm:border-[var(--border)]">
             <button
+              ref={userMenuBtnRef}
               type="button"
+              data-testid="profile-menu-trigger"
               onClick={() => setUserMenuOpen((prev) => !prev)}
               aria-expanded={userMenuOpen}
               aria-haspopup="menu"
-              className="h-9 sm:h-8 flex items-center gap-1.5 sm:gap-2 rounded-lg px-1.5 sm:px-2 text-left hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-              title={t('Account & Administration', 'Konto & Administration')}
+              aria-controls="profile-account-menu"
+              aria-label={t('Account, help & settings', 'Konto, hjälp & inställningar')}
+              className="h-9 sm:h-8 flex items-center gap-1.5 sm:gap-2 rounded-lg px-1.5 sm:px-2 text-left hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)] transition-colors cursor-pointer"
+              title={t('Account, help & settings', 'Konto, hjälp & inställningar')}
             >
               <div className="w-6 h-6 rounded-md bg-teal-700/12 text-teal-800 ring-1 ring-inset ring-teal-700/20 dark:bg-teal-400/12 dark:text-teal-300 dark:ring-teal-400/20 flex items-center justify-center text-[11px] font-bold shrink-0">
                 {(user.displayName || user.email || 'U')
@@ -1091,8 +1102,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {userMenuOpen && (
               <div
+                id="profile-account-menu"
                 role="menu"
-                className="absolute right-0 top-full mt-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-xl py-2 z-50"
+                aria-label={t('Account & help menu', 'Konto- och hjälpmeny')}
+                data-testid="profile-account-menu"
+                className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] max-h-[calc(100vh-4.5rem)] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-xl py-2 z-50 whitespace-normal"
               >
                 <div className="px-3.5 py-2 border-b border-[var(--border)] space-y-0.5">
                   <div className="text-xs font-bold text-[var(--ink)] truncate">
@@ -1101,14 +1115,71 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   {user.email && (
                     <div className="text-[11px] text-[var(--muted)] truncate">{user.email}</div>
                   )}
-                  <div className="pt-1 flex items-center justify-between text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+                  <div className="pt-1 flex items-center justify-between gap-2 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
                     <span>{tRole(actualRole)}</span>
                     {activeWorkspace && (
-                      <span className="text-[var(--muted)] font-normal truncate max-w-[120px]">
+                      <span className="text-[var(--muted)] font-normal truncate max-w-[140px]">
                         {activeWorkspace.name}
                       </span>
                     )}
                   </div>
+                </div>
+
+                {/* Help & Setup links (moved from left sidebar, preserving exact routes & role gates) */}
+                <div data-testid="profile-menu-guidance" className="py-1.5 border-b border-[var(--border)]">
+                  <div className="px-3.5 pb-1 text-[11px] font-semibold text-[var(--muted)]">
+                    {showAdminOnboarding
+                      ? t('Help & Setup', 'Hjälp & uppstart')
+                      : t('Help & Guidance', 'Hjälp & vägledning')}
+                  </div>
+                  {showAdminOnboarding && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="profile-menu-onboarding"
+                      aria-current={route === 'onboarding' ? 'page' : undefined}
+                      onClick={() => {
+                        navigate('onboarding');
+                        setUserMenuOpen(false);
+                      }}
+                      className={`w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 ${
+                        route === 'onboarding'
+                          ? 'bg-teal-600/10 text-teal-800 dark:bg-teal-400/10 dark:text-teal-300'
+                          : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
+                      }`}
+                    >
+                      <Rocket className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div>{t('Get Started', 'Kom igång')}</div>
+                        <div className="text-[11px] font-normal text-[var(--muted)]">
+                          {t('Guided setup & checklist', 'Guidad uppstart & checklista')}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="profile-menu-sop"
+                    aria-current={route === 'sop' ? 'page' : undefined}
+                    onClick={() => {
+                      navigate('sop');
+                      setUserMenuOpen(false);
+                    }}
+                    className={`w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 ${
+                      route === 'sop'
+                        ? 'bg-teal-600/10 text-teal-800 dark:bg-teal-400/10 dark:text-teal-300'
+                        : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div>{t('Help & SOP Guide', 'Hjälp & SOP-guide')}</div>
+                      <div className="text-[11px] font-normal text-[var(--muted)]">
+                        {t('Guides, roles & training', 'Guider, roller & utbildning')}
+                      </div>
+                    </div>
+                  </button>
                 </div>
 
                 {isActualAdmin && (
@@ -1116,11 +1187,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="profile-menu-settings"
+                      aria-current={route === 'settings' ? 'page' : undefined}
                       onClick={() => {
                         navigate('settings');
                         setUserMenuOpen(false);
                       }}
-                      className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left transition-colors cursor-pointer ${
+                      className={`w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 ${
                         route === 'settings'
                           ? 'bg-teal-600/10 text-teal-800 dark:bg-teal-400/10 dark:text-teal-300'
                           : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
@@ -1129,20 +1202,25 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       <UserCog className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                       <div className="min-w-0">
                         <div>Administration</div>
-                        <div className="text-[10px] font-normal text-[var(--muted)]">
+                        <div className="text-[11px] font-normal text-[var(--muted)]">
                           {t('Team, roles & workspace', 'Team, roller & arbetsyta')}
                         </div>
                       </div>
                     </button>
 
                     <div className="px-3.5 pt-2 pb-1 space-y-1">
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                      <label
+                        htmlFor="profile-role-preview-select"
+                        className="block text-[11px] font-semibold text-[var(--muted)]"
+                      >
                         {t('Role Preview', 'Förhandsgranska roll')}
                       </label>
                       <select
+                        id="profile-role-preview-select"
+                        data-testid="profile-role-preview-select"
                         value={activeRole}
                         onChange={(e) => setPreviewRole(e.target.value as SafeQmsRole)}
-                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-1 text-xs font-semibold text-[var(--ink)]"
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-1.5 text-xs font-semibold text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                       >
                         {SAFEQMS_ROLES.map((r) => (
                           <option key={r} value={r}>
@@ -1162,7 +1240,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       toggleTheme();
                       setUserMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                    className="w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-left text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 transition-colors cursor-pointer"
                   >
                     {theme === 'dark' ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
                     <span>{theme === 'dark' ? t('Light theme', 'Ljust tema') : t('Dark theme', 'Mörkt tema')}</span>
@@ -1177,7 +1255,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       setUserMenuOpen(false);
                       signOutUser();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50/70 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                    className="w-full min-h-[40px] flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50/70 dark:hover:bg-rose-950/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-500 transition-colors cursor-pointer"
                   >
                     <LogOut className="w-4 h-4 shrink-0" />
                     <span>{t('Sign out', 'Logga ut')}</span>

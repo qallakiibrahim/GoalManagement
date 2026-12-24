@@ -1,0 +1,54 @@
+// ============================================================================
+// DRAFT / EMULATOR-ONLY FIREBASE STORAGE RULES FOR PRIVATE PULSECARD IMAGES
+// ============================================================================
+// STATUS: SOURCE / EMULATOR DRAFT — NOT DEPLOYED TO LIVE FIREBASE STORAGE.
+//
+// SECURITY MODEL:
+// - Uniform Bucket-Level Access + Public Access Prevention enabled on bucket.
+// - ZERO public download-token URLs (`getDownloadURL` tokens disabled/unused).
+// - All client direct Storage reads & writes are DENIED by default because the
+//   server-side Express / Cloud Run attachment service verifies Bearer tokens,
+//   real Firestore workspace/member/unit-scope authorization (ignoring UI
+//   rolePreview), magic bytes, extension, 5 MB limit, and SHA-256 before
+//   streaming private bytes with `Cache-Control: private, no-store` and
+//   `X-Content-Type-Options: nosniff`.
+// ============================================================================
+
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny every object in the bucket
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Canonical private attachment path — server-mediated access only (Admin SDK).
+    // Even if client-SDK direct access were ever evaluated in staging, only the
+    // canonical path shape is recognized, and client access remains locked to false.
+    match /workspaces/{workspaceId}/pulseCards/{cardId}/attachments/{fileName} {
+      function isValidSegment(val) {
+        return val is string && val.size() >= 1 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      function isValidAttachmentFileName(name) {
+        return name is string
+          && name.size() >= 8
+          && name.size() <= 140
+          && name.matches('^att_[a-zA-Z0-9_\\-]+\\.(png|jpg|webp|gif)$');
+      }
+
+      // Hardened server-only posture: prevent any client bypass of magic-byte,
+      // SHA-256, unit-scope, or two-phase finalize validation.
+      allow read: if false;
+      allow write: if false
+        && isValidSegment(workspaceId)
+        && isValidSegment(cardId)
+        && isValidAttachmentFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    }
+  }
+}

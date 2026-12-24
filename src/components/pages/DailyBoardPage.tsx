@@ -5,11 +5,10 @@ import {
   Calendar,
   CornerDownRight,
   GripVertical,
-  MessageSquare,
+  LayoutGrid,
+  List,
   Plus,
   Search,
-  Send,
-  X,
 } from 'lucide-react';
 import { ALL_SCOPES, ASSIGNED_DEPARTMENT, ASSIGNED_SITE, PulseCard, SafetyDayState } from '../../types/safeqms';
 import { useLanguage } from '../../context/LanguageContext';
@@ -24,7 +23,11 @@ import {
 } from '../../domain/syncEngine';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
-import { BlockerBox } from '../ui/BlockerPanel';
+import { BlockerExceptionList } from '../ui/BlockerPanel';
+import { PulseCardDetailModal } from '../ui/PulseCardDetailModal';
+import { AttachmentAuthContext, PulseCardAttachmentAdapter } from '../../domain/pulseCardAttachments';
+import { createSharedAttachmentsClient, SharedAttachmentsClient } from '../../domain/sharedAttachmentsClient';
+import { PulseCardEventAuthContext, PulseCardEventHistoryAdapter } from '../../domain/pulseCardEvents';
 import { BackToBasicWorkLink } from './BasicWorkPage';
 
 const SAFETY_CROSS_SLOTS: Array<number | null> = [
@@ -52,9 +55,63 @@ const MONTHS_2027 = [
   { value: '2027-12', label: 'Dec 2027' },
 ];
 
-export const DailyBoardPage: React.FC = () => {
+export type DailyBoardViewMode = 'cards' | 'rows';
+
+const DAILY_BOARD_VIEW_STORAGE_PREFIX = 'safeqms_daily_board_view_v1';
+
+export function getDailyBoardViewStorageKey(uid?: string | null, workspaceId?: string | null): string {
+  const safeUid = (uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeWs = (workspaceId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${DAILY_BOARD_VIEW_STORAGE_PREFIX}:${safeUid}:${safeWs}`;
+}
+
+export function readDailyBoardViewPreference(
+  uid?: string | null,
+  workspaceId?: string | null
+): DailyBoardViewMode {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'cards';
+    const raw = window.localStorage.getItem(getDailyBoardViewStorageKey(uid, workspaceId));
+    return raw === 'rows' ? 'rows' : 'cards';
+  } catch {
+    return 'cards';
+  }
+}
+
+export function writeDailyBoardViewPreference(
+  mode: DailyBoardViewMode,
+  uid?: string | null,
+  workspaceId?: string | null
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const safeMode: DailyBoardViewMode = mode === 'rows' ? 'rows' : 'cards';
+    window.localStorage.setItem(getDailyBoardViewStorageKey(uid, workspaceId), safeMode);
+  } catch {
+    // Ignore restricted storage environments silently
+  }
+}
+
+export interface DailyBoardPageProps {
+  /** Optional isolated attachment adapter override (used by isolated pilot tests; defaults to browser IndexedDB). */
+  attachmentAdapter?: PulseCardAttachmentAdapter;
+  /** Optional shared server-side attachment client override (defaults to /api/attachments/* with Firebase ID token). */
+  sharedAttachmentClient?: SharedAttachmentsClient;
+  /** Optional append-only subcollection event history adapter (UX-Iteration 7). */
+  eventHistoryAdapter?: PulseCardEventHistoryAdapter;
+}
+
+export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
+  attachmentAdapter,
+  sharedAttachmentClient,
+  eventHistoryAdapter,
+}) => {
   const { t, tScope } = useLanguage();
   const {
+    user,
+    workspaces,
+    activeWorkspace,
+    members,
     scope,
     setScope,
     activeRole,
@@ -85,9 +142,37 @@ export const DailyBoardPage: React.FC = () => {
   } = useWorkspace();
 
   const readOnly = activeRole === 'Auditor';
+  const resolvedSharedClient = useMemo(
+    () =>
+      sharedAttachmentClient ??
+      createSharedAttachmentsClient({
+        getIdToken: async () => {
+          const maybeGetToken = (user as { getIdToken?: () => Promise<string> } | null)?.getIdToken;
+          return typeof maybeGetToken === 'function' ? await maybeGetToken.call(user) : null;
+        },
+      }),
+    [sharedAttachmentClient, user]
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [routeFilter, setRouteFilter] = useState<string>('ALL');
   const [ownerFilter, setOwnerFilter] = useState<string>('ALL');
+
+  // Local-only Cards / Rows view preference scoped per user + workspace (defaults to 'cards')
+  const prefUid = user?.uid ?? null;
+  const prefWorkspaceId = activeWorkspace?.id ?? null;
+  const [boardView, setBoardView] = useState<DailyBoardViewMode>(() =>
+    readDailyBoardViewPreference(prefUid, prefWorkspaceId)
+  );
+
+  useEffect(() => {
+    setBoardView(readDailyBoardViewPreference(prefUid, prefWorkspaceId));
+  }, [prefUid, prefWorkspaceId]);
+
+  const handleSelectBoardView = (nextMode: DailyBoardViewMode) => {
+    const normalized: DailyBoardViewMode = nextMode === 'rows' ? 'rows' : 'cards';
+    setBoardView(normalized);
+    writeDailyBoardViewPreference(normalized, prefUid, prefWorkspaceId);
+  };
 
   // New quick card form
   const [newTitle, setNewTitle] = useState('');
@@ -113,32 +198,45 @@ export const DailyBoardPage: React.FC = () => {
   const [delegateOwner, setDelegateOwner] = useState<string>('Team Leader');
   const [delegateNote, setDelegateNote] = useState<string>('');
 
-  // Slide-over Card Detail Drawer
+  // Opened Card Detail View
   const [drawerCardId, setDrawerCardId] = useState<string | null>(null);
   const drawerCard = useMemo(
     () => pulseCards.find((c) => c.id === drawerCardId) || null,
     [pulseCards, drawerCardId]
   );
-  const [editTitle, setEditTitle] = useState('');
-  const [savingCard, setSavingCard] = useState(false);
-  const [editDetails, setEditDetails] = useState('');
-  const [editDue, setEditDue] = useState('');
-  const [editRoute, setEditRoute] = useState<PulseCard['routeType']>('Direct fix');
-  const [editKpi, setEditKpi] = useState('');
-  const [commentText, setCommentText] = useState('');
 
   const newCardInputRef = useRef<HTMLInputElement | null>(null);
   const handledRouteIdRef = useRef<string | undefined>(undefined);
 
-  const openDrawer = (c: PulseCard) => {
-    setDrawerCardId(c.id);
-    setEditTitle(c.title);
-    setEditDetails(c.details || '');
-    setEditDue(c.due || '');
-    setEditRoute(c.routeType);
-    setEditKpi(c.kpi || '');
-    setCommentText('');
+  const isDrawerCardAllowed = (card: PulseCard): boolean => {
+    // 1. Active selected board scope must include the card's scope
+    if (!blockerMatchesScope(card.scope, scope)) return false;
+
+    // 2. Limited roles (Department director / Basic user) must also stay within their authorized unit scope
+    if (isLimitedRole(activeRole)) {
+      const currentMember = members?.find((m) => m.uid === user?.uid);
+      const permittedUnitScopes = new Set<string>([
+        currentMember?.assignedDepartment || ASSIGNED_DEPARTMENT,
+        currentMember?.assignedSite || ASSIGNED_SITE,
+        'Organization',
+      ]);
+      if (!permittedUnitScopes.has(card.scope)) return false;
+    }
+    return true;
   };
+
+  const openDrawer = (c: PulseCard) => {
+    if (!isDrawerCardAllowed(c)) return;
+    setDrawerCardId(c.id);
+  };
+
+  // Re-evaluate open PulseCardDetailModal whenever scope, activeRole, or membership changes
+  useEffect(() => {
+    if (!drawerCard) return;
+    if (!isDrawerCardAllowed(drawerCard)) {
+      setDrawerCardId(null);
+    }
+  }, [drawerCard, scope, activeRole, members, user?.uid]);
 
   useEffect(() => {
     if (!routeId) {
@@ -155,11 +253,11 @@ export const DailyBoardPage: React.FC = () => {
       return;
     }
     const matched = pulseCards.find((c) => c.id === routeId);
-    if (matched) {
+    if (matched && isDrawerCardAllowed(matched)) {
       handledRouteIdRef.current = routeId;
       openDrawer(matched);
     }
-  }, [routeId, pulseCards]);
+  }, [routeId, pulseCards, scope, activeRole, members, user?.uid]);
 
   // Safety Cross calculations for active scope + month & YTD cumulative
   const monthCrossDoc = safetyCross.find((s) => s.scope === scope && s.month === safetyMonth);
@@ -240,6 +338,25 @@ export const DailyBoardPage: React.FC = () => {
     : ALL_SCOPES.filter((s) => s !== 'Organization');
 
   const obeyaExceptions = pdcaExceptionQueue(domainSnapshot, scope, true);
+  const manualExceptionCount = obeyaExceptions.filter((b) => !b.isAuto).length;
+  const autoSignalCount = obeyaExceptions.filter((b) => b.isAuto).length;
+
+  const tier2Summary = useMemo(() => {
+    let riskKpis = 0;
+    let openPulse = 0;
+    let redDays = 0;
+    for (const sc of tier2Scopes) {
+      const scGoals = goals.filter((g) => g.level === sc);
+      riskKpis += scGoals.filter((g) => {
+        const l = computeKpiStatus(kpiById(kpis, g.kpi)).label;
+        return l === 'Off track' || l === 'At risk';
+      }).length;
+      openPulse += pulseCards.filter((c) => c.scope === sc && c.status !== 'Done').length;
+      const scCross = safetyCross.find((s) => s.scope === sc && s.month === safetyMonth)?.days || {};
+      redDays += Object.values(scCross).filter((v) => v === 'red').length;
+    }
+    return { riskKpis, openPulse, redDays };
+  }, [tier2Scopes, goals, kpis, pulseCards, safetyCross, safetyMonth]);
 
   const handleAddCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -253,20 +370,277 @@ export const DailyBoardPage: React.FC = () => {
     setNewTitle('');
   };
 
-  const renderKanbanBoard = () => {
+  const renderViewSwitcher = (testIdPrefix: 'daily-view' | 'tier-exception-view', ariaLabel: string) => (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      data-testid={`${testIdPrefix}-switcher`}
+      className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-0.5 shrink-0"
+    >
+      <button
+        type="button"
+        data-testid={`${testIdPrefix}-cards`}
+        aria-pressed={boardView === 'cards'}
+        onClick={() => handleSelectBoardView('cards')}
+        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
+          boardView === 'cards'
+            ? 'bg-teal-700 text-white dark:bg-teal-600'
+            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+        }`}
+      >
+        <LayoutGrid className="w-3.5 h-3.5" />
+        <span>{t('Cards', 'Kort')}</span>
+      </button>
+      <button
+        type="button"
+        data-testid={`${testIdPrefix}-rows`}
+        aria-pressed={boardView === 'rows'}
+        onClick={() => handleSelectBoardView('rows')}
+        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
+          boardView === 'rows'
+            ? 'bg-teal-700 text-white dark:bg-teal-600'
+            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+        }`}
+      >
+        <List className="w-3.5 h-3.5" />
+        <span>{t('Rows', 'Rader')}</span>
+      </button>
+    </div>
+  );
+
+  const renderTierHeader = (opts: {
+    tier: 'tier1' | 'tier2' | 'tier3';
+    kicker: string;
+    title: string;
+    purpose: string;
+    metrics: string[];
+    action?: React.ReactNode;
+  }) => (
+    <Card
+      data-testid="daily-tier-header"
+      data-tier={opts.tier}
+      className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full"
+    >
+      <div className="min-w-0 space-y-0.5 flex-1 basis-60">
+        <div className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
+          {opts.kicker} <span aria-hidden="true">·</span> {tScope(scope)}
+        </div>
+        <h2 className="text-sm sm:text-base font-bold text-[var(--ink)] tracking-tight break-words">
+          {opts.title}
+        </h2>
+        <p className="text-xs text-[var(--muted)] leading-relaxed break-words">{opts.purpose}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-[var(--muted)]">
+          {opts.metrics.map((metric, idx) => (
+            <React.Fragment key={metric}>
+              {idx > 0 && <span aria-hidden="true">·</span>}
+              <span>{metric}</span>
+            </React.Fragment>
+          ))}
+        </div>
+        {opts.action}
+      </div>
+    </Card>
+  );
+
+  const renderExceptionSection = (opts: {
+    tier: 'tier2' | 'tier3';
+    title: string;
+    emptyMessage: string;
+    showPdcaLink?: boolean;
+  }) => (
+    <Card
+      data-testid={`daily-${opts.tier}-exceptions`}
+      className="p-4 sm:p-5 space-y-3.5 min-w-0 max-w-full"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--border)]">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <h3 className="text-sm font-bold text-[var(--ink)] break-words">
+              {opts.title}{' '}
+              <span className="font-mono tabular-nums text-[var(--muted)]">({obeyaExceptions.length})</span>
+            </h3>
+          </div>
+          <div className="text-xs text-[var(--muted)]">
+            {tScope(scope)} <span aria-hidden="true">·</span>{' '}
+            <span className="font-mono tabular-nums">{manualExceptionCount}</span>{' '}
+            {t('blockers', 'hinder')} <span aria-hidden="true">·</span>{' '}
+            <span className="font-mono tabular-nums">{autoSignalCount}</span>{' '}
+            {t('auto signals', 'autosignaler')}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {opts.showPdcaLink && (
+            <button
+              type="button"
+              data-testid="daily-tier3-open-pdca"
+              onClick={() => navigate('reviews')}
+              className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
+            >
+              {t('Open PDCA Reviews →', 'Öppna PDCA-genomgångar →')}
+            </button>
+          )}
+          {renderViewSwitcher(
+            'tier-exception-view',
+            t('Exception list view mode', 'Visningsläge för avvikelselista')
+          )}
+        </div>
+      </div>
+
+      <BlockerExceptionList
+        items={obeyaExceptions}
+        viewMode={boardView}
+        emptyMessage={opts.emptyMessage}
+      />
+    </Card>
+  );
+
+  const renderKanbanBoard = (sectionTitle?: string) => {
     const columns: Array<{ status: PulseCard['status']; title: string; subtitle: string }> = [
       { status: 'Team action', title: t('Team Action', 'Teamåtgärd'), subtitle: t('Owned by shift / tier 1 team', 'Ägs av skift / nivå 1-team') },
       { status: 'Escalated', title: t('Escalated', 'Eskalerad'), subtitle: t('Tier 2/3 & PDCA support needed', 'Kräver nivå 2/3- & PDCA-stöd') },
       { status: 'Done', title: t('Done', 'Klar'), subtitle: t('Verified & closed countermeasures', 'Verifierade & stängda åtgärder') },
     ];
 
+    const toggleInlineDelegate = (c: PulseCard) => {
+      if (delegateCardId === c.id) {
+        setDelegateCardId(null);
+      } else {
+        setDelegateCardId(c.id);
+        setDelegateScope(c.scope || ASSIGNED_DEPARTMENT);
+        setDelegateOwner('Team Leader');
+        setDelegateNote('');
+      }
+    };
+
+    const renderCardActionButtons = (c: PulseCard, layout: 'card' | 'row') => {
+      if (readOnly) return null;
+      return (
+        <div
+          className={
+            layout === 'card'
+              ? 'flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border)]'
+              : 'flex flex-wrap items-center lg:justify-end gap-1.5'
+          }
+        >
+          <button
+            type="button"
+            data-testid={`pulse-action-done-${c.id}`}
+            onClick={() => togglePulseCardDone(c.id)}
+            className="rounded border border-[var(--border-strong)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
+          >
+            {c.status === 'Done' ? t('Reopen', 'Återöppna') : t('✓ Done', '✓ Klar')}
+          </button>
+          {c.status !== 'Escalated' && (
+            <button
+              type="button"
+              data-testid={`pulse-action-escalate-${c.id}`}
+              onClick={() => escalatePulseCard(c.id)}
+              className="rounded border border-rose-600/25 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-500/15 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300 cursor-pointer whitespace-nowrap"
+            >
+              {t('↑ Escalate', '↑ Eskalera')}
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid={`pulse-action-delegate-${c.id}`}
+            onClick={() => toggleInlineDelegate(c)}
+            className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer whitespace-nowrap"
+          >
+            <CornerDownRight className="w-3 h-3" />
+            {t('Delegate', 'Delegera')}
+          </button>
+          {c.project && (
+            <button
+              type="button"
+              data-testid={`pulse-action-a3-${c.id}`}
+              onClick={() => navigate('project', c.project)}
+              className={`${layout === 'card' ? 'ml-auto ' : ''}text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap`}
+            >
+              A3 {c.project}
+            </button>
+          )}
+        </div>
+      );
+    };
+
+    const renderInlineDelegateForm = (c: PulseCard) => {
+      if (readOnly || delegateCardId !== c.id) return null;
+      return (
+        <div
+          data-testid={`pulse-inline-delegate-${c.id}`}
+          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-2.5 space-y-2 text-xs"
+        >
+          <div className="font-semibold text-[var(--ink)]">{t('Delegate to Team / Owner', 'Delegera till team / ägare')}</div>
+          <select
+            value={delegateScope}
+            onChange={(e) => setDelegateScope(e.target.value)}
+            className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
+          >
+            {ALL_SCOPES.map((s) => (
+              <option key={s} value={s}>
+                {tScope(s)}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={delegateOwner}
+            onChange={(e) => setDelegateOwner(e.target.value)}
+            placeholder={t('New accountable owner', 'Ny ansvarig ägare')}
+            className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
+          />
+          <input
+            type="text"
+            value={delegateNote}
+            onChange={(e) => setDelegateNote(e.target.value)}
+            placeholder={t('Delegation instruction (optional)', 'Instruktion (valfritt)')}
+            className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDelegateCardId(null)}
+              className="rounded border border-[var(--border-strong)] px-2 py-1 text-[11px] cursor-pointer"
+            >
+              {t('Cancel', 'Avbryt')}
+            </button>
+            <button
+              type="button"
+              data-testid={`pulse-inline-delegate-confirm-${c.id}`}
+              onClick={async () => {
+                await delegatePulseCard(c.id, delegateScope, delegateOwner, delegateNote);
+                setDelegateCardId(null);
+              }}
+              className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700 cursor-pointer"
+            >
+              {t('Confirm Delegate', 'Bekräfta delegering')}
+            </button>
+          </div>
+        </div>
+      );
+    };
+
     return (
-      <div className="space-y-4">
-        {/* Filter + Quick Add Toolbar */}
+      <div className="space-y-4 min-w-0 max-w-full">
+        {sectionTitle && (
+          <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+            <h3 className="text-sm font-bold text-[var(--ink)]">
+              {sectionTitle}{' '}
+              <span className="font-mono tabular-nums text-[var(--muted)]">({scopedCards.length})</span>
+            </h3>
+            <span className="text-xs text-[var(--muted)]">
+              {t('Pulse Cards (PC) · click any card to inspect details', 'Pulskort (PC) · klicka på kort för detaljer')}
+            </span>
+          </div>
+        )}
+        {/* Filter + View Switcher + Quick Add Toolbar */}
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-              <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 sm:min-w-[240px]">
+              <div className="relative flex-1 min-w-[160px] max-w-xs">
                 <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -299,9 +673,15 @@ export const DailyBoardPage: React.FC = () => {
                 ))}
               </select>
             </div>
-            <span className="text-xs text-[var(--muted)]">
-              {t('Drag cards across columns or click any card to inspect details', 'Dra kort mellan kolumner eller klicka på ett kort för detaljer')}
-            </span>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-[var(--muted)] hidden xl:inline">
+                {boardView === 'cards'
+                  ? t('Drag cards across columns or click any card to inspect details', 'Dra kort mellan kolumner eller klicka på ett kort för detaljer')
+                  : t('Click any ID or title to inspect full card details', 'Klicka på ID eller rubrik för fullständiga kortdetaljer')}
+              </span>
+              {renderViewSwitcher('daily-view', t('Board view mode', 'Visningsläge för åtgärdstavla'))}
+            </div>
           </div>
 
           {!readOnly && (
@@ -355,206 +735,203 @@ export const DailyBoardPage: React.FC = () => {
           )}
         </Card>
 
-        {/* 3 Kanban Columns with Drag & Drop */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {columns.map((col) => {
-            const colCards = scopedCards.filter((c) => c.status === col.status);
-            const isOver = dragOverCol === col.status;
-            return (
-              <div
-                key={col.status}
-                onDragOver={(e) => {
-                  if (readOnly) return;
-                  e.preventDefault();
-                  setDragOverCol(col.status);
-                }}
-                onDragLeave={() => {
-                  if (dragOverCol === col.status) setDragOverCol(null);
-                }}
-                onDrop={async (e) => {
-                  e.preventDefault();
-                  setDragOverCol(null);
-                  const cid = e.dataTransfer.getData('text/plain') || dragCardId;
-                  setDragCardId(null);
-                  if (cid && !readOnly) {
-                    await movePulseCardStatus(cid, col.status);
-                  }
-                }}
-                className={`rounded-xl border p-3.5 space-y-3 min-h-[260px] transition-colors ${
-                  isOver
-                    ? 'border-teal-600 bg-teal-600/10 dark:border-teal-400 dark:bg-teal-400/10'
-                    : 'border-[var(--border)] bg-[var(--surface-subtle)]/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
-                  <div>
-                    <div className="text-xs font-bold text-[var(--ink)]">{col.title}</div>
-                    <div className="text-[11px] text-[var(--muted)]">{col.subtitle}</div>
-                  </div>
-                  <span className="font-mono text-xs font-bold tabular-nums text-[var(--muted)]">
-                    {colCards.length}
-                  </span>
-                </div>
-
-                <div className="space-y-2.5">
-                  {colCards.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border-strong)] p-4 text-center text-xs text-[var(--muted)]">
-                      {t('Drop cards here', 'Släpp kort här')}
+        {boardView === 'cards' ? (
+          /* 3 Kanban Columns with Drag & Drop (default view) */
+          <div data-testid="daily-cards-view" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {columns.map((col) => {
+              const colCards = scopedCards.filter((c) => c.status === col.status);
+              const isOver = dragOverCol === col.status;
+              return (
+                <div
+                  key={col.status}
+                  onDragOver={(e) => {
+                    if (readOnly) return;
+                    e.preventDefault();
+                    setDragOverCol(col.status);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverCol === col.status) setDragOverCol(null);
+                  }}
+                  onDrop={async (e) => {
+                    e.preventDefault();
+                    setDragOverCol(null);
+                    const cid = e.dataTransfer.getData('text/plain') || dragCardId;
+                    setDragCardId(null);
+                    if (cid && !readOnly) {
+                      await movePulseCardStatus(cid, col.status);
+                    }
+                  }}
+                  className={`rounded-xl border p-3.5 space-y-3 min-h-[260px] transition-colors ${
+                    isOver
+                      ? 'border-teal-600 bg-teal-600/10 dark:border-teal-400 dark:bg-teal-400/10'
+                      : 'border-[var(--border)] bg-[var(--surface-subtle)]/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                    <div>
+                      <div className="text-xs font-bold text-[var(--ink)]">{col.title}</div>
+                      <div className="text-[11px] text-[var(--muted)]">{col.subtitle}</div>
                     </div>
-                  ) : (
-                    colCards.map((c) => (
-                      <div
-                        key={c.id}
-                        draggable={!readOnly}
-                        onDragStart={(e) => {
-                          setDragCardId(c.id);
-                          e.dataTransfer.setData('text/plain', c.id);
-                        }}
-                        onDragEnd={() => {
-                          setDragCardId(null);
-                          setDragOverCol(null);
-                        }}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2 hover:border-teal-500 transition-colors"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openDrawer(c)}
-                            className="text-left flex-1 min-w-0 cursor-pointer group"
-                          >
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <span className="font-mono font-bold text-[var(--muted)]">{c.id}</span>
-                              <StatusBadge label={c.routeType} />
-                              {c.blockerId && <StatusBadge label={c.blockerId} tone="red" />}
-                            </div>
-                            <div className="mt-1 text-xs font-semibold text-[var(--ink)] group-hover:text-teal-600 dark:group-hover:text-teal-400">
-                              {c.title}
-                            </div>
-                          </button>
-                          {!readOnly && (
-                            <span className="text-[var(--muted)] cursor-grab pt-0.5" title={t('Drag card', 'Dra kort')}>
-                              <GripVertical className="w-3.5 h-3.5" />
-                            </span>
-                          )}
-                        </div>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[var(--muted)]">
+                      {colCards.length}
+                    </span>
+                  </div>
 
-                        <div className="text-[11px] text-[var(--muted)]">
-                          {c.owner} · {tScope(c.scope)}
-                          {c.due ? ` · ${t('Due', 'Förfaller')} ${c.due}` : ''}
-                          {c.kpi ? ` · ${c.kpi}` : ''}
-                        </div>
-
-                        {c.delegatedBy && (
-                          <div className="rounded bg-sky-500/10 px-2 py-1 text-[11px] text-sky-800 dark:bg-sky-400/10 dark:text-sky-300">
-                            {t('Delegated by', 'Delegerad av')} {c.delegatedBy} ({c.delegatedAt})
-                          </div>
-                        )}
-
-                        {/* Quick Card Actions */}
-                        {!readOnly && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border)]">
-                            <button
-                              type="button"
-                              onClick={() => togglePulseCardDone(c.id)}
-                              className="rounded border border-[var(--border-strong)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
-                            >
-                              {c.status === 'Done' ? t('Reopen', 'Återöppna') : t('✓ Done', '✓ Klar')}
-                            </button>
-                            {c.status !== 'Escalated' && (
-                              <button
-                                type="button"
-                                onClick={() => escalatePulseCard(c.id)}
-                                className="rounded border border-rose-600/25 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-500/15 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300 cursor-pointer"
-                              >
-                                {t('↑ Escalate', '↑ Eskalera')}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (delegateCardId === c.id) {
-                                  setDelegateCardId(null);
-                                } else {
-                                  setDelegateCardId(c.id);
-                                  setDelegateScope(c.scope || ASSIGNED_DEPARTMENT);
-                                  setDelegateOwner('Team Leader');
-                                  setDelegateNote('');
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
-                            >
-                              <CornerDownRight className="w-3 h-3" />
-                              {t('Delegate', 'Delegera')}
-                            </button>
-                            {c.project && (
-                              <button
-                                type="button"
-                                onClick={() => navigate('project', c.project)}
-                                className="ml-auto text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-                              >
-                                A3 {c.project}
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {delegateCardId === c.id && (
-                          <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-2.5 space-y-2 text-xs">
-                            <div className="font-semibold text-[var(--ink)]">{t('Delegate to Team / Owner', 'Delegera till team / ägare')}</div>
-                            <select
-                              value={delegateScope}
-                              onChange={(e) => setDelegateScope(e.target.value)}
-                              className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
-                            >
-                              {ALL_SCOPES.map((s) => (
-                                <option key={s} value={s}>
-                                  {tScope(s)}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              value={delegateOwner}
-                              onChange={(e) => setDelegateOwner(e.target.value)}
-                              placeholder={t('New accountable owner', 'Ny ansvarig ägare')}
-                              className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
-                            />
-                            <input
-                              type="text"
-                              value={delegateNote}
-                              onChange={(e) => setDelegateNote(e.target.value)}
-                              placeholder={t('Delegation instruction (optional)', 'Instruktion (valfritt)')}
-                              className="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs"
-                            />
-                            <div className="flex justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setDelegateCardId(null)}
-                                className="rounded border border-[var(--border-strong)] px-2 py-1 text-[11px]"
-                              >
-                                {t('Cancel', 'Avbryt')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await delegatePulseCard(c.id, delegateScope, delegateOwner, delegateNote);
-                                  setDelegateCardId(null);
-                                }}
-                                className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
-                              >
-                                {t('Confirm Delegate', 'Bekräfta delegering')}
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                  <div className="space-y-2.5">
+                    {colCards.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[var(--border-strong)] p-4 text-center text-xs text-[var(--muted)]">
+                        {t('Drop cards here', 'Släpp kort här')}
                       </div>
-                    ))
-                  )}
+                    ) : (
+                      colCards.map((c) => (
+                        <div
+                          key={c.id}
+                          data-testid={`daily-card-${c.id}`}
+                          draggable={!readOnly}
+                          onDragStart={(e) => {
+                            setDragCardId(c.id);
+                            e.dataTransfer.setData('text/plain', c.id);
+                          }}
+                          onDragEnd={() => {
+                            setDragCardId(null);
+                            setDragOverCol(null);
+                          }}
+                          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2 hover:border-teal-500 transition-colors"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openDrawer(c)}
+                              className="text-left flex-1 min-w-0 cursor-pointer group"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="font-mono font-bold text-[var(--muted)]">{c.id}</span>
+                                <StatusBadge label={c.routeType} />
+                                {c.blockerId && <StatusBadge label={c.blockerId} tone="red" />}
+                              </div>
+                              <div className="mt-1 text-xs font-semibold text-[var(--ink)] group-hover:text-teal-600 dark:group-hover:text-teal-400">
+                                {c.title}
+                              </div>
+                            </button>
+                            {!readOnly && (
+                              <span className="text-[var(--muted)] cursor-grab pt-0.5" title={t('Drag card', 'Dra kort')}>
+                                <GripVertical className="w-3.5 h-3.5" />
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11px] text-[var(--muted)]">
+                            {c.owner} · {tScope(c.scope)}
+                            {c.due ? ` · ${t('Due', 'Förfaller')} ${c.due}` : ''}
+                            {c.kpi ? ` · ${c.kpi}` : ''}
+                          </div>
+
+                          {c.delegatedBy && (
+                            <div className="rounded bg-sky-500/10 px-2 py-1 text-[11px] text-sky-800 dark:bg-sky-400/10 dark:text-sky-300">
+                              {t('Delegated by', 'Delegerad av')} {c.delegatedBy} ({c.delegatedAt})
+                            </div>
+                          )}
+
+                          {renderCardActionButtons(c, 'card')}
+                          {renderInlineDelegateForm(c)}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* Compact Responsive Rows View (single DOM, exact same filtered dataset & handlers) */
+          <Card data-testid="daily-rows-view" className="overflow-hidden min-w-0 max-w-full">
+            <div className="hidden lg:grid lg:grid-cols-12 gap-3 px-4 py-2.5 bg-[var(--surface-subtle)] border-b border-[var(--border)] text-[11px] font-semibold text-[var(--muted)]">
+              <div className="lg:col-span-4">{t('ID & Title', 'ID & Rubrik')}</div>
+              <div className="lg:col-span-2">{t('Status & Path', 'Status & Spår')}</div>
+              <div className="lg:col-span-2">{t('Owner & Unit', 'Ansvarig & Enhet')}</div>
+              <div className="lg:col-span-1">{t('Due', 'Deadline')}</div>
+              <div className="lg:col-span-1">KPI</div>
+              <div className="lg:col-span-2 text-right">{readOnly ? '' : t('Actions', 'Åtgärder')}</div>
+            </div>
+
+            {scopedCards.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--muted)]">
+                {t('No cards match the current filters.', 'Inga kort matchar aktuella filter.')}
               </div>
-            );
-          })}
-        </div>
+            ) : (
+              <div className="divide-y divide-[var(--border)]">
+                {scopedCards.map((c) => (
+                  <div
+                    key={c.id}
+                    data-testid={`daily-row-${c.id}`}
+                    className="px-3.5 sm:px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-2 lg:gap-3 items-start lg:items-center hover:bg-[var(--surface-subtle)]/40 transition-colors min-w-0"
+                  >
+                    {/* ID & Title (opens exact same PulseCardDetailModal) */}
+                    <div className="lg:col-span-4 min-w-0 space-y-1">
+                      <button
+                        type="button"
+                        data-testid={`daily-row-open-${c.id}`}
+                        onClick={() => openDrawer(c)}
+                        className="text-left w-full min-w-0 cursor-pointer group"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono font-bold tabular-nums text-[var(--muted)] group-hover:text-teal-600 dark:group-hover:text-teal-400">
+                            {c.id}
+                          </span>
+                          {c.blockerId && <StatusBadge label={c.blockerId} tone="red" />}
+                        </div>
+                        <div className="mt-0.5 text-xs font-semibold text-[var(--ink)] group-hover:text-teal-600 dark:group-hover:text-teal-400 break-words">
+                          {c.title}
+                        </div>
+                      </button>
+                      {c.delegatedBy && (
+                        <div className="text-[11px] text-sky-800 dark:text-sky-300">
+                          {t('Delegated by', 'Delegerad av')} {c.delegatedBy} ({c.delegatedAt})
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Status & Routing Path */}
+                    <div className="lg:col-span-2 flex flex-wrap items-center gap-1.5 min-w-0">
+                      <StatusBadge label={c.status} />
+                      <StatusBadge label={c.routeType} />
+                    </div>
+
+                    {/* Owner & Scope / Org unit */}
+                    <div className="lg:col-span-2 min-w-0 text-xs">
+                      <div className="font-medium text-[var(--ink)] truncate">{c.owner}</div>
+                      <div className="text-[11px] text-[var(--muted)] truncate">{tScope(c.scope)}</div>
+                    </div>
+
+                    {/* Due Date */}
+                    <div className="lg:col-span-1 text-[11px] font-mono tabular-nums text-[var(--muted)]">
+                      <span className="lg:hidden font-sans font-semibold mr-1">{t('Due', 'Deadline')}:</span>
+                      {c.due || '—'}
+                    </div>
+
+                    {/* Linked KPI */}
+                    <div className="lg:col-span-1 text-[11px] font-mono tabular-nums text-[var(--muted)]">
+                      <span className="lg:hidden font-sans font-semibold mr-1">KPI:</span>
+                      {c.kpi || '—'}
+                    </div>
+
+                    {/* Existing Actions (shared helper & handlers; hidden for read-only Auditor) */}
+                    <div className="lg:col-span-2 min-w-0">
+                      {renderCardActionButtons(c, 'row')}
+                    </div>
+
+                    {/* Shared inline Delegate form spanning full width when active */}
+                    {!readOnly && delegateCardId === c.id && (
+                      <div className="lg:col-span-12 pt-1">
+                        {renderInlineDelegateForm(c)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        )}
       </div>
     );
   };
@@ -583,8 +960,10 @@ export const DailyBoardPage: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
+                data-testid={`daily-tier-tab-${tab.id}`}
+                aria-pressed={dailyTier === tab.id}
                 onClick={() => setDailyTier(tab.id)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
                   dailyTier === tab.id
                     ? 'bg-teal-700 text-white dark:bg-teal-600'
                     : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -640,7 +1019,22 @@ export const DailyBoardPage: React.FC = () => {
 
       {/* Tier 1 View */}
       {dailyTier === 'tier1' && (
-        <div className="space-y-6">
+        <div data-testid="daily-tier1-view" className="space-y-5 min-w-0">
+          {renderTierHeader({
+            tier: 'tier1',
+            kicker: t('Tier 1 · Team Pulse', 'Nivå 1 · Teampuls'),
+            title: t('Shift & Team Daily Pulse', 'Daglig skift- och teampuls'),
+            purpose: t(
+              'Daily operational follow-up: Safety Cross, live KPI pulse, PulseCard action board, and synced team tasks.',
+              'Daglig operativ uppföljning: säkerhetskors, live KPI-puls, pulskortstavla och synkade teamuppgifter.'
+            ),
+            metrics: [
+              `${scopedCards.length} ${t('cards', 'kort')}`,
+              `${visibleTasks.length} ${t('tasks', 'uppgifter')}`,
+              `${monthStats.green} OK`,
+            ],
+          })}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Safety & Quality Cross */}
             <Card className="lg:col-span-5 p-5 space-y-4">
@@ -812,8 +1206,23 @@ export const DailyBoardPage: React.FC = () => {
 
       {/* Tier 2 Site & Department Scorecard */}
       {dailyTier === 'tier2' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div data-testid="daily-tier2-view" className="space-y-5 min-w-0">
+          {renderTierHeader({
+            tier: 'tier2',
+            kicker: t('Tier 2 · Site Scorecard', 'Nivå 2 · Anläggning'),
+            title: t('Site & Department Risk Overview', 'Anläggnings- och avdelningsöversikt'),
+            purpose: t(
+              'Compare risk KPIs, open PulseCards, and safety incidents per unit, and act on escalated blockers and auto signals.',
+              'Jämför risk-KPI:er, öppna pulskort och säkerhetsavvikelser per enhet samt hantera eskalerade hinder och autosignaler.'
+            ),
+            metrics: [
+              `${tier2Scopes.length} ${t('units', 'enheter')}`,
+              `${tier2Summary.riskKpis} ${t('risk KPIs', 'risk-KPI')}`,
+              `${obeyaExceptions.length} ${t('escalated', 'eskalerade')}`,
+            ],
+          })}
+
+          <div data-testid="daily-tier2-scorecards" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {tier2Scopes.map((sc) => {
               const scGoals = goals.filter((g) => g.level === sc);
               const offOrRisk = scGoals.filter((g) => {
@@ -829,13 +1238,15 @@ export const DailyBoardPage: React.FC = () => {
               return (
                 <Card
                   key={sc}
+                  data-testid={`tier2-scope-card-${sc}`}
                   className={`p-5 space-y-3 transition-colors ${isSelected ? 'border-teal-500 ring-1 ring-teal-500/40' : ''}`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-[var(--ink)]">{tScope(sc)}</div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[var(--ink)] truncate">{tScope(sc)}</div>
                       <div className="text-xs text-[var(--muted)]">
-                        {scGoals.length} {t('goals', 'mål')} · {openBlockers} {t('open blockers', 'öppna hinder')}
+                        <span className="font-mono tabular-nums">{scGoals.length}</span> {t('goals', 'mål')} ·{' '}
+                        <span className="font-mono tabular-nums">{openBlockers}</span> {t('open blockers', 'öppna hinder')}
                       </div>
                     </div>
                     <StatusBadge
@@ -882,284 +1293,96 @@ export const DailyBoardPage: React.FC = () => {
             })}
           </div>
 
-          <Card className="p-5 space-y-3">
-            <h2 className="text-sm font-bold text-[var(--ink)]">{t('Escalated Items for', 'Eskalerade ärenden för')} {tScope(scope)}</h2>
-            {obeyaExceptions.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">{t('No open escalations in', 'Inga öppna eskaleringar i')} {tScope(scope)}.</p>
-            ) : (
-              <div className="space-y-3">
-                {obeyaExceptions.map((b) => (
-                  <BlockerBox key={b.id} blocker={b} />
-                ))}
-              </div>
-            )}
-          </Card>
+          {renderExceptionSection({
+            tier: 'tier2',
+            title: t('Escalated Items & Auto Signals', 'Eskalerade ärenden & autosignaler'),
+            emptyMessage: `${t('No open escalations in', 'Inga öppna eskaleringar i')} ${tScope(scope)}.`,
+          })}
         </div>
       )}
 
       {/* Tier 3 Management Obeya */}
       {dailyTier === 'tier3' && (
-        <div className="space-y-6">
-          <Card className="p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                <h2 className="text-sm font-bold text-[var(--ink)]">{t('Tier 3 Management Obeya · Exception Queue', 'Nivå 3 Lednings-Obeya · Avvikelsekö')} ({obeyaExceptions.length})</h2>
-              </div>
+        <div data-testid="daily-tier3-view" className="space-y-5 min-w-0">
+          {renderTierHeader({
+            tier: 'tier3',
+            kicker: t('Tier 3 · Management Obeya', 'Nivå 3 · Lednings-Obeya'),
+            title: t('Management Exception Queue & Follow-up', 'Ledningens avvikelsekö & uppföljning'),
+            purpose: t(
+              'Review escalated cross-functional blockers, KPI auto signals, PDCA decisions, and active PulseCards across the selected scope.',
+              'Granska eskalerade tvärfunktionella hinder, KPI-autosignaler, PDCA-beslut och aktiva pulskort inom valt scope.'
+            ),
+            metrics: [
+              `${obeyaExceptions.length} ${t('exceptions', 'avvikelser')}`,
+              `${scopedCards.length} ${t('pulse cards', 'pulskort')}`,
+            ],
+            action: (
               <button
                 type="button"
                 onClick={() => navigate('reviews')}
-                className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
               >
                 {t('Open PDCA Reviews →', 'Öppna PDCA-genomgångar →')}
               </button>
-            </div>
-            {obeyaExceptions.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">
-                {t('All strategic goals, KPIs, and initiatives in', 'Alla strategiska mål, KPI:er och initiativ i')} {tScope(scope)} {t('are operating within tolerance.', 'ligger inom tolerans.')}
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {obeyaExceptions.map((b) => (
-                  <BlockerBox key={b.id} blocker={b} />
-                ))}
-              </div>
-            )}
-          </Card>
+            ),
+          })}
 
-          {renderKanbanBoard()}
+          {renderExceptionSection({
+            tier: 'tier3',
+            title: t('Obeya Exception Queue', 'Obeya · Avvikelsekö'),
+            emptyMessage: `${t('All strategic goals, KPIs, and initiatives in', 'Alla strategiska mål, KPI:er och initiativ i')} ${tScope(scope)} ${t('are operating within tolerance.', 'ligger inom tolerans.')}`,
+            showPdcaLink: true,
+          })}
+
+          {renderKanbanBoard(t('Pulse Cards in Scope', 'Pulskort i valt scope'))}
         </div>
       )}
 
-      {/* Card Detail Slide-Over Drawer */}
+      {/* Opened Card Detail Surface */}
       {drawerCard && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-[2px] no-print"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setDrawerCardId(null);
-          }}
-        >
-          <div className="w-full max-w-xl bg-[var(--surface)] border-l border-[var(--border-strong)] h-full flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--border)] flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-mono font-bold text-[var(--muted)]">{drawerCard.id}</span>
-                  <StatusBadge label={drawerCard.status} />
-                  {drawerCard.blockerId && <StatusBadge label={drawerCard.blockerId} tone="red" />}
-                </div>
-                <h2 className="mt-1 text-base font-bold text-[var(--ink)]">{drawerCard.title}</h2>
-                <p className="text-xs text-[var(--muted)]">
-                  {tScope(drawerCard.scope)} · {t('Owner', 'Ägare')}: {drawerCard.owner}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerCardId(null)}
-                className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Editable Fields */}
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Card Title', 'Kortrubrik')}</label>
-                  <input
-                    type="text"
-                    disabled={readOnly}
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Operational Details / Countermeasure Context', 'Detaljer / Kontext för motåtgärd')}</label>
-                  <textarea
-                    rows={3}
-                    disabled={readOnly}
-                    value={editDetails}
-                    onChange={(e) => setEditDetails(e.target.value)}
-                    placeholder={t('Add machine line, shift observations, or immediate containment steps...', 'Ange linje, skiftobservationer eller omedelbara åtgärder...')}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Routing Path', 'Hanteringsspår')}</label>
-                    <select
-                      disabled={readOnly}
-                      value={editRoute}
-                      onChange={(e) => setEditRoute(e.target.value as PulseCard['routeType'])}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
-                    >
-                      <option value="Direct fix">{t('Direct fix', 'Snabbåtgärd')}</option>
-                      <option value="A3">A3</option>
-                      <option value="Escalate">{t('Escalate', 'Eskalera')}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Due Date', 'Slutdatum')}</label>
-                    <input
-                      type="date"
-                      disabled={readOnly}
-                      value={editDue}
-                      onChange={(e) => setEditDue(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Linked KPI', 'Kopplad KPI')}</label>
-                    <select
-                      disabled={readOnly}
-                      value={editKpi}
-                      onChange={(e) => setEditKpi(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
-                    >
-                      <option value="">{t('None', 'Ingen')}</option>
-                      {kpis.map((k) => (
-                        <option key={k.id} value={k.id}>
-                          {k.id} · {k.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                {!readOnly && (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={savingCard}
-                      onClick={async () => {
-                        if (savingCard) return;
-                        setSavingCard(true);
-                        try {
-                          await savePulseCardDetails(drawerCard.id, {
-                            title: editTitle,
-                            details: editDetails,
-                            due: editDue,
-                            routeType: editRoute,
-                            kpi: editKpi,
-                          });
-                        } catch {
-                          // failMutation already surfaced toast and error banner
-                        } finally {
-                          setSavingCard(false);
-                        }
-                      }}
-                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
-                    >
-                      {savingCard ? t('Saving...', 'Sparar...') : t('Save Card Details', 'Spara kortdetaljer')}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Linked Governance Strip */}
-              {(drawerCard.kpi || drawerCard.initiative || drawerCard.project || drawerCard.blockerId) && (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 p-3.5 space-y-2">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                    {t('Linked Strategy & Escalation Chain', 'Kopplad strategi- & eskaleringskedja')}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {drawerCard.kpi && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerCardId(null);
-                          navigate('kpis', drawerCard.kpi);
-                        }}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold hover:border-teal-500 cursor-pointer"
-                      >
-                        KPI {drawerCard.kpi} ↗
-                      </button>
-                    )}
-                    {drawerCard.initiative && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerCardId(null);
-                          navigate('initiative', drawerCard.initiative);
-                        }}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold hover:border-teal-500 cursor-pointer"
-                      >
-                        {t('Initiative', 'Initiativ')} {drawerCard.initiative} ↗
-                      </button>
-                    )}
-                    {drawerCard.project && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerCardId(null);
-                          navigate('project', drawerCard.project);
-                        }}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold hover:border-teal-500 cursor-pointer"
-                      >
-                        {t('Project A3', 'Projekt-A3')} {drawerCard.project} ↗
-                      </button>
-                    )}
-                    {drawerCard.blockerId && (
-                      <span className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
-                        {t('Blocker', 'Hinder')} {drawerCard.blockerId}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Stand-up Notes */}
-              <div className="space-y-3 border-t border-[var(--border)] pt-4">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink)]">
-                  <MessageSquare className="w-3.5 h-3.5 text-teal-600" />
-                  <span>{t('Stand-Up Notes & Audit Log', 'Anteckningar & händelselogg')} ({drawerCard.comments.length})</span>
-                </div>
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {drawerCard.comments.length === 0 ? (
-                    <p className="text-xs text-[var(--muted)]">{t('No stand-up updates logged yet.', 'Inga anteckningar loggade ännu.')}</p>
-                  ) : (
-                    drawerCard.comments.map((cm, idx) => (
-                      <div key={idx} className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2.5 text-xs space-y-0.5">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
-                          <span className="font-semibold text-[var(--ink)]">{cm.by}</span>
-                          <span className="font-mono">{cm.at}</span>
-                        </div>
-                        <p className="text-[var(--ink)]">{cm.text}</p>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                {!readOnly && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!commentText.trim()) return;
-                      await addPulseCardComment(drawerCard.id, commentText);
-                      setCommentText('');
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
-                      placeholder={t('Add stand-up handover note...', 'Skriv en överlämningsanteckning...')}
-                      className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {t('Post', 'Skicka')}
-                    </button>
-                  </form>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <PulseCardDetailModal
+          card={drawerCard}
+          readOnly={readOnly}
+          kpis={kpis}
+          goals={goals}
+          initiatives={initiatives}
+          projects={projects}
+          blockers={blockers}
+          tasks={tasks}
+          attachmentAuth={
+            user?.uid && (activeWorkspace?.id || drawerCard.workspaceId)
+              ? ({
+                  uid: user.uid,
+                  activeWorkspaceId: activeWorkspace?.id || drawerCard.workspaceId,
+                  activeRole,
+                  memberWorkspaceIds:
+                    workspaces && workspaces.length > 0 ? workspaces.map((w) => w.id) : undefined,
+                  assignedSite: members?.find((m) => m.uid === user.uid)?.assignedSite,
+                  assignedDepartment: members?.find((m) => m.uid === user.uid)?.assignedDepartment,
+                } satisfies AttachmentAuthContext)
+              : undefined
+          }
+          attachmentAdapter={attachmentAdapter}
+          sharedAttachmentClient={resolvedSharedClient}
+          eventHistoryAdapter={eventHistoryAdapter}
+          eventHistoryAuth={
+            user?.uid
+              ? ({
+                  uid: user.uid,
+                  emailVerified: (user as { emailVerified?: boolean }).emailVerified !== false,
+                  displayName: user.displayName || undefined,
+                  rolePreview: activeRole,
+                } satisfies PulseCardEventAuthContext)
+              : undefined
+          }
+          onClose={() => setDrawerCardId(null)}
+          onSaveDetails={savePulseCardDetails}
+          onToggleDone={togglePulseCardDone}
+          onEscalate={escalatePulseCard}
+          onDelegate={delegatePulseCard}
+          onAddComment={addPulseCardComment}
+          onNavigate={navigate}
+        />
       )}
     </div>
   );

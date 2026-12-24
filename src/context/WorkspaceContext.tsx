@@ -85,6 +85,10 @@ import {
   roleCan,
   visibleToRole,
 } from '../domain/syncEngine';
+import {
+  appendLegacyCommentSafe,
+  LEGACY_PULSE_COMMENTS_CAP,
+} from '../domain/pulseCardEvents';
 import { ISO_EXAMPLE_CATALOG, createSeedDataset } from '../domain/seedData';
 import {
   PACKAGE_PRESETS,
@@ -95,7 +99,11 @@ import {
   resolveEnabledModules,
   resolvePackageTier,
 } from '../domain/moduleConfig';
-import { resolveInitialLandingRoute } from '../domain/defaultLandingRoute';
+import {
+  canAccessAdminOnboardingView,
+  resolveInitialLandingRoute,
+  resolveOnboardingAccessFallback,
+} from '../domain/defaultLandingRoute';
 import { buildIndustryTemplateDataset } from '../domain/industryTemplates';
 import {
   InjectedHierarchyData,
@@ -787,6 +795,32 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     navState.route,
   ]);
 
+  // Guard admin-only onboarding route whenever activeRole is not active Admin
+  // (covers direct #onboarding / #onboarding/step-* deep links during non-admin role preview
+  // or non-admin accounts, without touching backend permissions or other active routes).
+  useEffect(() => {
+    if (!authReady || !user || !activeWorkspace || loadingWorkspace) return;
+    if (navState.route !== 'onboarding') return;
+    if (canAccessAdminOnboardingView(isActualAdmin, activeRole)) return;
+    const fallback = resolveOnboardingAccessFallback({
+      activeRole,
+      enabledModules,
+    });
+    setNavState({ route: fallback, routeId: '' });
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState(null, '', `#${fallback}`);
+    }
+  }, [
+    authReady,
+    user,
+    activeWorkspace,
+    loadingWorkspace,
+    navState.route,
+    isActualAdmin,
+    activeRole,
+    enabledModules,
+  ]);
+
   const scope = useMemo(() => {
     const candidate = localScope || activeWorkspace?.scope || 'Site: Uppsala';
     if (isLimitedRole(activeRole) && !['Organization', ASSIGNED_SITE, ASSIGNED_DEPARTMENT].includes(candidate)) {
@@ -923,10 +957,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setPreviewRole = useCallback(
     (r: SafeQmsRole) => {
       if (!isActualAdmin) return;
+      const nextActiveRole: SafeQmsRole = r === actualRole ? actualRole : r;
       setPreviewRoleState(r === actualRole ? null : r);
+      if (navState.route === 'onboarding' && !canAccessAdminOnboardingView(isActualAdmin, nextActiveRole)) {
+        const fallback = resolveOnboardingAccessFallback({
+          activeRole: nextActiveRole,
+          enabledModules,
+        });
+        setNavState({ route: fallback, routeId: '' });
+        navigate(fallback);
+      }
       toast(`Role preview: ${r}`);
     },
-    [isActualAdmin, actualRole, toast]
+    [isActualAdmin, actualRole, navState.route, enabledModules, navigate, toast]
   );
 
   const openLocalExampleWorkspace = useCallback(
@@ -2874,6 +2917,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [activeWorkspaceId, activeRole, pulseCards, goals, initiatives, relations, projects, blockers, toast, failMutation]
   );
 
+  const realPulseActorLabel = useMemo(
+    () => (user?.displayName || userProfile?.displayName || actualRole).slice(0, 120),
+    [user?.displayName, userProfile?.displayName, actualRole]
+  );
+
   const togglePulseCardDone = useCallback(
     async (cardId: string) => {
       if (!activeWorkspaceId || activeRole === 'Auditor') return;
@@ -2881,12 +2929,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!c) return;
       const nextDone = c.status !== 'Done';
       const nextStatus: PulseCard['status'] = nextDone ? 'Done' : c.blockerId ? (c.delegatedBy ? 'Team action' : 'Escalated') : 'Team action';
-      const nextComments = [...(c.comments || []), { by: activeRole, at: today, text: nextDone ? '✓ Marked Done' : 'Reopened card' }].slice(-50);
+      const guarded = appendLegacyCommentSafe(c.comments, {
+        by: realPulseActorLabel,
+        at: today,
+        text: nextDone ? '✓ Marked Done' : 'Reopened card',
+      });
+      if (!guarded.ok || !guarded.comments) {
+        toast(
+          `${c.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Blocked to prevent losing older entries until subcollection history rules are activated.`,
+          'error'
+        );
+        return;
+      }
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', c.id), {
         status: nextStatus,
-        comments: nextComments,
+        comments: guarded.comments,
         updatedAt: serverTimestamp(),
       });
 
@@ -2921,7 +2980,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/pulseCards/${c.id}`, 'Could not update card status');
       }
     },
-    [activeWorkspaceId, activeRole, pulseCards, today, blockers, reviews, toast, failMutation]
+    [activeWorkspaceId, activeRole, realPulseActorLabel, pulseCards, today, blockers, reviews, toast, failMutation]
   );
 
   const escalatePulseCard = useCallback(
@@ -2931,10 +2990,29 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!c) return;
       const batch = writeBatch(db);
       let blockerId = c.blockerId || '';
-      const nextComments = [...(c.comments || [])];
+      let escalationText = '';
 
       if (!blockerId) {
         blockerId = nextCode(blockers.map((b) => b.id), 'BL');
+        escalationText = `↑ Escalated to Tier 2/3 & PDCA Queue as ${blockerId}`;
+      } else {
+        escalationText = `↑ Re-escalated to Tier 2/3 (${blockerId})`;
+      }
+
+      const guarded = appendLegacyCommentSafe(c.comments, {
+        by: realPulseActorLabel,
+        at: today,
+        text: escalationText,
+      });
+      if (!guarded.ok || !guarded.comments) {
+        toast(
+          `${c.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Escalation blocked to prevent losing older entries until subcollection history rules are activated.`,
+          'error'
+        );
+        return;
+      }
+
+      if (!c.blockerId) {
         const targetType = c.initiative ? 'initiative' : c.kpi ? 'kpi' : 'goal';
         const targetId = c.initiative || c.kpi || goals.find((g) => g.level === c.scope)?.id || 'G-002';
         batch.set(doc(db, 'workspaces', activeWorkspaceId, 'blockers', blockerId), {
@@ -2947,22 +3025,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           severity: 'High',
           summary: c.title.slice(0, 1000),
           neededAction: 'Escalated from Daily Tier 1 Pulse Board for Tier 2/3 leadership support.',
-          owner: (c.owner || activeRole).slice(0, 120),
-          raisedBy: activeRole,
+          owner: (c.owner || realPulseActorLabel).slice(0, 120),
+          raisedBy: realPulseActorLabel,
           raisedAt: today,
           status: 'Open',
           source: 'Daily Board',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        nextComments.push({ by: activeRole, at: today, text: `↑ Escalated to Tier 2/3 & PDCA Queue as ${blockerId}` });
         addHistoryEntry(batch, `${blockerId} escalated from Daily Board (${c.id}): ${c.title}`);
       } else {
         const b = blockers.find((x) => x.id === blockerId);
         if (b) {
           batch.update(doc(db, 'workspaces', activeWorkspaceId, 'blockers', b.id), {
             status: b.reviewId ? 'In review' : 'Open',
-            raisedBy: activeRole,
+            raisedBy: realPulseActorLabel,
             raisedAt: today,
             resolvedAt: '',
             updatedAt: serverTimestamp(),
@@ -2978,14 +3055,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
           }
         }
-        nextComments.push({ by: activeRole, at: today, text: `↑ Re-escalated to Tier 2/3 (${blockerId})` });
       }
 
       batch.update(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', c.id), {
         status: 'Escalated',
         routeType: 'Escalate',
         blockerId,
-        comments: nextComments.slice(-50),
+        comments: guarded.comments,
         updatedAt: serverTimestamp(),
       });
 
@@ -2996,7 +3072,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/pulseCards/${c.id}`, 'Could not escalate card');
       }
     },
-    [activeWorkspaceId, activeRole, pulseCards, blockers, goals, baseFields, today, addHistoryEntry, reviews, toast, failMutation]
+    [activeWorkspaceId, activeRole, realPulseActorLabel, pulseCards, blockers, goals, baseFields, today, addHistoryEntry, reviews, toast, failMutation]
   );
 
   const movePulseCardStatus = useCallback(
@@ -3012,10 +3088,22 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await togglePulseCardDone(cardId);
         return;
       }
+      const guarded = appendLegacyCommentSafe(c.comments, {
+        by: realPulseActorLabel,
+        at: today,
+        text: `Moved to ${nextStatus}`,
+      });
+      if (!guarded.ok || !guarded.comments) {
+        toast(
+          `${c.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Status move blocked to prevent losing older entries.`,
+          'error'
+        );
+        return;
+      }
       try {
         await updateDoc(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', c.id), {
           status: nextStatus,
-          comments: [...(c.comments || []), { by: activeRole, at: today, text: `Moved to ${nextStatus}` }].slice(-50),
+          comments: guarded.comments,
           updatedAt: serverTimestamp(),
         });
         toast(`${c.id} moved to ${nextStatus}`, 'success');
@@ -3023,7 +3111,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/pulseCards/${c.id}`, 'Could not move card');
       }
     },
-    [activeWorkspaceId, activeRole, pulseCards, escalatePulseCard, togglePulseCardDone, today, toast, failMutation]
+    [activeWorkspaceId, activeRole, realPulseActorLabel, pulseCards, escalatePulseCard, togglePulseCardDone, today, toast, failMutation]
   );
 
   const delegatePulseCard = useCallback(
@@ -3034,19 +3122,27 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const cleanNote = note.trim().slice(0, 500);
       const cleanOwner = (targetOwner.trim() || c.owner).slice(0, 120);
       const cleanScope = targetScope.slice(0, 120);
-      const nextComments = [
-        ...(c.comments || []),
-        { by: activeRole, at: today, text: `↳ Delegated to ${cleanOwner} (${cleanScope})${cleanNote ? ': ' + cleanNote : ''}` },
-      ].slice(-50);
+      const guarded = appendLegacyCommentSafe(c.comments, {
+        by: realPulseActorLabel,
+        at: today,
+        text: `↳ Delegated to ${cleanOwner} (${cleanScope})${cleanNote ? ': ' + cleanNote : ''}`,
+      });
+      if (!guarded.ok || !guarded.comments) {
+        toast(
+          `${c.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Delegation blocked to prevent losing older entries.`,
+          'error'
+        );
+        return;
+      }
       const batch = writeBatch(db);
       batch.update(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', c.id), {
         scope: cleanScope,
         owner: cleanOwner,
         status: 'Team action',
-        delegatedBy: activeRole,
+        delegatedBy: realPulseActorLabel,
         delegatedAt: today,
         delegationNote: cleanNote,
-        comments: nextComments,
+        comments: guarded.comments,
         updatedAt: serverTimestamp(),
       });
       if (c.blockerId) {
@@ -3058,14 +3154,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             status: 'In review',
             resolvedAt: '',
             neededAction: (cleanNote
-              ? `Delegated by ${activeRole} to ${cleanOwner} (${cleanScope}): ${cleanNote}`
-              : `Delegated by ${activeRole} to ${cleanOwner} (${cleanScope})`
+              ? `Delegated by ${realPulseActorLabel} to ${cleanOwner} (${cleanScope}): ${cleanNote}`
+              : `Delegated by ${realPulseActorLabel} to ${cleanOwner} (${cleanScope})`
             ).slice(0, 1000),
             updatedAt: serverTimestamp(),
           });
         }
       }
-      addHistoryEntry(batch, `${c.id} delegated by ${activeRole} to ${cleanOwner} (${cleanScope})`);
+      addHistoryEntry(batch, `${c.id} delegated by ${realPulseActorLabel} to ${cleanOwner} (${cleanScope})`);
       try {
         await batch.commit();
         toast(`Delegated ${c.id} to ${cleanOwner}`, 'success');
@@ -3073,7 +3169,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/pulseCards/${c.id}`, 'Could not delegate card');
       }
     },
-    [activeWorkspaceId, activeRole, pulseCards, today, blockers, addHistoryEntry, toast, failMutation]
+    [activeWorkspaceId, activeRole, realPulseActorLabel, pulseCards, today, blockers, addHistoryEntry, toast, failMutation]
   );
 
   const addPulseCardComment = useCallback(
@@ -3081,17 +3177,28 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!activeWorkspaceId || activeRole === 'Auditor') return;
       const c = pulseCards.find((x) => x.id === cardId);
       if (!c || !text.trim()) return;
+      const guarded = appendLegacyCommentSafe(c.comments, {
+        by: realPulseActorLabel,
+        at: today,
+        text: text.trim().slice(0, 500),
+      });
+      if (!guarded.ok || !guarded.comments) {
+        const msg = `${c.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Note was not saved so older history is not lost.`;
+        toast(msg, 'error');
+        throw new Error(msg);
+      }
       try {
         await updateDoc(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', c.id), {
-          comments: [...(c.comments || []), { by: activeRole, at: today, text: text.trim().slice(0, 500) }].slice(-50),
+          comments: guarded.comments,
           updatedAt: serverTimestamp(),
         });
         toast('Stand-up note added', 'success');
       } catch (err) {
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/pulseCards/${c.id}`, 'Could not add stand-up note');
+        throw err;
       }
     },
-    [activeWorkspaceId, activeRole, pulseCards, today, toast, failMutation]
+    [activeWorkspaceId, activeRole, realPulseActorLabel, pulseCards, today, toast, failMutation]
   );
 
   const toggleSafetyDay = useCallback(
@@ -3211,9 +3318,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
       for (const pc of pulseCards.filter((c) => c.blockerId === b.id && c.status !== 'Done')) {
+        const guarded = appendLegacyCommentSafe(pc.comments, {
+          by: 'PDCA / Blocker Sync',
+          at: today,
+          text: `✓ Closed via Blocker ${b.id}: ${cleanNote}`,
+        });
+        if (!guarded.ok || !guarded.comments) {
+          toast(
+            `Linked card ${pc.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Blocker resolution blocked to avoid clipping card history.`,
+            'error'
+          );
+          return;
+        }
         batch.update(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', pc.id), {
           status: 'Done',
-          comments: [...(pc.comments || []), { by: 'PDCA / Blocker Sync', at: today, text: `✓ Closed via Blocker ${b.id}: ${cleanNote}` }].slice(-50),
+          comments: guarded.comments,
           updatedAt: serverTimestamp(),
         });
       }
@@ -3409,9 +3528,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (nextStatus === 'Done') {
             addHistoryEntry(batch, `${b.id} auto-resolved upon completing decision in ${rev.id}`);
             for (const pc of pulseCards.filter((c) => c.blockerId === b.id && c.status !== 'Done')) {
+              const guarded = appendLegacyCommentSafe(pc.comments, {
+                by: 'PDCA / Blocker Sync',
+                at: today,
+                text: `✓ Closed via PDCA decision in ${rev.id}`,
+              });
+              if (!guarded.ok || !guarded.comments) {
+                toast(
+                  `Linked card ${pc.id} reached the legacy ${LEGACY_PULSE_COMMENTS_CAP}-entry history limit. Decision sync blocked to avoid clipping card history.`,
+                  'error'
+                );
+                return;
+              }
               batch.update(doc(db, 'workspaces', activeWorkspaceId, 'pulseCards', pc.id), {
                 status: 'Done',
-                comments: [...(pc.comments || []), { by: 'PDCA / Blocker Sync', at: today, text: `✓ Closed via PDCA decision in ${rev.id}` }].slice(-50),
+                comments: guarded.comments,
                 updatedAt: serverTimestamp(),
               });
             }

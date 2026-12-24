@@ -2596,7 +2596,15 @@ test('P9D-5: Role-tailored calm Focus navigation hides Get Started (onboarding) 
   );
   try {
     const navText = adminRender.container.querySelector('aside')?.textContent || '';
-    assert.match(navText, /Kom igång/i, 'Admin must see Kom igång in Focus nav');
+    assert.doesNotMatch(navText, /Kom igång|Hjälp & SOP-guide/i, 'Admin sidebar must not duplicate moved profile menu links');
+    const trigger = adminRender.container.querySelector('[data-testid="profile-menu-trigger"]') as HTMLButtonElement;
+    assert.ok(trigger, 'Expected profile menu trigger for Admin');
+    await act(async () => {
+      trigger.click();
+    });
+    const menuText = adminRender.container.querySelector('[data-testid="profile-account-menu"]')?.textContent || '';
+    assert.match(menuText, /Kom igång/i, 'Admin must see Kom igång in top-right profile menu');
+    assert.match(menuText, /Hjälp & SOP-guide/i, 'Admin must see Hjälp & SOP-guide in top-right profile menu');
   } finally {
     await adminRender.unmount();
   }
