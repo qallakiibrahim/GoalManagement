@@ -286,6 +286,7 @@ export function runMatrixCompletenessChecks(params: {
   const checks: MatrixCompletenessCheck[] = [];
   const goalById = new Map(params.visibleGoals.map((g) => [g.id, g]));
   const defById = new Map(params.kpiDefinitions.map((d) => [d.id, d]));
+  const checkedSeriesIds = new Set<string>();
 
   for (const goal of params.visibleGoals) {
     const horizon: GoalHorizon = goal.horizon || (goal.unitId === 'org_koncern' && !goal.parentGoalId ? 'strategic' : 'annual');
@@ -359,58 +360,64 @@ export function runMatrixCompletenessChecks(params: {
         });
       }
 
-      // 5. Primary owners validation (missing or multiple primary owners)
-      const primaryOwners = params.kpiOwners.filter(
-        (o) => o.kpi === matchingSeries.id && o.strength === 2
-      );
-      if (primaryOwners.length === 0) {
-        checks.push({
-          id: `chk-owner-${matchingSeries.id}`,
-          code: 'missing_owner',
-          severity: 'warning',
-          entityType: 'kpi',
-          entityId: matchingSeries.id,
-          targetStep: 5,
-          messageEn: `${goal.title}: KPI lacks a primary accountable owner.`,
-          messageSv: `${goal.title}: KPI saknar primär ansvarig ägare.`,
-        });
-      } else if (primaryOwners.length > 1) {
-        checks.push({
-          id: `chk-multiowner-${matchingSeries.id}`,
-          code: 'multiple_primary_owners',
-          severity: 'error',
-          entityType: 'kpi',
-          entityId: matchingSeries.id,
-          targetStep: 5,
-          messageEn: `${goal.title}: ${primaryOwners.length} primary owners assigned (assign exactly one).`,
-          messageSv: `${goal.title}: ${primaryOwners.length} primära ägare valda (ange exakt en).`,
-        });
-      }
+      // Series-level checks (5 & 6) are evaluated once per unique KPI series to prevent
+      // duplicate React keys (e.g. chk-dev-*) and double-counting when multiple goals share a series.
+      if (!checkedSeriesIds.has(matchingSeries.id)) {
+        checkedSeriesIds.add(matchingSeries.id);
 
-      // 6. Performance deviation on active reporting period
-      const def = defById.get(matchingSeries.definitionId);
-      if (def) {
-        const st = evaluateKpiAtMonth(
-          {
-            values: matchingSeries.values,
-            targets: matchingSeries.targets,
-            direction: def.direction,
-            tolerance: def.tolerance,
-            unit: def.unit,
-          },
-          params.activeMonthIndex
+        // 5. Primary owners validation (missing or multiple primary owners)
+        const primaryOwners = params.kpiOwners.filter(
+          (o) => o.kpi === matchingSeries.id && o.strength === 2
         );
-        if (st.label === 'Off track' || st.label === 'At risk') {
+        if (primaryOwners.length === 0) {
           checks.push({
-            id: `chk-dev-${matchingSeries.id}`,
-            code: 'kpi_deviation',
-            severity: st.label === 'Off track' ? 'error' : 'warning',
+            id: `chk-owner-${matchingSeries.id}`,
+            code: 'missing_owner',
+            severity: 'warning',
             entityType: 'kpi',
             entityId: matchingSeries.id,
-            targetStep: 4,
-            messageEn: `${def.name} (${unit?.name || ''}): ${st.actual} ${def.unit} vs target ${st.target} ${def.unit} (${st.label}).`,
-            messageSv: `${def.name} (${unit?.name || ''}): ${st.actual} ${def.unit} mot mål ${st.target} ${def.unit} (${st.label === 'Off track' ? 'Avvikelse' : 'I riskzon'}).`,
+            targetStep: 5,
+            messageEn: `${goal.title}: KPI lacks a primary accountable owner.`,
+            messageSv: `${goal.title}: KPI saknar primär ansvarig ägare.`,
           });
+        } else if (primaryOwners.length > 1) {
+          checks.push({
+            id: `chk-multiowner-${matchingSeries.id}`,
+            code: 'multiple_primary_owners',
+            severity: 'error',
+            entityType: 'kpi',
+            entityId: matchingSeries.id,
+            targetStep: 5,
+            messageEn: `${goal.title}: ${primaryOwners.length} primary owners assigned (assign exactly one).`,
+            messageSv: `${goal.title}: ${primaryOwners.length} primära ägare valda (ange exakt en).`,
+          });
+        }
+
+        // 6. Performance deviation on active reporting period
+        const def = defById.get(matchingSeries.definitionId);
+        if (def) {
+          const st = evaluateKpiAtMonth(
+            {
+              values: matchingSeries.values,
+              targets: matchingSeries.targets,
+              direction: def.direction,
+              tolerance: def.tolerance,
+              unit: def.unit,
+            },
+            params.activeMonthIndex
+          );
+          if (st.label === 'Off track' || st.label === 'At risk') {
+            checks.push({
+              id: `chk-dev-${matchingSeries.id}`,
+              code: 'kpi_deviation',
+              severity: st.label === 'Off track' ? 'error' : 'warning',
+              entityType: 'kpi',
+              entityId: matchingSeries.id,
+              targetStep: 4,
+              messageEn: `${def.name} (${unit?.name || ''}): ${st.actual} ${def.unit} vs target ${st.target} ${def.unit} (${st.label}).`,
+              messageSv: `${def.name} (${unit?.name || ''}): ${st.actual} ${def.unit} mot mål ${st.target} ${def.unit} (${st.label === 'Off track' ? 'Avvikelse' : 'I riskzon'}).`,
+            });
+          }
         }
       }
     }

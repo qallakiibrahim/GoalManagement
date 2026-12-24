@@ -4,11 +4,12 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  Info,
   Loader2,
   Plus,
   ShieldAlert,
 } from 'lucide-react';
-import { ASSIGNED_DEPARTMENT, ASSIGNED_SITE } from '../../types/safeqms';
+import { formatPeriodLabel } from '../../domain/reportingPeriod';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   InjectedHierarchyData,
@@ -614,6 +615,8 @@ const LegacyBasicWorkView: React.FC = () => {
   const {
     activeRole,
     enabledModules,
+    year,
+    reportingMonth,
     goals,
     kpis,
     initiatives,
@@ -628,7 +631,12 @@ const LegacyBasicWorkView: React.FC = () => {
   const [failedTaskIds, setFailedTaskIds] = useState<Record<string, boolean>>({});
 
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const currentMonthIdx = useMemo(() => new Date().getMonth(), []);
+  const fallbackMonthIdx = useMemo(() => new Date().getMonth(), []);
+  const currentMonthIdx = reportingMonth ?? fallbackMonthIdx;
+  const activePeriodLabel = useMemo(
+    () => formatPeriodLabel(year || String(new Date().getFullYear()), currentMonthIdx, lang, false),
+    [year, currentMonthIdx, lang]
+  );
 
   const canCreatePulseCard = enabledModules.dailyBoard && activeRole !== 'Auditor';
 
@@ -659,9 +667,10 @@ const LegacyBasicWorkView: React.FC = () => {
         kpis,
         initiatives,
         currentMonthIdx,
+        activePlanYear: year,
         lang,
       }),
-    [goals, kpis, initiatives, currentMonthIdx, lang]
+    [goals, kpis, initiatives, currentMonthIdx, year, lang]
   );
 
   const handleCompleteTask = async (taskId: string) => {
@@ -685,14 +694,14 @@ const LegacyBasicWorkView: React.FC = () => {
 
   return (
     <div className="max-w-4xl space-y-8">
-      {/* Header: plain title, assigned context, contextual New Pulse Card only when module & permissions allow */}
+      {/* Header: plain title, honest legacy scope context, contextual New Pulse Card only when module & permissions allow */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
             {t('My Work', 'Mitt arbete')}
           </h1>
-          <p className="text-sm text-[var(--muted)]">
-            {tScope(ASSIGNED_DEPARTMENT)} · {tScope(ASSIGNED_SITE)}
+          <p className="text-sm text-[var(--muted)]" data-testid="basic-work-legacy-subtitle">
+            {t('Shared workspace · Role-filtered view', 'Delad arbetsyta · Rollfiltrerad vy')}
           </p>
         </div>
 
@@ -706,6 +715,22 @@ const LegacyBasicWorkView: React.FC = () => {
             <span>{t('New pulse card', 'Nytt pulskort')}</span>
           </button>
         )}
+      </div>
+
+      <div
+        data-testid="basicwork-unverified-scope-notice"
+        className="rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs text-[var(--ink)] flex items-start gap-2.5"
+      >
+        <Info className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <strong className="font-semibold">
+            {t('Unit scope note:', 'Enhetsavgränsning:')}
+          </strong>{' '}
+          {t(
+            'This legacy shared workspace does not yet verify individual member unit IDs. Shown items follow the workspace’s role filter rather than a verified personal department assignment.',
+            'Denna delade legacy-arbetsyta saknar ännu verifierad enhets-ID-koppling per medlem. Visade poster följer arbetsytans rollfilter och utgör inte en verifierad personlig avdelningstilldelning.'
+          )}
+        </p>
       </div>
 
       {/* Section 1: Att göra nu */}
@@ -845,7 +870,10 @@ const LegacyBasicWorkView: React.FC = () => {
               {t(
                 'Approved goals that your tasks contribute to.',
                 'Godkända mål som ditt arbete bidrar till.'
-              )}
+              )}{' '}
+              <span className="font-semibold text-[var(--ink)]" data-testid="basic-goals-period">
+                · {t('Period', 'Period')}: {activePeriodLabel}
+              </span>
             </p>
           </div>
           {goalItems.length > 0 && (
@@ -870,10 +898,11 @@ const LegacyBasicWorkView: React.FC = () => {
               {goalItems.map((g) => (
                 <li
                   key={g.id}
-                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  data-testid={`basic-goal-row-${g.id}`}
+                  className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="text-sm font-medium text-[var(--ink)] leading-snug">
+                    <div className="text-sm font-medium text-[var(--ink)] leading-snug break-words">
                       {g.title}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)]">
@@ -885,20 +914,42 @@ const LegacyBasicWorkView: React.FC = () => {
                         </>
                       )}
                     </div>
+                    {g.comparisonDetail && (
+                      <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                        {g.comparisonDetail}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 shrink-0 text-xs">
-                    {(g.actual !== null || g.target !== null) && (
-                      <span className="tabular-nums text-[var(--muted)]">
-                        {g.actual !== null
-                          ? `${t('Actual', 'Utfall')} ${g.actual}${g.unit ? ` ${g.unit}` : ''}`
-                          : t('No result yet', 'Inget utfall ännu')}
-                        {g.target !== null
-                          ? ` / ${t('Target', 'Mål')} ${g.target}${g.unit ? ` ${g.unit}` : ''}`
-                          : ''}
-                      </span>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0 text-xs">
+                    {!g.comparable && g.comparisonIssue && g.comparisonIssue !== 'no_kpi' ? (
+                      g.target !== null && (
+                        <span className="tabular-nums text-[var(--muted)]">
+                          {t('Target', 'Mål')} {g.target}
+                          {g.unit ? ` ${g.unit}` : ''}
+                        </span>
+                      )
+                    ) : !g.kpiId ? (
+                      g.target !== null && (
+                        <span className="tabular-nums text-[var(--muted)]">
+                          {t('Target', 'Mål')} {g.target}
+                          {g.unit ? ` ${g.unit}` : ''}
+                        </span>
+                      )
+                    ) : (
+                      (g.actual !== null || g.target !== null) && (
+                        <span className="tabular-nums text-[var(--muted)]" data-testid={`basic-goal-metrics-${g.id}`}>
+                          {g.actual !== null
+                            ? `${t('Actual', 'Utfall')} ${g.actual}${g.unit ? ` ${g.unit}` : ''}`
+                            : t('Not measured', 'Ej mätt')}
+                          {g.target !== null
+                            ? ` / ${t('Target', 'Mål')} ${g.target}${g.unit ? ` ${g.unit}` : ''}`
+                            : ''}
+                          {g.periodLabel ? ` (${g.periodLabel})` : ''}
+                        </span>
+                      )
                     )}
-                    <span className={goalToneClass(g.statusTone)}>
+                    <span data-testid={`basic-goal-status-${g.id}`} className={goalToneClass(g.statusTone)}>
                       {g.statusText}
                     </span>
                     {g.canReportKpi && g.reportActionLabel && (

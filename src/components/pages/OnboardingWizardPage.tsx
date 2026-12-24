@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   BookOpen,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   ClipboardCheck,
   ExternalLink,
@@ -25,226 +27,373 @@ import {
   PulseCard,
   SqdcMatrix,
   WorkspaceModuleKey,
-  formatRoleLabel,
 } from '../../types/safeqms';
 import { isRouteEnabled } from '../../domain/moduleConfig';
+import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useWalkthrough } from '../../context/WalkthroughContext';
 import {
   cbCanAct,
   computeKpiStatus,
-  goalById,
   goalPlanCheck,
   kpiById,
   leadershipRole,
   permittedParents,
   roleCan,
 } from '../../domain/syncEngine';
+import { buildReadOnlyMatrixChecks } from '../../domain/sharedHierarchyBridge';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { WorkspaceStarterModal } from '../ui/WorkspaceStarterModal';
 import { ApprovalSnapshotDiff } from '../ui/XMatrixEditorPanel';
 
+export const ONBOARDING_STEP1_CONFIRMED_KEY = 'safeqms_onboarding_step1_confirmed_v1';
+
+function loadStep1ConfirmedMap(): Record<string, boolean> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(ONBOARDING_STEP1_CONFIRMED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const clean: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof k === 'string' && v === true) clean[k] = true;
+      }
+      return clean;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStep1ConfirmedMap(map: Record<string, boolean>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(ONBOARDING_STEP1_CONFIRMED_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage failures in restricted contexts
+  }
+}
+
+type OnboardingPhaseId = 1 | 2 | 3 | 4;
+
+interface OnboardingPhaseDef {
+  id: OnboardingPhaseId;
+  titleEn: string;
+  titleSv: string;
+  subtitleEn: string;
+  subtitleSv: string;
+}
+
+const ONBOARDING_PHASES: OnboardingPhaseDef[] = [
+  {
+    id: 1,
+    titleEn: 'Get Started',
+    titleSv: 'Kom igång',
+    subtitleEn: 'Workspace & first KPI',
+    subtitleSv: 'Grundinställningar & första KPI',
+  },
+  {
+    id: 2,
+    titleEn: 'Set Goals',
+    titleSv: 'Sätt mål',
+    subtitleEn: 'Strategy, cascade & approval',
+    subtitleSv: 'Strategi, nedbrytning & godkännande',
+  },
+  {
+    id: 3,
+    titleEn: 'Execute',
+    titleSv: 'Genomför',
+    subtitleEn: 'Initiatives, matrix & daily work',
+    subtitleSv: 'Initiativ, matris & dagligt arbete',
+  },
+  {
+    id: 4,
+    titleEn: 'Follow Up',
+    titleSv: 'Följ upp',
+    subtitleEn: 'KPI actuals, PDCA & ISO review',
+    subtitleSv: 'KPI-utfall, PDCA & ledningens genomgång',
+  },
+];
+
 interface OnboardingStepDef {
   step: number;
-  code: string;
-  group: string;
-  title: string;
-  shortTitle: string;
+  phase: OnboardingPhaseId;
+  titleEn: string;
+  titleSv: string;
+  shortTitleEn: string;
+  shortTitleSv: string;
   moduleKeys: WorkspaceModuleKey[];
-  moduleName: string;
+  moduleNameEn: string;
+  moduleNameSv: string;
   targetRoute: AppRoute;
   sopChapter: number;
-  whyNow: string;
-  responsible: string;
-  moduleInstruction: string;
+  whyNowEn: string;
+  whyNowSv: string;
+  responsibleEn: string;
+  responsibleSv: string;
+  moduleInstructionEn: string;
+  moduleInstructionSv: string;
 }
 
 const ONBOARDING_STEPS: OnboardingStepDef[] = [
   {
     step: 1,
-    code: 'STEG 01',
-    group: 'Grund & Mätning',
-    title: 'Arbetsyta, Scope & Teamroller',
-    shortTitle: 'Arbetsyta & Team',
+    phase: 1,
+    titleEn: 'Confirm Workspace, Scope & Team',
+    titleSv: 'Bekräfta arbetsyta, scope & team',
+    shortTitleEn: 'Workspace & Team',
+    shortTitleSv: 'Arbetsyta & Team',
     moduleKeys: ['core'],
-    moduleName: 'Team & Workspace Settings',
+    moduleNameEn: 'Team & Settings',
+    moduleNameSv: 'Team & Inställningar',
     targetRoute: 'settings',
     sopChapter: 1,
-    whyNow:
-      'Börja med en ren kundarbetsyta (eller bekräfta din befintliga), sätt planeringshorisont (t.ex. 2027) och kontrollera ISO-katalog samt användarroller innan några mål skapas.',
-    responsible: 'Administrator',
-    moduleInstruction: 'Granska arbetsytans medlemmar, roller (6 nivåer) och ISO-katalog i Settings.',
+    whyNowEn:
+      'Confirm the active workspace, planning year, starting scope, and team access before creating KPIs and goals.',
+    whyNowSv:
+      'Bekräfta aktiv arbetsyta, planeringsår, start-scope och teamets behörigheter innan du skapar KPI:er och mål.',
+    responsibleEn: 'Administrator',
+    responsibleSv: 'Administratör',
+    moduleInstructionEn: 'Review workspace members, roles, and ISO standards in Settings.',
+    moduleInstructionSv: 'Granska arbetsytans medlemmar, roller och ISO-standarder i Inställningar.',
   },
   {
     step: 2,
-    code: 'STEG 02',
-    group: 'Grund & Mätning',
-    title: 'Skapa första mätbara KPI:n',
-    shortTitle: 'Första KPI:n',
+    phase: 1,
+    titleEn: 'Create Your First Measurable KPI',
+    titleSv: 'Skapa första mätbara KPI:n',
+    shortTitleEn: 'First KPI',
+    shortTitleSv: 'Första KPI:n',
     moduleKeys: ['core'],
-    moduleName: 'KPIs & Bowling Chart',
+    moduleNameEn: 'KPIs & Bowling Chart',
+    moduleNameSv: 'KPI & Bowling Chart',
     targetRoute: 'kpis',
     sopChapter: 8,
-    whyNow:
-      'Enligt modularkitekturen och ISO 6.2 måste varje strategiskt mål kopplas till en mätbar KPI. Genom att skapa din första KPI nu kan du länka den direkt i Steg 3.',
-    responsible: 'Administrator / General director / QMS auditor',
-    moduleInstruction: 'Verifiera din nyskapade KPI-serie och dess 12-månaders målbana i Bowling Chart.',
+    whyNowEn:
+      'Every goal needs a clear measurable indicator (ISO 6.2). Create your first KPI now so you can link it directly in Step 3.',
+    whyNowSv:
+      'Varje mål behöver ett mätbart nyckeltal (ISO 6.2). Skapa din första KPI nu så kan du koppla den direkt i Steg 3.',
+    responsibleEn: 'Administrator / General director / QMS auditor',
+    responsibleSv: 'Administratör / VD / Kvalitetschef',
+    moduleInstructionEn: 'Review your KPI definition and monthly target plan in KPIs & Bowling Chart.',
+    moduleInstructionSv: 'Granska din KPI-definition och månadsplan i KPI & Bowling Chart.',
   },
   {
     step: 3,
-    code: 'STEG 03',
-    group: 'Nivå 1 · Strategisk styrning',
-    title: 'Skapa strategiskt toppmål (Organization) + ISO 6.2',
-    shortTitle: 'Strategiskt toppmål',
+    phase: 2,
+    titleEn: 'Set Organization Strategic Goal (ISO 6.2)',
+    titleSv: 'Skapa strategiskt toppmål (ISO 6.2)',
+    shortTitleEn: 'Strategic Goal',
+    shortTitleSv: 'Strategiskt toppmål',
     moduleKeys: ['core'],
-    moduleName: 'Strategic Pillars',
+    moduleNameEn: 'Strategic Pillars',
+    moduleNameSv: 'Strategiska pelare',
     targetRoute: 'pillars',
     sopChapter: 2,
-    whyNow:
-      'Toppmålet på Organization-nivå (3–5 år) är roten i hela målhierarkin. Fyll i samtliga ISO 6.2-planeringsfält direkt så målet blir ISO Ready från start.',
-    responsible: 'Administrator / General director / QMS auditor',
-    moduleInstruction: 'Inspektera ditt strategiska toppmål bland Strategic Pillars.',
+    whyNowEn:
+      'The organization-level multi-year goal anchors your entire goal tree. Complete the ISO 6.2 planning fields so it is audit-ready from day one.',
+    whyNowSv:
+      'Toppmålet på organisationsnivå (flerårigt) är roten i hela målträdet. Fyll i ISO 6.2-fälten så blir målet komplett från start.',
+    responsibleEn: 'Administrator / General director / QMS auditor',
+    responsibleSv: 'Administratör / VD / Kvalitetschef',
+    moduleInstructionEn: 'Inspect your top-level goal under Strategic Pillars.',
+    moduleInstructionSv: 'Inspektera ditt strategiska toppmål under Strategiska pelare.',
   },
   {
     step: 4,
-    code: 'STEG 04',
-    group: 'Nivå 1 · Strategisk styrning',
-    title: 'Bryt ner i Goal Cascade (Site → Department)',
-    shortTitle: 'Goal Cascade',
+    phase: 2,
+    titleEn: 'Break Down Goals (Site → Department)',
+    titleSv: 'Bryt ner mål (Anläggning → Avdelning)',
+    shortTitleEn: 'Goal Cascade',
+    shortTitleSv: 'Målnedbrytning',
     moduleKeys: ['core'],
-    moduleName: 'Goal Cascade',
+    moduleNameEn: 'Goal Cascade',
+    moduleNameSv: 'Målnedbrytning',
     targetRoute: 'cascade',
     sopChapter: 3,
-    whyNow:
-      'Strategi blir bara verklighet när den bryts ner i tre nivåer: Organization → Site → Department via Primary Parent Goal.',
-    responsible: 'General director / Site & Department director',
-    moduleInstruction: 'Kontrollera det kompletta 3-nivåträdet (Organization → Site → Department) i Goal Cascade.',
+    whyNowEn:
+      'Turn strategy into clear annual site and department goals connected to their parent goal.',
+    whyNowSv:
+      'Gör strategin konkret genom att bryta ner den i årliga anläggnings- och avdelningsmål kopplade till överordnat mål.',
+    responsibleEn: 'General director / Department director',
+    responsibleSv: 'VD / Avdelningschef',
+    moduleInstructionEn: 'Check the 3-level goal hierarchy in Goal Cascade.',
+    moduleInstructionSv: 'Kontrollera 3-nivåträdet i Målnedbrytning.',
   },
   {
     step: 5,
-    code: 'STEG 05',
-    group: 'Nivå 1 · Strategisk styrning',
-    title: 'Catchball-förhandling & Formellt godkännande',
-    shortTitle: 'Catchball & Approval',
+    phase: 2,
+    titleEn: 'Align via Catchball & Formal Approval',
+    titleSv: 'Förankra via Catchball & formellt godkännande',
+    shortTitleEn: 'Catchball & Approval',
+    shortTitleSv: 'Catchball & Godkännande',
     moduleKeys: ['catchball', 'approvals'],
-    moduleName: 'Catchball & Formal Approvals',
+    moduleNameEn: 'Catchball & Approvals',
+    moduleNameSv: 'Catchball & Godkännanden',
     targetRoute: 'approvals',
     sopChapter: 5,
-    whyNow:
-      'Mål på Site- och Department-nivå ska förankras genom tvåvägsdialog (Catchball) innan de formellt godkänns i Approvals. Först när ett mål är Approved blir det officiellt för Basic user.',
-    responsible: 'Department director + General director / QMS auditor',
-    moduleInstruction: 'Granska Catchball-historik, revisionsspår och godkännandekön i Formal Approvals.',
+    whyNowEn:
+      'Site and department goals are aligned through two-way Catchball before formal approval. Once approved, they become official for all teams.',
+    whyNowSv:
+      'Anläggnings- och avdelningsmål förankras via Catchball innan formellt godkännande. Först när ett mål är godkänt blir det officiellt för teamen.',
+    responsibleEn: 'Department director + General director / QMS auditor',
+    responsibleSv: 'Avdelningschef + VD / Kvalitetschef',
+    moduleInstructionEn: 'Review Catchball history and pending approvals in Formal Approvals.',
+    moduleInstructionSv: 'Granska Catchball-historik och väntande godkännanden i Godkännanden.',
   },
   {
     step: 6,
-    code: 'STEG 06',
-    group: 'Nivå 2 · Taktiskt genomförande',
-    title: 'Skapa förbättringsinitiativ & SQDC-prioritering',
-    shortTitle: 'Initiativ & SQDC',
+    phase: 3,
+    titleEn: 'Create Improvement Initiative & SQDC Priority',
+    titleSv: 'Skapa förbättringsinitiativ & SQDC-prioritet',
+    shortTitleEn: 'Initiatives & SQDC',
+    shortTitleSv: 'Initiativ & SQDC',
     moduleKeys: ['core'],
-    moduleName: 'Initiatives & Projects',
+    moduleNameEn: 'Initiatives & Projects',
+    moduleNameSv: 'Initiativ & Projekt',
     targetRoute: 'projects',
     sopChapter: 6,
-    whyNow:
-      'Ett mål utan konkreta initiativ är bara en önskan. Här skapar du "Hur:et" kopplat till ett mål, prioriterar enligt SQDC (Safety, Quality, Delivery, Cost) och flaggar ev. TOC-flaskhals.',
-    responsible: 'General director / Department director',
-    moduleInstruction: 'Se ditt initiativ, SQDC-poäng och flaskhalsmarkering under Initiatives & Projects.',
+    whyNowEn:
+      'Link concrete improvement actions to your goal, prioritize across Safety, Quality, Delivery, and Cost (SQDC), and flag any bottleneck.',
+    whyNowSv:
+      'Koppla konkreta förbättringsinitiativ till målet, prioritera enligt SQDC (Säkerhet, Kvalitet, Leverans, Kostnad) och markera ev. flaskhals.',
+    responsibleEn: 'General director / Department director',
+    responsibleSv: 'VD / Avdelningschef',
+    moduleInstructionEn: 'Review your initiative and SQDC priority in Initiatives & Projects.',
+    moduleInstructionSv: 'Se ditt initiativ och SQDC-prioritering i Initiativ & Projekt.',
   },
   {
     step: 7,
-    code: 'STEG 07',
-    group: 'Nivå 2 · Taktiskt genomförande',
-    title: 'Koppla ihop 360° X-Matrix (Initiativ ↔ KPI ↔ Ägare)',
-    shortTitle: '360° X-Matrix',
+    phase: 3,
+    titleEn: 'Connect X-Matrix (Initiative ↔ KPI ↔ Owner)',
+    titleSv: 'Koppla X-matris (Initiativ ↔ KPI ↔ Ägare)',
+    shortTitleEn: 'X-Matrix Links',
+    shortTitleSv: 'X-matris-koppling',
     moduleKeys: ['xMatrix'],
-    moduleName: 'Hoshin 360° X-Matrix',
+    moduleNameEn: 'X-Matrix · Goal Planning',
+    moduleNameSv: 'X-matris · Målsättning',
     targetRoute: 'matrix',
     sopChapter: 4,
-    whyNow:
-      'X-Matrix binder ihop Strategi → Årsmål → Initiativ → KPI → Tvärfunktionell ägare på en enda översikt så att inga strategiska glapp uppstår.',
-    responsible: 'Administrator / General director / QMS auditor',
-    moduleInstruction: 'Klicka på en nod i X-Matrix för att se hela din 360°-kedja lysa upp.',
+    whyNowEn:
+      'Connect each initiative to the KPIs it impacts and assign clear cross-functional KPI ownership so there are no blind spots.',
+    whyNowSv:
+      'Koppla varje initiativ till de KPI:er det påverkar och utse tydliga KPI-ägare så att inga strategiska glapp uppstår.',
+    responsibleEn: 'Administrator / General director / QMS auditor',
+    responsibleSv: 'Administratör / VD / Kvalitetschef',
+    moduleInstructionEn: 'Open X-Matrix to inspect the full Strategy → Goal → Initiative → KPI chain.',
+    moduleInstructionSv: 'Öppna X-matrisen för att se hela kedjan Strategi → Mål → Initiativ → KPI.',
   },
   {
     step: 8,
-    code: 'STEG 08',
-    group: 'Nivå 2 · Taktiskt genomförande',
-    title: 'Project A3, 5-Why & Konkreta Project Tasks',
-    shortTitle: 'Project A3 & Tasks',
+    phase: 3,
+    titleEn: 'Plan Project A3, 5-Why & Concrete Tasks',
+    titleSv: 'Planera Projekt A3, 5-Why & uppgifter',
+    shortTitleEn: 'Project A3 & Tasks',
+    shortTitleSv: 'Projekt A3 & Uppgifter',
     moduleKeys: ['core'],
-    moduleName: 'Project A3 & 5-Why',
+    moduleNameEn: 'Project A3 & Tasks',
+    moduleNameSv: 'Projekt A3 & Uppgifter',
     targetRoute: 'projects',
     sopChapter: 6,
-    whyNow:
-      'Under initiativet dokumenterar teamet rotårsaken med A3/5-Why och bryter ner åtgärden i konkreta Project Tasks. När tasks bockas av räknas projekt- och initiativprocenten upp automatiskt.',
-    responsible: 'Department director / Project Leader',
-    moduleInstruction: 'Öppna Project A3-bladet och granska 5-Why samt projektuppgifterna.',
+    whyNowEn:
+      'Document root causes with A3/5-Why and break work into concrete tasks. Completing tasks automatically rolls up progress.',
+    whyNowSv:
+      'Dokumentera rotorsak med A3/5-Why och bryt ner i konkreta uppgifter. När uppgifter klarmarkeras räknas framsteget upp automatiskt.',
+    responsibleEn: 'Department director / Project Leader',
+    responsibleSv: 'Avdelningschef / Projektledare',
+    moduleInstructionEn: 'Open your Project A3 to review 5-Why analysis and project tasks.',
+    moduleInstructionSv: 'Öppna Projekt A3 för att granska 5-Why och projektuppgifter.',
   },
   {
     step: 9,
-    code: 'STEG 09',
-    group: 'Nivå 3 · Daglig drift',
-    title: 'Aktivera Daily Board (Safety Cross & Pulse Card)',
-    shortTitle: 'Daily Board Tier 1–3',
+    phase: 3,
+    titleEn: 'Activate Daily Board (Safety Cross & Pulse Card)',
+    titleSv: 'Aktivera Daglig styrning (Safety Cross & Pulskort)',
+    shortTitleEn: 'Daily Board',
+    shortTitleSv: 'Daglig styrning',
     moduleKeys: ['dailyBoard'],
-    moduleName: 'Daily Management Board',
+    moduleNameEn: 'Daily Management Board',
+    moduleNameSv: 'Daglig styrning',
     targetRoute: 'daily',
     sopChapter: 7,
-    whyNow:
-      'Daglig styrning kopplar strategi till dagens skift. Logga dagens status i Safety Cross och skapa första Kanban Pulse Card så teamet jobbar med avvikelser direkt.',
-    responsible: 'Alla roller (Team Leader / Department director)',
-    moduleInstruction: 'Testa Safety Cross och dra-och-släpp på Kanban-korten i Daily Board Tier 1–3.',
+    whyNowEn:
+      'Connect strategy to daily operations by logging today’s Safety Cross status and adding your first Daily Pulse Card.',
+    whyNowSv:
+      'Koppla strategi till dagens skift genom att logga dagens status i Safety Cross och skapa första pulskortet.',
+    responsibleEn: 'All operational roles',
+    responsibleSv: 'Alla operativa roller',
+    moduleInstructionEn: 'Test Safety Cross and Kanban pulse cards on Daily Board.',
+    moduleInstructionSv: 'Testa Safety Cross och pulskort på Daglig styrning.',
   },
   {
     step: 10,
-    code: 'STEG 10',
-    group: 'Nivå 4 · Uppföljning & ISO',
-    title: 'Registrera KPI-utfall i Bowling Chart',
-    shortTitle: 'KPI-utfall',
+    phase: 4,
+    titleEn: 'Log KPI Actuals in Bowling Chart',
+    titleSv: 'Rapportera KPI-utfall i Bowling Chart',
+    shortTitleEn: 'KPI Actuals',
+    shortTitleSv: 'KPI-utfall',
     moduleKeys: ['core'],
-    moduleName: 'KPIs & Bowling Chart',
+    moduleNameEn: 'KPIs & Bowling Chart',
+    moduleNameSv: 'KPI & Bowling Chart',
     targetRoute: 'kpis',
     sopChapter: 8,
-    whyNow:
-      'Projektprocent (%) visar att åtgärder utförts — men KPI-utfallet i Bowling Chart visar om åtgärden faktiskt gav resultat och räknar automatiskt ut On track / At risk / Off track.',
-    responsible: 'General director / Department director / QMS auditor',
-    moduleInstruction: 'Granska trendkurvan och färgkodningen per månad i 12-månaders Bowling Chart.',
+    whyNowEn:
+      'Task progress shows activity — monthly KPI actuals verify whether your actions delivered measurable results.',
+    whyNowSv:
+      'Uppgiftsprocent visar aktivitet — månadsvisa KPI-utfall visar om åtgärderna faktiskt gav önskat resultat.',
+    responsibleEn: 'General director / Department director / QMS auditor',
+    responsibleSv: 'VD / Avdelningschef / Kvalitetschef',
+    moduleInstructionEn: 'Inspect the 12-month trend and color coding in Bowling Chart.',
+    moduleInstructionSv: 'Granska 12-månaderstrenden och färgkodningen i Bowling Chart.',
   },
   {
     step: 11,
-    code: 'STEG 11',
-    group: 'Nivå 4 · Uppföljning & ISO',
-    title: 'Dokumentera PDCA Review & Åtgärdsbeslut',
-    shortTitle: 'PDCA Review',
+    phase: 4,
+    titleEn: 'Document PDCA Review & Decisions',
+    titleSv: 'Dokumentera PDCA-uppföljning & beslut',
+    shortTitleEn: 'PDCA Review',
+    shortTitleSv: 'PDCA-uppföljning',
     moduleKeys: ['pdca'],
-    moduleName: 'PDCA Reviews',
+    moduleNameEn: 'PDCA Reviews',
+    moduleNameSv: 'PDCA-uppföljning',
     targetRoute: 'reviews',
     sopChapter: 9,
-    whyNow:
-      'När en KPI avviker eller vid månadens uppföljning skapar ledningen en formell PDCA Review med spårbara beslut, ansvarig och slutdatum — det skapar en obruten förbättringsloop.',
-    responsible: 'General director / QMS auditor / Department director',
-    moduleInstruction: 'Granska Exception Queue och dina dokumenterade PDCA-beslut.',
+    whyNowEn:
+      'When a KPI deviates or at monthly follow-up, record a PDCA review with accountable corrective decisions and due dates.',
+    whyNowSv:
+      'Vid KPI-avvikelse eller månadsuppföljning skapar ledningen en PDCA-genomgång med spårbara beslut, ansvarig och datum.',
+    responsibleEn: 'General director / Department director / QMS auditor',
+    responsibleSv: 'VD / Avdelningschef / Kvalitetschef',
+    moduleInstructionEn: 'Review active exceptions and recorded PDCA decisions.',
+    moduleInstructionSv: 'Granska avvikelser och dokumenterade PDCA-beslut.',
   },
   {
     step: 12,
-    code: 'STEG 12',
-    group: 'Nivå 4 · Uppföljning & ISO',
-    title: 'Management Review (ISO 9.3) & Audit Evidence Pack',
-    shortTitle: 'ISO & Audit Evidence',
+    phase: 4,
+    titleEn: 'Management Review (ISO 9.3) & Audit Pack',
+    titleSv: 'Ledningens genomgång (ISO 9.3) & Revisionspaket',
+    shortTitleEn: 'ISO & Audit Pack',
+    shortTitleSv: 'ISO & Revision',
     moduleKeys: ['iso'],
-    moduleName: 'Management Review & Audit Pack',
+    moduleNameEn: 'Management Review & Audit Pack',
+    moduleNameSv: 'Ledningens genomgång & Revisionspaket',
     targetRoute: 'management',
     sopChapter: 10,
-    whyNow:
-      'Avsluta och slut cirkeln: sammanställ ledningsgenomgången (ISO 9.3), verifiera ISO 6.2-komplettheten och exportera ett komplett revisionsunderlag i Audit Evidence Pack.',
-    responsible: 'General director / QMS auditor / Auditor',
-    moduleInstruction: 'Granska Management Review-sammanfattningen och exportera Audit Evidence Pack.',
+    whyNowEn:
+      'Close the loop by generating a Management Review summary (ISO 9.3) and reviewing your exportable Audit Evidence Pack.',
+    whyNowSv:
+      'Slut cirkeln genom att sammanställa ledningens genomgång (ISO 9.3) och granska revisionsunderlaget i Revisionspaketet.',
+    responsibleEn: 'General director / QMS auditor / Auditor',
+    responsibleSv: 'VD / Kvalitetschef / Revisor',
+    moduleInstructionEn: 'Review your Management Review summary and Audit Evidence Pack.',
+    moduleInstructionSv: 'Granska ledningens genomgång och exportera Revisionspaketet.',
   },
 ];
 
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Maj', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dec'];
-
 export const OnboardingWizardPage: React.FC = () => {
+  const { lang, t, tMonth, tRole, tScope, tStatus } = useLanguage();
   const {
     activeWorkspace,
     workspaces,
@@ -254,6 +403,7 @@ export const OnboardingWizardPage: React.FC = () => {
     members,
     scope,
     year,
+    reportingMonth,
     setScope,
     setYear,
     actualRole,
@@ -276,7 +426,6 @@ export const OnboardingWizardPage: React.FC = () => {
     isoStandards,
     navigate,
     switchWorkspace,
-    createBlankWorkspace,
     createKpi,
     saveGoal,
     submitGoal,
@@ -302,14 +451,21 @@ export const OnboardingWizardPage: React.FC = () => {
 
   const { setOnboardingBanner } = useWalkthrough();
 
+  const workspaceId = activeWorkspace?.id || '';
+  const [step1ConfirmedMap, setStep1ConfirmedMap] = useState<Record<string, boolean>>(() =>
+    loadStep1ConfirmedMap()
+  );
+  const step1ConfirmedForWorkspace = Boolean(workspaceId && step1ConfirmedMap[workspaceId]);
+
   const [activeStep, setActiveStep] = useState<number>(1);
-  const [step1Confirmed, setStep1Confirmed] = useState<boolean>(false);
   const [busy, setBusy] = useState(false);
   const [showInactiveSteps, setShowInactiveSteps] = useState(false);
+  const [showAllStepsDrawer, setShowAllStepsDrawer] = useState(false);
+  const [showStepDetails, setShowStepDetails] = useState(false);
   const [starterOpen, setStarterOpen] = useState(false);
-
-  // Step 1: Blank Workspace Creation
-  const [newCustomerName, setNewCustomerName] = useState('');
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const step2KpiInputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFocusStepRef = useRef(false);
 
   // Step 2: Create KPI
   const [kpiName, setKpiName] = useState('');
@@ -395,6 +551,16 @@ export const OnboardingWizardPage: React.FC = () => {
   const [decOwner, setDecOwner] = useState('Production Manager');
   const [decDue, setDecDue] = useState(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
 
+  const confirmStep1ForWorkspace = (wsId: string) => {
+    if (!wsId) return;
+    setStep1ConfirmedMap((prev) => {
+      if (prev[wsId]) return prev;
+      const next = { ...prev, [wsId]: true };
+      saveStep1ConfirmedMap(next);
+      return next;
+    });
+  };
+
   // Sync deep-link #onboarding/step-N
   useEffect(() => {
     if (!routeId) return;
@@ -411,6 +577,15 @@ export const OnboardingWizardPage: React.FC = () => {
   useEffect(() => {
     setOnboardingBanner(null);
   }, [setOnboardingBanner]);
+
+  // When switching workspaces, always return to Step 1 if the workspace is blank & unconfirmed
+  const isBlankWorkspace = goals.length === 0 && kpis.length === 0 && initiatives.length === 0;
+  useEffect(() => {
+    if (!workspaceId || routeId) return;
+    if (isBlankWorkspace && !step1ConfirmedMap[workspaceId]) {
+      setActiveStep(1);
+    }
+  }, [workspaceId, isBlankWorkspace, step1ConfirmedMap, routeId]);
 
   // Derived domain slices for automatic live verification
   const orgGoals = useMemo(() => goals.filter((g) => g.level === 'Organization'), [goals]);
@@ -438,6 +613,43 @@ export const OnboardingWizardPage: React.FC = () => {
     () => reviews.some((r) => /management review/i.test(r.title) || /management/i.test(r.source || '')),
     [reviews]
   );
+
+  // Separate data-quality & link-integrity check using the exact same bridge as X-Matrix
+  const dataQualityReport = useMemo(() => {
+    if (goals.length === 0 && kpis.length === 0) {
+      return { checks: [], errorCount: 0, warningCount: 0, totalCount: 0 };
+    }
+    const res = buildReadOnlyMatrixChecks({
+      workspaceId: workspaceId || 'shared',
+      workspaceName: activeWorkspace?.name || 'Workspace',
+      visibleGoals: goals,
+      visibleInitiatives: initiatives,
+      visibleKpis: kpis,
+      visibleRelations: relations,
+      visibleKpiOwners: kpiOwners,
+      visibleApprovals: approvals,
+      visibleReviews: reviews,
+      activeMonthIndex: reportingMonth ?? new Date().getMonth(),
+    });
+    const errorCount = res.checks.filter((c) => c.severity === 'error').length;
+    const warningCount = res.checks.filter((c) => c.severity === 'warning').length;
+    return {
+      checks: res.checks,
+      errorCount,
+      warningCount,
+      totalCount: res.checks.length,
+    };
+  }, [
+    workspaceId,
+    activeWorkspace?.name,
+    goals,
+    initiatives,
+    kpis,
+    relations,
+    kpiOwners,
+    approvals,
+    reviews,
+  ]);
 
   // Sync default selectors when workspace collections grow
   useEffect(() => {
@@ -489,11 +701,13 @@ export const OnboardingWizardPage: React.FC = () => {
     }
   }, [reviews, decRevId]);
 
-  // Live completion map for all 12 steps
+  // Honest completion map for all 12 steps:
+  // Step 1 on a blank workspace is NEVER auto-completed until explicitly confirmed for that workspace ID.
   const stepDoneMap = useMemo<Record<number, boolean>>(() => {
-    const isBlankCleanWs = activeWorkspace?.id.startsWith('ws_clean_') || false;
     return {
-      1: step1Confirmed || isBlankCleanWs || members.length > 1 || kpis.length > 0,
+      1: isBlankWorkspace
+        ? step1ConfirmedForWorkspace
+        : step1ConfirmedForWorkspace || kpis.length > 0 || goals.length > 0,
       2: kpis.length >= 1,
       3: orgGoals.some((g) => goalPlanCheck(g, kpis).ready),
       4: siteGoals.length >= 1 && deptGoals.length >= 1,
@@ -507,10 +721,10 @@ export const OnboardingWizardPage: React.FC = () => {
       12: hasMgmtReview && approvedGoals.length >= 1 && hasKpiActual,
     };
   }, [
-    activeWorkspace?.id,
-    step1Confirmed,
-    members.length,
+    isBlankWorkspace,
+    step1ConfirmedForWorkspace,
     kpis,
+    goals.length,
     orgGoals,
     siteGoals.length,
     deptGoals.length,
@@ -538,12 +752,12 @@ export const OnboardingWizardPage: React.FC = () => {
 
   const tierName =
     packageTier === 'base'
-      ? 'Bas'
+      ? t('Base', 'Bas')
       : packageTier === 'hoshin'
         ? 'Hoshin'
         : packageTier === 'enterprise'
           ? 'Enterprise ISO'
-          : 'Anpassad';
+          : t('Custom', 'Anpassad');
 
   useEffect(() => {
     if (!showInactiveSteps && !activeSteps.some((s) => s.step === activeStep) && activeSteps.length > 0) {
@@ -559,6 +773,8 @@ export const OnboardingWizardPage: React.FC = () => {
     activeSteps.length > 0 ? Math.round((completedCount / activeSteps.length) * 100) : 0;
   const firstIncompleteStep =
     activeSteps.find((s) => !stepDoneMap[s.step])?.step || activeSteps[activeSteps.length - 1]?.step || 1;
+  const firstIncompleteDef =
+    activeSteps.find((s) => s.step === firstIncompleteStep) || activeSteps[0] || ONBOARDING_STEPS[0];
 
   const currentStepDef =
     visibleSteps.find((s) => s.step === activeStep) ||
@@ -568,21 +784,36 @@ export const OnboardingWizardPage: React.FC = () => {
   const currentVisibleIdx = visibleSteps.findIndex((s) => s.step === currentStepDef.step);
   const currentStepEnabled = isStepActive(currentStepDef);
 
-  const isBlankWorkspace = goals.length === 0 && kpis.length === 0 && initiatives.length === 0;
   const canLeadWrite = activeRole === 'Administratör' || leadershipRole(activeRole);
   const canGoalCreate = roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
   const canApprove = roleCan(activeRole, 'approve', null, { goals, initiatives });
 
+  const stepTitle = (s: OnboardingStepDef) => (lang === 'en' ? s.titleEn : s.titleSv);
+  const stepShort = (s: OnboardingStepDef) => (lang === 'en' ? s.shortTitleEn : s.shortTitleSv);
+  const stepModuleName = (s: OnboardingStepDef) => (lang === 'en' ? s.moduleNameEn : s.moduleNameSv);
+  const stepWhyNow = (s: OnboardingStepDef) => (lang === 'en' ? s.whyNowEn : s.whyNowSv);
+  const stepResponsible = (s: OnboardingStepDef) => (lang === 'en' ? s.responsibleEn : s.responsibleSv);
+  const stepModuleInstruction = (s: OnboardingStepDef) =>
+    lang === 'en' ? s.moduleInstructionEn : s.moduleInstructionSv;
+  const phaseTitle = (p: OnboardingPhaseDef) => (lang === 'en' ? p.titleEn : p.titleSv);
+  const phaseSubtitle = (p: OnboardingPhaseDef) => (lang === 'en' ? p.subtitleEn : p.subtitleSv);
+
   const openModuleWithHandHold = (route: AppRoute, id?: string) => {
     if (!isRouteEnabled(route, enabledModules)) {
-      toast('Den här modulen är avstängd i arbetsytan — aktivera den i Inställningar', 'info');
+      toast(
+        t(
+          'This module is disabled in the workspace — enable it in Settings',
+          'Den här modulen är avstängd i arbetsytan — aktivera den i Inställningar'
+        ),
+        'info'
+      );
       return;
     }
     setOnboardingBanner({
       step: currentStepDef.step,
       total: activeSteps.length,
-      title: currentStepDef.title,
-      instruction: currentStepDef.moduleInstruction,
+      title: stepTitle(currentStepDef),
+      instruction: stepModuleInstruction(currentStepDef),
     });
     navigate(route, id);
   };
@@ -593,21 +824,66 @@ export const OnboardingWizardPage: React.FC = () => {
     return Number.isFinite(n) ? n : fallback;
   };
 
-  const handleCreateBlankWs = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCustomerName.trim() || busy) return;
-    setBusy(true);
-    try {
-      const wsId = await createBlankWorkspace(newCustomerName);
-      if (wsId) {
-        setNewCustomerName('');
-        setStep1Confirmed(true);
-        setActiveStep(2);
-      }
-    } finally {
-      setBusy(false);
-    }
+  const moveToStepAndFocus = (nextStep: number) => {
+    shouldFocusStepRef.current = true;
+    setActiveStep(nextStep);
   };
+
+  useEffect(() => {
+    if (!shouldFocusStepRef.current) return;
+    shouldFocusStepRef.current = false;
+    const timer = window.setTimeout(() => {
+      if (activeStep === 2 && step2KpiInputRef.current && !step2KpiInputRef.current.disabled) {
+        step2KpiInputRef.current.focus();
+      } else {
+        stepHeadingRef.current?.focus();
+      }
+      if (typeof stepHeadingRef.current?.scrollIntoView === 'function') {
+        stepHeadingRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [activeStep]);
+
+  const handleConfirmStep1 = () => {
+    confirmStep1ForWorkspace(workspaceId);
+    toast(
+      t('Workspace basics confirmed. Ready for Step 2.', 'Grundinställningar bekräftade. Klar för Steg 2.'),
+      'success'
+    );
+    const nextStep = activeSteps.find((s) => s.step > 1)?.step || 2;
+    moveToStepAndFocus(nextStep);
+  };
+
+  const handleJumpToNextStep = () => {
+    if (completedCount === activeSteps.length) {
+      if (dataQualityReport.totalCount > 0 && isRouteEnabled('matrix', enabledModules)) {
+        navigate('matrix');
+      } else {
+        navigate('myfocus');
+      }
+      return;
+    }
+    moveToStepAndFocus(firstIncompleteStep);
+  };
+
+  const showHeaderJumpAction =
+    completedCount === activeSteps.length || activeStep !== firstIncompleteStep;
+
+  const headerJumpLabel =
+    completedCount === activeSteps.length
+      ? dataQualityReport.totalCount > 0 && isRouteEnabled('matrix', enabledModules)
+        ? t(
+            `Review ${dataQualityReport.totalCount} data links in X-Matrix`,
+            `Granska ${dataQualityReport.totalCount} datakopplingar i X-matris`
+          )
+        : t('Open My Focus', 'Öppna Mitt fokus')
+      : !stepDoneMap[1]
+        ? t('Go to Step 1 · Confirm basics', 'Gå till Steg 1 · Bekräfta grund')
+        : t(
+            `Jump to Step ${firstIncompleteStep} · ${stepShort(firstIncompleteDef)}`,
+            `Gå till Steg ${firstIncompleteStep} · ${stepShort(firstIncompleteDef)}`
+          );
 
   const handleCreateKpi = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -620,7 +896,7 @@ export const OnboardingWizardPage: React.FC = () => {
         direction: kpiDir,
         tolerance: parseNum(kpiTol, 0),
         monthlyTarget: parseNum(kpiTarget, 0),
-        source: 'Kunduppstart · SafeQMS',
+        source: t('Guided Setup · SafeQMS', 'Guidad uppstart · SafeQMS'),
       });
       if (id) {
         setKpiName('');
@@ -685,11 +961,23 @@ export const OnboardingWizardPage: React.FC = () => {
         target: parseNum(siteTarget, 0),
         unit: kObj?.unit || '%',
         status: 'Active',
-        description: `Årligt site-mål nedbrutet från ${siteParent}.`,
-        planWhat: `Genomför lokala förbättringsinitiativ för att nå ${siteTarget} ${kObj?.unit || '%'} på ${siteLevel}.`,
-        resources: 'Site-ledning, produktionsteknik och underhållsteam',
+        description: t(
+          `Annual site goal cascaded from ${siteParent}.`,
+          `Årligt site-mål nedbrutet från ${siteParent}.`
+        ),
+        planWhat: t(
+          `Execute local improvement initiatives to reach ${siteTarget} ${kObj?.unit || '%'} at ${siteLevel}.`,
+          `Genomför lokala förbättringsinitiativ för att nå ${siteTarget} ${kObj?.unit || '%'} på ${siteLevel}.`
+        ),
+        resources: t(
+          'Site leadership, manufacturing engineering, and maintenance team',
+          'Site-ledning, produktionsteknik och underhållsteam'
+        ),
         planDue: `${year}-12-31`,
-        evaluation: 'Månadsvis uppföljning i Bowling Chart och Tier 2 Scorecard',
+        evaluation: t(
+          'Monthly follow-up in Bowling Chart and Tier 2 Scorecard',
+          'Månadsvis uppföljning i Bowling Chart och Tier 2 Scorecard'
+        ),
         isoRefs: ['req-9001-6.2'],
         riskRefs: 'RISK-SITE-01',
         processRefs: 'PR-SITE-01',
@@ -721,11 +1009,23 @@ export const OnboardingWizardPage: React.FC = () => {
         target: parseNum(deptTarget, 0),
         unit: kObj?.unit || '%',
         status: 'Active',
-        description: `Avdelningsmål nedbrutet från ${deptParent}.`,
-        planWhat: `Dagliga förbättringar, standardiserat arbetssätt och SMED/TPM inom ${deptLevel}.`,
-        resources: 'Avdelningschef, teamledare och operatörer (2h/vecka)',
+        description: t(
+          `Department goal cascaded from ${deptParent}.`,
+          `Avdelningsmål nedbrutet från ${deptParent}.`
+        ),
+        planWhat: t(
+          `Daily improvements, standard work, and SMED/TPM within ${deptLevel}.`,
+          `Dagliga förbättringar, standardiserat arbetssätt och SMED/TPM inom ${deptLevel}.`
+        ),
+        resources: t(
+          'Department director, team leaders, and operators (2h/week)',
+          'Avdelningschef, teamledare och operatörer (2h/vecka)'
+        ),
         planDue: `${year}-11-30`,
-        evaluation: 'Veckovis skiftuppföljning och månadsvis KPI i Bowling Chart',
+        evaluation: t(
+          'Weekly shift review and monthly KPI tracking in Bowling Chart',
+          'Veckovis skiftuppföljning och månadsvis KPI i Bowling Chart'
+        ),
         isoRefs: ['req-9001-6.2', 'req-9001-8.5'],
         riskRefs: 'RISK-DEPT-01',
         processRefs: 'PR-PROD-01',
@@ -752,9 +1052,12 @@ export const OnboardingWizardPage: React.FC = () => {
         status: 'On track',
         progress: 0,
         budget: initBudget.trim() || '150 000 kr',
-        description: `Förbättringsinitiativ kopplat till ${initGoal}.`,
+        description: t(
+          `Improvement initiative linked to ${initGoal}.`,
+          `Förbättringsinitiativ kopplat till ${initGoal}.`
+        ),
         sqdc: initSqdc,
-        valueStream: initValueStream.trim() || 'Huvudflöde / Flaskhals',
+        valueStream: initValueStream.trim() || t('Main value stream', 'Huvudflöde / Flaskhals'),
         isBottleneck: initBottleneck,
       });
       if (id) {
@@ -772,9 +1075,19 @@ export const OnboardingWizardPage: React.FC = () => {
     if (!mxInitId || !mxKpiId || busy) return;
     setBusy(true);
     try {
-      await setMatrixRelationStrength(mxInitId, mxKpiId, mxStrength, 'Kopplad via Ny kund-uppstart');
+      await setMatrixRelationStrength(
+        mxInitId,
+        mxKpiId,
+        mxStrength,
+        t('Linked via Guided Setup', 'Kopplad via Guidad uppstart')
+      );
       if (mxOwnerName.trim()) {
-        await setKpiOwnerStrength(mxKpiId, mxOwnerName.trim(), mxOwnerStrength, 'Huvudansvarig KPI-ägare');
+        await setKpiOwnerStrength(
+          mxKpiId,
+          mxOwnerName.trim(),
+          mxOwnerStrength,
+          t('Primary KPI owner', 'Huvudansvarig KPI-ägare')
+        );
       }
     } finally {
       setBusy(false);
@@ -791,17 +1104,58 @@ export const OnboardingWizardPage: React.FC = () => {
         initiative: projInit,
         owner: projOwner.trim() || 'Process Engineer',
         escalationTier: projTier,
-        problem: projProblem.trim() || 'Långa ställtider och oplanerade stopp sänker tillgängligheten.',
-        current: projCurrent.trim() || 'Genomsnittlig ställtid 60 min/byte.',
-        target: projTargetText.trim() || 'Genomsnittlig ställtid ≤ 42 min (-30 %) inom Q3.',
-        root: projRoot.trim() || 'Saknad standardiserad verktygsvagn och extern förberedelse före stopp.',
+        problem:
+          projProblem.trim() ||
+          t(
+            'Long changeovers and unplanned stops reduce line availability.',
+            'Långa ställtider och oplanerade stopp sänker tillgängligheten.'
+          ),
+        current: projCurrent.trim() || t('Average changeover 60 min/run.', 'Genomsnittlig ställtid 60 min/byte.'),
+        target:
+          projTargetText.trim() ||
+          t('Average changeover ≤ 42 min (-30%) by Q3.', 'Genomsnittlig ställtid ≤ 42 min (-30 %) inom Q3.'),
+        root:
+          projRoot.trim() ||
+          t(
+            'Missing standardized tool cart and external setup preparation.',
+            'Saknad standardiserad verktygsvagn och extern förberedelse före stopp.'
+          ),
         fiveWhys: [
-          { level: 1, question: 'Varför tar omställningen 60 minuter?', answer: 'Operatören letar verktyg och väntar på uppvärmning efter stopp.' },
-          { level: 2, question: 'Varför saknas verktyg vid maskinen?', answer: 'Verktyg delas mellan linjer utan skuggtavla eller standardvagn.' },
-          { level: 3, question: 'Varför finns ingen standardvagn?', answer: 'SMED-standard för externt förberedelsearbete saknas idag.' },
+          {
+            level: 1,
+            question: t('Why does changeover take 60 minutes?', 'Varför tar omställningen 60 minuter?'),
+            answer: t(
+              'Operators search for tools and wait for warm-up after stop.',
+              'Operatören letar verktyg och väntar på uppvärmning efter stopp.'
+            ),
+          },
+          {
+            level: 2,
+            question: t('Why are tools missing at the line?', 'Varför saknas verktyg vid maskinen?'),
+            answer: t(
+              'Tools are shared between lines without a shadow board.',
+              'Verktyg delas mellan linjer utan skuggtavla eller standardvagn.'
+            ),
+          },
+          {
+            level: 3,
+            question: t('Why is there no standard cart?', 'Varför finns ingen standardvagn?'),
+            answer: t(
+              'No SMED standard for external setup exists today.',
+              'SMED-standard för externt förberedelsearbete saknas idag.'
+            ),
+          },
         ],
-        counter: projCounter.trim() || 'Inför SMED-vagn, skuggtavla och standardiserad checklista före stopp.',
-        learning: 'Standardisera arbetssättet och följ upp varje skift på Daily Board.',
+        counter:
+          projCounter.trim() ||
+          t(
+            'Introduce SMED cart, shadow board, and pre-stop checklist.',
+            'Inför SMED-vagn, skuggtavla och standardiserad checklista före stopp.'
+          ),
+        learning: t(
+          'Standardize work and review every shift on Daily Board.',
+          'Standardisera arbetssättet och följ upp varje skift på Daglig styrning.'
+        ),
       });
       if (id) {
         setProjTitle('');
@@ -834,7 +1188,7 @@ export const OnboardingWizardPage: React.FC = () => {
         routeType: pulseRoute,
         kpi: pulseKpi || kpis[0]?.id || '',
         owner: pulseOwner.trim() || 'Team Leader',
-        details: 'Skapad via daglig styrning under kunduppstart.',
+        details: t('Created during guided setup.', 'Skapad via guidad uppstart.'),
         due: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       });
       setPulseTitle('');
@@ -848,12 +1202,13 @@ export const OnboardingWizardPage: React.FC = () => {
     if (!actualKpiId || actualVal.trim() === '' || busy) return;
     const aNum = Number(actualVal.trim().replace(',', '.'));
     if (!Number.isFinite(aNum)) {
-      toast('Ange ett giltigt numeriskt värde', 'error');
+      toast(t('Enter a valid number', 'Ange ett giltigt numeriskt värde'), 'error');
       return;
     }
     const k = kpiById(kpis, actualKpiId);
     const tTrim = actualTargetVal.trim().replace(',', '.');
-    const tNum = tTrim !== '' && Number.isFinite(Number(tTrim)) ? Number(tTrim) : (k?.targets[actualMonthIdx] ?? null);
+    const tNum =
+      tTrim !== '' && Number.isFinite(Number(tTrim)) ? Number(tTrim) : (k?.targets[actualMonthIdx] ?? null);
     setBusy(true);
     try {
       await updateKpiMonth(actualKpiId, actualMonthIdx, aNum, tNum);
@@ -872,7 +1227,12 @@ export const OnboardingWizardPage: React.FC = () => {
         title: revTitle.trim(),
         date: new Date().toISOString().slice(0, 10),
         scope,
-        notes: revNotes.trim() || 'Genomgång av KPI-utfall, projektstatus och korrigerande åtgärder.',
+        notes:
+          revNotes.trim() ||
+          t(
+            'Review of KPI actuals, project progress, and corrective actions.',
+            'Genomgång av KPI-utfall, projektstatus och korrigerande åtgärder.'
+          ),
       });
       if (id) {
         setRevTitle('');
@@ -909,144 +1269,291 @@ export const OnboardingWizardPage: React.FC = () => {
     }
   };
 
-  // Helper to group visible steps in the left rail
-  const groupedSteps = useMemo(() => {
-    const groups: Array<{ name: string; items: OnboardingStepDef[] }> = [];
-    for (const s of visibleSteps) {
-      let g = groups.find((x) => x.name === s.group);
-      if (!g) {
-        g = { name: s.group, items: [] };
-        groups.push(g);
-      }
-      g.items.push(s);
-    }
-    return groups;
-  }, [visibleSteps]);
+  // Group visible steps into the 4 intuitive customer phases
+  const phaseGroups = useMemo(() => {
+    return ONBOARDING_PHASES.map((phase) => {
+      const items = visibleSteps.filter((s) => s.phase === phase.id);
+      const activeInPhase = activeSteps.filter((s) => s.phase === phase.id);
+      const doneInPhase = activeInPhase.filter((s) => stepDoneMap[s.step]).length;
+      return {
+        phase,
+        items,
+        activeCount: activeInPhase.length,
+        doneCount: doneInPhase,
+        isCurrent: items.some((s) => s.step === activeStep),
+      };
+    }).filter((g) => g.items.length > 0);
+  }, [visibleSteps, activeSteps, stepDoneMap, activeStep]);
+
+  const currentPhaseDef =
+    ONBOARDING_PHASES.find((p) => p.id === currentStepDef.phase) || ONBOARDING_PHASES[0];
 
   const selectedActualKpi = kpiById(kpis, actualKpiId);
   const selectedActualStatus = computeKpiStatus(selectedActualKpi);
 
+  const pageTitle = isBlankWorkspace
+    ? t('Get Started · Guided Setup', 'Kom igång · Guidad uppstart')
+    : t('Setup Guide · Review & Continue', 'Uppstartsguide · Granska & fortsätt');
+  const pageSubtitle = isBlankWorkspace
+    ? t(
+        'Set up your goal management step by step — from workspace basics to approved goals, KPIs, and follow-up.',
+        'Sätt upp målstyrningen steg för steg — från grundinställningar till godkända mål, KPI:er och uppföljning.'
+      )
+    : t(
+        'Review setup progress and data links for your active workspace, or start a separate new workspace when needed.',
+        'Granska uppstartssteg och datakopplingar i din aktiva arbetsyta, eller starta en ny separat arbetsyta vid behov.'
+      );
+
   return (
-    <div className="space-y-6">
+    <div
+      data-testid="onboarding-page"
+      className="space-y-5 sm:space-y-6 min-w-0 max-w-full overflow-x-clip"
+    >
       <SectionHeader
-        title="Ny kund · Starta från noll (Guidad SOP-uppstart)"
-        subtitle="Bygg upp en helt ny kunds målstyrning från tomt blad till färdigt, ISO-redo Hoshin Kanri-system i exakt rätt modulordning."
+        title={pageTitle}
+        subtitle={pageSubtitle}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate('sop')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Öppna SOP-handboken</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveStep(firstIncompleteStep)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
-            >
-              <Rocket className="w-3.5 h-3.5" />
-              <span>
-                {completedCount === activeSteps.length
-                  ? `Alla ${activeSteps.length} aktiva steg klara`
-                  : `Gå till Steg ${firstIncompleteStep}`}
-              </span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            {isActualAdmin && (
+              <button
+                type="button"
+                data-testid="onboarding-new-workspace-btn"
+                onClick={() => setStarterOpen(true)}
+                className="min-h-[40px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                <span>{t('New workspace', 'Ny arbetsyta')}</span>
+              </button>
+            )}
+            {showHeaderJumpAction && (
+              <button
+                type="button"
+                data-testid="onboarding-jump-next-btn"
+                onClick={handleJumpToNextStep}
+                className="min-h-[40px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-teal-700/35 bg-teal-600/8 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-600/15 dark:border-teal-400/35 dark:bg-teal-400/10 dark:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 transition-colors cursor-pointer"
+              >
+                <Rocket className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-left break-words">{headerJumpLabel}</span>
+              </button>
+            )}
           </div>
         }
       />
 
-      {/* Top Live Status + Clean Workspace Launcher */}
-      <Card className="p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-mono font-bold text-teal-700 dark:text-teal-300">AKTIV ARBETSYTA</span>
-              <span className="font-bold text-[var(--ink)]">{activeWorkspace?.name || 'SafeQMS'}</span>
+      {/* Calm Top Overview: Active Workspace + Separate Setup Progress & Data Quality + 4 Phases */}
+      <Card className="p-4 sm:p-5 space-y-4 min-w-0 max-w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Active workspace + Next action */}
+          <div className="lg:col-span-7 space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-300">
+                {t('Active workspace', 'Aktiv arbetsyta')}
+              </span>
+              <span className="font-bold text-[var(--ink)] break-words">
+                {activeWorkspace?.name || 'SafeQMS'}
+              </span>
               <span className="text-[var(--muted)]">·</span>
               <span className="font-mono font-semibold text-[var(--ink)]">{tierName}</span>
-              <span className="text-[var(--muted)]">·</span>
-              <span className="text-[var(--muted)]">
-                {isBlankWorkspace
-                  ? 'Tom kundarbetsyta (0 mål · redo från noll)'
-                  : `${goals.length} mål · ${kpis.length} KPI:er · ${initiatives.length} initiativ`}
-              </span>
             </div>
-            <div className="text-xs text-[var(--muted)]">
-              Framsteg i aktiv arbetsyta:{' '}
-              <strong className="font-mono tabular-nums text-[var(--ink)]">
-                {completedCount}/{activeSteps.length} aktiva steg klara ({progressPct}%)
-              </strong>{' '}
-              · Verifieras automatiskt mot skarpt innehåll i databasen.
-            </div>
+            <p className="text-xs text-[var(--muted)] leading-relaxed">
+              {isBlankWorkspace
+                ? !step1ConfirmedForWorkspace
+                  ? t(
+                      'Next action: Confirm workspace name, scope, and planning year in Step 1 before adding your first KPI.',
+                      'Nästa steg: Bekräfta arbetsyta, scope och planeringsår i Steg 1 innan du lägger till din första KPI.'
+                    )
+                  : t(
+                      `Next action: Step ${firstIncompleteStep} — ${stepTitle(firstIncompleteDef)}.`,
+                      `Nästa steg: Steg ${firstIncompleteStep} — ${stepTitle(firstIncompleteDef)}.`
+                    )
+                : t(
+                    `${goals.length} goals · ${kpis.length} KPIs · ${initiatives.length} initiatives in this workspace.`,
+                    `${goals.length} mål · ${kpis.length} KPI:er · ${initiatives.length} initiativ i arbetsytan.`
+                  )}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {inactiveStepCount > 0 && (
+          {/* Separated Metrics: Setup Steps vs Data Quality */}
+          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+            <div
+              data-testid="onboarding-setup-progress"
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 space-y-1 min-w-0"
+            >
+              <div className="text-[11px] font-semibold text-[var(--muted)]">
+                {t('Setup steps', 'Uppstartssteg')}
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-mono text-sm font-bold tabular-nums text-[var(--ink)]">
+                  {completedCount}/{activeSteps.length}
+                </span>
+                <span className="font-mono text-xs font-semibold tabular-nums text-teal-700 dark:text-teal-300">
+                  {progressPct}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-teal-700 dark:bg-teal-500 transition-[width] duration-300"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div
+              data-testid="onboarding-data-quality"
+              className={`rounded-lg border px-3 py-2.5 space-y-1 min-w-0 ${
+                dataQualityReport.totalCount > 0
+                  ? 'border-amber-500/40 bg-amber-500/8'
+                  : 'border-[var(--border)] bg-[var(--bg)]'
+              }`}
+            >
+              <div className="text-[11px] font-semibold text-[var(--muted)]">
+                {t('Data quality', 'Datakvalitet')}
+              </div>
+              {isBlankWorkspace ? (
+                <div className="text-xs font-semibold text-[var(--ink)]">
+                  {t('Clean workspace', 'Tom arbetsyta')}
+                </div>
+              ) : dataQualityReport.totalCount > 0 ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                    {t(
+                      `${dataQualityReport.totalCount} links to review`,
+                      `${dataQualityReport.totalCount} kopplingar att granska`
+                    )}
+                  </span>
+                  {isRouteEnabled('matrix', enabledModules) && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('matrix')}
+                      className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer shrink-0"
+                    >
+                      {t('Open', 'Öppna')} →
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {t('No link issues', 'Inga kopplingsfel')}
+                </div>
+              )}
+              <div className="text-[11px] text-[var(--muted)] leading-snug">
+                {isBlankWorkspace
+                  ? t('Checked automatically as you add goals', 'Kontrolleras löpande när mål skapas')
+                  : dataQualityReport.totalCount > 0
+                    ? t('Shown separately from setup progress', 'Visas separat från uppstartssteg')
+                    : t('Units, horizons & KPI links aligned', 'Enheter, år och KPI-länkar stämmer')}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 4 Intuitive Phase Tabs */}
+        <nav
+          aria-label={t('Setup phases', 'Uppstartsfaser')}
+          className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-[var(--border)]"
+        >
+          {phaseGroups.map((pg) => {
+            const phaseComplete = pg.activeCount > 0 && pg.doneCount === pg.activeCount;
+            return (
               <button
+                key={pg.phase.id}
                 type="button"
-                onClick={() => setShowInactiveSteps((prev) => !prev)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  showInactiveSteps
-                    ? 'border-teal-700 bg-teal-600/10 text-teal-800 dark:border-teal-400 dark:text-teal-200'
-                    : 'border-[var(--border-strong)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--ink)]'
+                data-testid={`onboarding-phase-${pg.phase.id}`}
+                onClick={() => {
+                  const target =
+                    pg.items.find((s) => !stepDoneMap[s.step]) || pg.items[0];
+                  if (target) setActiveStep(target.step);
+                }}
+                className={`min-h-[48px] text-left rounded-lg border px-3 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer min-w-0 ${
+                  pg.isCurrent
+                    ? 'border-teal-700 bg-teal-600/10 dark:border-teal-400 dark:bg-teal-400/12'
+                    : 'border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-subtle)]'
                 }`}
               >
-                {showInactiveSteps
-                  ? `Dölj avstängda steg (${inactiveStepCount})`
-                  : `Visa även avstängda steg (+${inactiveStepCount})`}
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-[var(--ink)] truncate">
+                    {pg.phase.id}. {phaseTitle(pg.phase)}
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                      phaseComplete
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-[var(--muted)]'
+                    }`}
+                  >
+                    {pg.doneCount}/{pg.activeCount}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--muted)] truncate mt-0.5">
+                  {phaseSubtitle(pg.phase)}
+                </div>
               </button>
-            )}
-            {isActualAdmin && (
-              <button
-                type="button"
-                onClick={() => setStarterOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Rocket className="w-3.5 h-3.5" />
-                <span>30s startval (Ny arbetsyta)</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="h-1.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-          <div
-            className="h-full rounded-full bg-teal-700 dark:bg-teal-500 transition-[width] duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-
-        {!isBlankWorkspace && completedCount >= Math.max(4, activeSteps.length - 2) && isActualAdmin && (
-          <div className="text-[11px] text-[var(--muted)] flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
-            <span>
-              Tips: Du tittar just nu på en arbetsyta som redan har data. Klicka på <strong>30s startval (Ny arbetsyta)</strong> ovan för att starta en ny kund med valfri paketnivå och branschmall — din befintliga arbetsyta ligger kvar orörd.
-            </span>
-          </div>
-        )}
+            );
+          })}
+        </nav>
       </Card>
 
-      {/* Main 2-Column Studio: Left Adaptive Step Rail + Right Active Hand-Holding Workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left Architecture Step Rail */}
-        <aside className="xl:col-span-4 space-y-4">
-          <Card className="p-3.5 space-y-4">
-            <div className="px-1.5 flex items-center justify-between">
+      {/* Mobile collapsible toggle for full 12-step list */}
+      <div className="xl:hidden flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setShowAllStepsDrawer((v) => !v)}
+          aria-expanded={showAllStepsDrawer}
+          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+        >
+          {showAllStepsDrawer ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          <span>
+            {showAllStepsDrawer
+              ? t('Hide step list', 'Dölj steglista')
+              : t(`Show all steps (${visibleSteps.length})`, `Visa alla steg (${visibleSteps.length})`)}
+          </span>
+        </button>
+        {inactiveStepCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowInactiveSteps((prev) => !prev)}
+            className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+          >
+            {showInactiveSteps
+              ? t(`Hide disabled (${inactiveStepCount})`, `Dölj avstängda (${inactiveStepCount})`)
+              : t(`Include disabled (+${inactiveStepCount})`, `Visa avstängda (+${inactiveStepCount})`)}
+          </button>
+        )}
+      </div>
+
+      {/* Main 2-Column Studio */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-start min-w-0">
+        {/* Left Phase-Grouped Step Rail (always visible on xl, collapsible on smaller viewports) */}
+        <aside className={`xl:col-span-4 space-y-4 min-w-0 ${showAllStepsDrawer ? 'block' : 'hidden xl:block'}`}>
+          <Card className="p-3.5 space-y-3.5">
+            <div className="px-1.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                Modulordning ({visibleSteps.length} steg)
+                {t(`All steps (${visibleSteps.length})`, `Alla steg (${visibleSteps.length})`)}
               </span>
-              <span className="font-mono text-[11px] font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-                {completedCount}/{activeSteps.length}
-              </span>
+              {inactiveStepCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowInactiveSteps((prev) => !prev)}
+                  className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                >
+                  {showInactiveSteps
+                    ? t('Hide disabled', 'Dölj avstängda')
+                    : t(`+${inactiveStepCount} disabled`, `+${inactiveStepCount} avstängda`)}
+                </button>
+              )}
             </div>
 
-            {groupedSteps.map((grp) => (
-              <div key={grp.name} className="space-y-1">
-                <div className="px-2 pt-1 text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                  {grp.name}
+            {phaseGroups.map((pg) => (
+              <div key={pg.phase.id} className="space-y-1">
+                <div className="px-2 pt-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                  <span>
+                    {pg.phase.id}. {phaseTitle(pg.phase)}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {pg.doneCount}/{pg.activeCount}
+                  </span>
                 </div>
-                {grp.items.map((item) => {
+                {pg.items.map((item) => {
                   const done = stepDoneMap[item.step];
                   const isCurrent = activeStep === item.step;
                   const enabled = isStepActive(item);
@@ -1054,8 +1561,12 @@ export const OnboardingWizardPage: React.FC = () => {
                     <button
                       key={item.step}
                       type="button"
-                      onClick={() => setActiveStep(item.step)}
-                      className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors flex items-center gap-2.5 cursor-pointer ${
+                      data-testid={`onboarding-step-btn-${item.step}`}
+                      onClick={() => {
+                        setActiveStep(item.step);
+                        setShowAllStepsDrawer(false);
+                      }}
+                      className={`w-full min-h-[40px] text-left rounded-lg px-2.5 py-2 transition-colors flex items-center gap-2.5 cursor-pointer ${
                         isCurrent
                           ? 'bg-teal-700 text-white dark:bg-teal-600'
                           : !enabled
@@ -1079,18 +1590,26 @@ export const OnboardingWizardPage: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold truncate">
-                            {item.step}. {item.shortTitle}
+                            {item.step}. {stepShort(item)}
                           </span>
                           <span
                             className={`font-mono text-[10px] shrink-0 ${
                               isCurrent
-                                ? 'text-white/80'
+                                ? 'text-white/90 font-semibold'
                                 : !enabled
                                   ? 'text-amber-700 dark:text-amber-300'
-                                  : 'text-[var(--muted)]'
+                                  : !done && item.step === firstIncompleteStep
+                                    ? 'text-teal-700 dark:text-teal-300 font-bold'
+                                    : 'text-[var(--muted)]'
                             }`}
                           >
-                            {!enabled ? 'Avstängd' : done ? 'Klar' : 'Väntar'}
+                            {!enabled
+                              ? t('Off', 'Av')
+                              : done
+                                ? t('Done', 'Klar')
+                                : item.step === firstIncompleteStep
+                                  ? t('Next', 'Nästa')
+                                  : t('Pending', 'Kvar')}
                           </span>
                         </div>
                       </div>
@@ -1102,110 +1621,148 @@ export const OnboardingWizardPage: React.FC = () => {
           </Card>
         </aside>
 
-        {/* Right Active Hand-Holding Step Panel */}
-        <section className="xl:col-span-8 space-y-5">
-          <Card className="p-5 sm:p-6 space-y-5">
+        {/* Right Active Step Panel */}
+        <section className="xl:col-span-8 space-y-5 min-w-0 max-w-full">
+          <Card className="p-4 sm:p-6 space-y-5 min-w-0 max-w-full">
             {!currentStepEnabled && (
               <div className="rounded-xl border border-amber-600/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
                 <span>
-                  <strong>Modul avstängd ({tierName}):</strong> Det här steget hör till en modul som inte är aktiverad i denna arbetsyta.
+                  <strong>
+                    {t(`Module disabled (${tierName}):`, `Modul avstängd (${tierName}):`)}
+                  </strong>{' '}
+                  {t(
+                    'This step belongs to a module that is currently disabled in this workspace.',
+                    'Det här steget hör till en modul som inte är aktiverad i denna arbetsyta.'
+                  )}
                 </span>
                 {isActualAdmin && (
                   <button
                     type="button"
                     onClick={() => navigate('settings')}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Aktivera i Inställningar</span>
+                    <span>{t('Enable in Settings', 'Aktivera i Inställningar')}</span>
                   </button>
                 )}
               </div>
             )}
 
-            {/* Step Header */}
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
-              <div className="space-y-1.5 max-w-2xl">
+            {/* Step Header — Calm, Mobile-Safe, Details Tucked */}
+            <div className="space-y-3 border-b border-[var(--border)] pb-4 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-mono font-bold text-teal-700 dark:text-teal-300">
-                    {currentStepDef.code}
+                    {t(`STEP ${String(currentStepDef.step).padStart(2, '0')}`, `STEG ${String(currentStepDef.step).padStart(2, '0')}`)}
                   </span>
                   <span className="text-[var(--muted)]">·</span>
-                  <span className="font-semibold text-[var(--muted)]">{currentStepDef.group}</span>
+                  <span className="font-semibold text-[var(--muted)]">
+                    {phaseTitle(currentPhaseDef)}
+                  </span>
                   <span className="text-[var(--muted)]">·</span>
                   <StatusBadge
                     label={
                       !currentStepEnabled
-                        ? 'Modul avstängd'
+                        ? t('Module off', 'Modul avstängd')
                         : stepDoneMap[currentStepDef.step]
-                          ? 'Klar i arbetsytan'
-                          : 'Att göra nu'
+                          ? t('Completed', 'Klar')
+                          : t('To do now', 'Att göra nu')
                     }
                     tone={!currentStepEnabled ? 'slate' : stepDoneMap[currentStepDef.step] ? 'green' : 'amber'}
                   />
                 </div>
-                <h2 className="text-lg font-bold tracking-tight text-[var(--ink)]">
-                  {currentStepDef.title}
+
+                <button
+                  type="button"
+                  onClick={() => setShowStepDetails((v) => !v)}
+                  aria-expanded={showStepDetails}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  <span>{t('Details & SOP', 'Detaljer & SOP')}</span>
+                  {showStepDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              <div className="space-y-1 min-w-0">
+                <h2
+                  ref={stepHeadingRef}
+                  tabIndex={-1}
+                  data-testid="onboarding-active-step-heading"
+                  className="text-base sm:text-lg font-bold tracking-tight text-[var(--ink)] break-words focus:outline-none"
+                >
+                  {stepTitle(currentStepDef)}
                 </h2>
-                <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
-                  {currentStepDef.whyNow}
+                <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed break-words">
+                  {stepWhyNow(currentStepDef)}
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isRouteEnabled(currentStepDef.targetRoute, enabledModules) ? (
-                  <button
-                    type="button"
-                    onClick={() => openModuleWithHandHold(currentStepDef.targetRoute)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer whitespace-nowrap"
-                  >
-                    <span>Öppna {currentStepDef.moduleName}</span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--muted)] whitespace-nowrap">
-                    {currentStepDef.moduleName} (avstängd)
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => navigate('sop', `chapter-${currentStepDef.sopChapter}`)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>SOP Kap {currentStepDef.sopChapter}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
-              <span>
-                <strong className="text-[var(--ink)]">Ansvarig roll:</strong> {currentStepDef.responsible}
-              </span>
-              <span>·</span>
-              <span>
-                <strong className="text-[var(--ink)]">Din aktiva roll:</strong> {formatRoleLabel(activeRole)}
-              </span>
+              {showStepDetails && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--muted)]">
+                    <span>
+                      <strong className="text-[var(--ink)]">{t('Responsible role:', 'Ansvarig roll:')}</strong>{' '}
+                      {stepResponsible(currentStepDef)}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <strong className="text-[var(--ink)]">{t('Your active role:', 'Din aktiva roll:')}</strong>{' '}
+                      {tRole(activeRole)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isRouteEnabled(currentStepDef.targetRoute, enabledModules) ? (
+                      <button
+                        type="button"
+                        onClick={() => openModuleWithHandHold(currentStepDef.targetRoute)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <span>
+                          {t(`Open ${stepModuleName(currentStepDef)}`, `Öppna ${stepModuleName(currentStepDef)}`)}
+                        </span>
+                        <ArrowUpRight className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--muted)]">
+                        {stepModuleName(currentStepDef)} ({t('disabled', 'avstängd')})
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigate('sop', `chapter-${currentStepDef.sopChapter}`)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t(`SOP Ch. ${currentStepDef.sopChapter}`, `SOP Kap ${currentStepDef.sopChapter}`)}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* ================= STEP 1: WORKSPACE & TEAM ================= */}
             {activeStep === 1 && (
-              <div className="space-y-4">
+              <div className="space-y-4 min-w-0">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 min-w-0">
                     <div className="flex items-center gap-2 text-xs font-bold text-[var(--ink)]">
-                      <Building2 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                      <span>1A. Välj eller skapa tom kundarbetsyta</span>
+                      <Building2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                      <span>{t('1A. Active workspace', '1A. Aktiv arbetsyta')}</span>
                     </div>
                     <p className="text-xs text-[var(--muted)] leading-relaxed">
-                      Varje kund eller fabrik bör ha sin egen arbetsyta. Skapa en helt tom arbetsyta så slipper du exempeldata, eller byt mellan befintliga arbetsytor nedan.
+                      {t(
+                        'Verify that you are working in the right workspace, or switch below. Use "New workspace" above to start a separate customer space.',
+                        'Kontrollera att du arbetar i rätt arbetsyta, eller byt nedan. Använd "Ny arbetsyta" ovan för att starta en separat kundarbetsyta.'
+                      )}
                     </p>
                     <div className="space-y-1.5">
-                      <label className="block text-[11px] font-semibold text-[var(--muted)]">Aktiv arbetsyta</label>
+                      <label className="block text-[11px] font-semibold text-[var(--muted)]">
+                        {t('Active workspace', 'Aktiv arbetsyta')}
+                      </label>
                       <select
                         value={activeWorkspace?.id || ''}
                         onChange={(e) => switchWorkspace(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)]"
+                        className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)]"
                       >
                         {workspaces.map((w) => (
                           <option key={w.id} value={w.id}>
@@ -1216,32 +1773,36 @@ export const OnboardingWizardPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 min-w-0">
                     <div className="flex items-center gap-2 text-xs font-bold text-[var(--ink)]">
-                      <Layers className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                      <span>1B. Scope, Horisont &amp; ISO-standarder</span>
+                      <Layers className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                      <span>{t('1B. Scope, Plan Year & Team', '1B. Scope, Planeringsår & Team')}</span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5 text-xs">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">Start-Scope</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="min-w-0">
+                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
+                          {t('Starting scope', 'Start-scope')}
+                        </label>
                         <select
                           value={scope}
                           onChange={(e) => setScope(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold"
+                          className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold"
                         >
                           {ALL_SCOPES.map((s) => (
                             <option key={s} value={s}>
-                              {s}
+                              {tScope(s)}
                             </option>
                           ))}
                         </select>
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">Planeringsår</label>
+                      <div className="min-w-0">
+                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
+                          {t('Planning year', 'Planeringsår')}
+                        </label>
                         <select
                           value={year}
                           onChange={(e) => setYear(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold tabular-nums"
+                          className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold tabular-nums"
                         >
                           {['2027', '2028', '2029'].map((y) => (
                             <option key={y} value={y}>
@@ -1251,35 +1812,38 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                     </div>
-                    <div className="text-[11px] text-[var(--muted)]">
-                      Laddade ISO-standarder:{' '}
+                    <div className="text-[11px] text-[var(--muted)] break-words">
+                      {t('ISO standards:', 'ISO-standarder:')}{' '}
                       <strong className="text-[var(--ink)]">
                         {isoStandards.map((s) => s.code).join(' · ') || 'ISO 9001 · 14001 · 45001'}
                       </strong>{' '}
-                      · Teammedlemmar: <strong className="font-mono text-[var(--ink)]">{members.length}</strong>
+                      · {t('Members:', 'Medlemmar:')}{' '}
+                      <strong className="font-mono text-[var(--ink)]">{members.length}</strong>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2">
                   <button
                     type="button"
                     onClick={() => openModuleWithHandHold('settings')}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                    className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                   >
-                    <span>Bjud in teammedlemmar i Settings</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{t('Invite team in Settings', 'Bjud in team i Inställningar')}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setStep1Confirmed(true);
-                      setActiveStep(2);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                    data-testid="onboarding-confirm-step1-btn"
+                    onClick={handleConfirmStep1}
+                    className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
                   >
-                    <span>Bekräfta grundinställningar &amp; gå till Steg 2</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>
+                      {stepDoneMap[1]
+                        ? t('Continue to Step 2', 'Fortsätt till Steg 2')
+                        : t('Confirm basics & go to Step 2', 'Bekräfta grundinställningar & gå till Steg 2')}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                   </button>
                 </div>
               </div>
@@ -1290,7 +1854,9 @@ export const OnboardingWizardPage: React.FC = () => {
               <div className="space-y-4">
                 <form onSubmit={handleCreateKpi} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-bold text-[var(--ink)]">Skapa ny KPI-definition (sparas direkt i Firestore)</div>
+                    <div className="font-bold text-[var(--ink)]">
+                      {t('Create KPI definition', 'Skapa ny KPI-definition')}
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -1303,25 +1869,34 @@ export const OnboardingWizardPage: React.FC = () => {
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Fyll i exempeldata (OEE %)</span>
+                      <span>{t('Fill example (OEE %)', 'Fyll i exempel (OEE %)')}</span>
                     </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="sm:col-span-2">
-                      <label className="block font-semibold text-[var(--muted)] mb-1">KPI-namn *</label>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('KPI name *', 'KPI-namn *')}
+                      </label>
                       <input
+                        ref={step2KpiInputRef}
+                        data-testid="onboarding-step2-kpi-name"
                         type="text"
                         required
                         disabled={!canLeadWrite}
                         value={kpiName}
                         onChange={(e) => setKpiName(e.target.value)}
-                        placeholder="t.ex. Overall Equipment Effectiveness (OEE) eller Ställtid Linje 3"
+                        placeholder={t(
+                          'e.g. Overall Equipment Effectiveness (OEE) or Changeover Time Line 3',
+                          't.ex. Overall Equipment Effectiveness (OEE) eller Ställtid Linje 3'
+                        )}
                         className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)]"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-[var(--muted)] mb-1">Enhet</label>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('Unit', 'Enhet')}
+                      </label>
                       <input
                         type="text"
                         disabled={!canLeadWrite}
@@ -1332,20 +1907,24 @@ export const OnboardingWizardPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-[var(--muted)] mb-1">Riktning (vad är bra?)</label>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('Direction (what is better?)', 'Riktning (vad är bra?)')}
+                      </label>
                       <select
                         disabled={!canLeadWrite}
                         value={kpiDir}
                         onChange={(e) => setKpiDir(e.target.value as 'higher' | 'lower' | 'range')}
                         className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                       >
-                        <option value="higher">Högre är bättre (higher)</option>
-                        <option value="lower">Lägre är bättre (lower)</option>
-                        <option value="range">Nära målvärdet (range)</option>
+                        <option value="higher">{t('Higher is better', 'Högre är bättre')}</option>
+                        <option value="lower">{t('Lower is better', 'Lägre är bättre')}</option>
+                        <option value="range">{t('Close to target', 'Nära målvärdet')}</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block font-semibold text-[var(--muted)] mb-1">Månadsmål (Jan–Dec)</label>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('Monthly target (Jan–Dec)', 'Månadsmål (Jan–Dec)')}
+                      </label>
                       <input
                         type="number"
                         step="any"
@@ -1356,7 +1935,9 @@ export const OnboardingWizardPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-[var(--muted)] mb-1">Tolerans (± för gul At risk)</label>
+                      <label className="block font-semibold text-[var(--muted)] mb-1">
+                        {t('Tolerance (± for At risk)', 'Tolerans (± för gul At risk)')}
+                      </label>
                       <input
                         type="number"
                         step="any"
@@ -1373,10 +1954,10 @@ export const OnboardingWizardPage: React.FC = () => {
                     <button
                       type="submit"
                       disabled={!canLeadWrite || busy}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Skapa KPI i arbetsytan</span>
+                      <span>{t('Create KPI', 'Skapa KPI')}</span>
                     </button>
                   </div>
                 </form>
@@ -1384,11 +1965,14 @@ export const OnboardingWizardPage: React.FC = () => {
                 {/* Live created KPIs */}
                 <div className="space-y-2">
                   <div className="text-xs font-bold text-[var(--ink)]">
-                    KPI:er i arbetsytan just nu ({kpis.length})
+                    {t(`KPIs in workspace (${kpis.length})`, `KPI:er i arbetsytan (${kpis.length})`)}
                   </div>
                   {kpis.length === 0 ? (
                     <p className="text-xs text-[var(--muted)]">
-                      Inga KPI:er skapade ännu. Skapa minst en KPI ovan (tips: skapa gärna 1 topp-KPI t.ex. OEE och 1 avdelnings-KPI t.ex. Ställtid).
+                      {t(
+                        'No KPIs created yet. Create at least one KPI above to link your first goal.',
+                        'Inga KPI:er skapade ännu. Skapa minst en KPI ovan för att kunna koppla ditt första mål.'
+                      )}
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
@@ -1397,12 +1981,12 @@ export const OnboardingWizardPage: React.FC = () => {
                           key={k.id}
                           type="button"
                           onClick={() => openModuleWithHandHold('kpis', k.id)}
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs hover:border-teal-600/50 cursor-pointer flex items-center gap-2"
+                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs hover:border-teal-600/50 cursor-pointer flex flex-wrap items-center gap-1.5 text-left"
                         >
                           <span className="font-mono font-bold text-teal-700 dark:text-teal-300">{k.id}</span>
                           <span className="font-semibold text-[var(--ink)]">{k.name}</span>
                           <span className="text-[var(--muted)] font-mono">
-                            ({k.unit} · {k.direction})
+                            ({k.unit})
                           </span>
                         </button>
                       ))}
@@ -1419,21 +2003,26 @@ export const OnboardingWizardPage: React.FC = () => {
                   <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div className="flex items-start gap-2 text-[var(--ink)]">
                       <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                      <span>Skapa först minst en KPI i Steg 2 så att ditt strategiska mål kan kopplas och bli ISO 6.2-redo.</span>
+                      <span>
+                        {t(
+                          'Create at least one KPI in Step 2 first so your strategic goal can be linked and ISO 6.2 ready.',
+                          'Skapa först minst en KPI i Steg 2 så att ditt strategiska mål kan kopplas och bli ISO 6.2-redo.'
+                        )}
+                      </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveStep(2)}
                       className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
                     >
-                      Gå till Steg 2
+                      {t('Go to Step 2', 'Gå till Steg 2')}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleCreateOrgGoal} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-bold text-[var(--ink)]">
-                        Skapa Organization-mål (Strategisk pelare · alla ISO 6.2-fält)
+                        {t('Create Organization Goal (ISO 6.2)', 'Skapa organisationsmål (ISO 6.2)')}
                       </div>
                       <button
                         type="button"
@@ -1442,34 +2031,56 @@ export const OnboardingWizardPage: React.FC = () => {
                           setOrgOwner('Executive Management');
                           setOrgBaseline('55');
                           setOrgTarget('75');
-                          setOrgWhat('Inför strukturerat förbättringsarbete (SMED, TPM och daglig styrning) i hela produktionen.');
-                          setOrgResources('Ledningsgrupp, platschefer och förbättringsteam');
+                          setOrgWhat(
+                            t(
+                              'Deploy structured improvement work (SMED, TPM, and daily management) across production.',
+                              'Inför strukturerat förbättringsarbete (SMED, TPM och daglig styrning) i hela produktionen.'
+                            )
+                          );
+                          setOrgResources(
+                            t(
+                              'Executive leadership, site managers, and improvement teams',
+                              'Ledningsgrupp, platschefer och förbättringsteam'
+                            )
+                          );
                           setOrgDue('2029-12-31');
-                          setOrgEval('Månadsvis KPI-uppföljning i Bowling Chart samt kvartalsvis Management Review');
+                          setOrgEval(
+                            t(
+                              'Monthly KPI tracking in Bowling Chart and quarterly Management Review',
+                              'Månadsvis KPI-uppföljning i Bowling Chart samt kvartalsvis Management Review'
+                            )
+                          );
                           setOrgIsoRef('req-9001-6.2');
                         }}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
-                        <span>Fyll i exempeldata (OEE 55% → 75%)</span>
+                        <span>{t('Fill example (OEE 55% → 75%)', 'Fyll i exempel (OEE 55% → 75%)')}</span>
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="sm:col-span-2">
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Strategiskt mål (Titel) *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Strategic goal title *', 'Strategiskt mål (Titel) *')}
+                        </label>
                         <input
                           type="text"
                           required
                           disabled={!canGoalCreate}
                           value={orgTitle}
                           onChange={(e) => setOrgTitle(e.target.value)}
-                          placeholder="t.ex. Operational Excellence — Öka OEE från 55% till 75%"
+                          placeholder={t(
+                            'e.g. Operational Excellence — Raise OEE from 55% to 75%',
+                            't.ex. Operational Excellence — Öka OEE från 55% till 75%'
+                          )}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)]"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Ansvarig ägare *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Owner *', 'Ansvarig ägare *')}
+                        </label>
                         <input
                           type="text"
                           required
@@ -1479,7 +2090,9 @@ export const OnboardingWizardPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Kopplad KPI *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Linked KPI *', 'Kopplad KPI *')}
+                        </label>
                         <select
                           value={orgKpi}
                           onChange={(e) => setOrgKpi(e.target.value)}
@@ -1493,7 +2106,9 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Nuläge (Baseline)</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Baseline', 'Nuläge (Baseline)')}
+                        </label>
                         <input
                           type="number"
                           step="any"
@@ -1503,7 +2118,9 @@ export const OnboardingWizardPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Långsiktigt mål (Target)</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Multi-year target', 'Långsiktigt mål')}
+                        </label>
                         <input
                           type="number"
                           step="any"
@@ -1513,29 +2130,41 @@ export const OnboardingWizardPage: React.FC = () => {
                         />
                       </div>
                       <div className="sm:col-span-2">
-                        <label className="block font-semibold text-[var(--muted)] mb-1">ISO 6.2 · Vad ska göras? *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('ISO 6.2 · What will be done? *', 'ISO 6.2 · Vad ska göras? *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={orgWhat}
                           onChange={(e) => setOrgWhat(e.target.value)}
-                          placeholder="Beskriv övergripande strategi och åtgärdsinriktning"
+                          placeholder={t(
+                            'Describe overarching strategy and actions',
+                            'Beskriv övergripande strategi och åtgärdsinriktning'
+                          )}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">ISO 6.2 · Resurser *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('ISO 6.2 · Resources *', 'ISO 6.2 · Resurser *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={orgResources}
                           onChange={(e) => setOrgResources(e.target.value)}
-                          placeholder="t.ex. Ledningsgrupp och förbättringsteam"
+                          placeholder={t(
+                            'e.g. Leadership team and improvement engineers',
+                            't.ex. Ledningsgrupp och förbättringsteam'
+                          )}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">ISO 6.2 · Slutdatum *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('ISO 6.2 · Target date *', 'ISO 6.2 · Slutdatum *')}
+                        </label>
                         <input
                           type="date"
                           required
@@ -1545,18 +2174,25 @@ export const OnboardingWizardPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">ISO 6.2 · Hur utvärderas resultatet? *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('ISO 6.2 · How will results be evaluated? *', 'ISO 6.2 · Hur utvärderas resultatet? *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={orgEval}
                           onChange={(e) => setOrgEval(e.target.value)}
-                          placeholder="t.ex. Månadsvis Bowling Chart & Management Review"
+                          placeholder={t(
+                            'e.g. Monthly Bowling Chart & Management Review',
+                            't.ex. Månadsvis Bowling Chart & Management Review'
+                          )}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">ISO-krav *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('ISO clause *', 'ISO-krav *')}
+                        </label>
                         <select
                           value={orgIsoRef}
                           onChange={(e) => setOrgIsoRef(e.target.value)}
@@ -1577,10 +2213,10 @@ export const OnboardingWizardPage: React.FC = () => {
                       <button
                         type="submit"
                         disabled={!canGoalCreate || busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Skapa strategiskt toppmål</span>
+                        <span>{t('Create strategic goal', 'Skapa strategiskt toppmål')}</span>
                       </button>
                     </div>
                   </form>
@@ -1589,7 +2225,7 @@ export const OnboardingWizardPage: React.FC = () => {
                 {orgGoals.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-xs font-bold text-[var(--ink)]">
-                      Organization-mål i arbetsytan ({orgGoals.length})
+                      {t(`Organization goals (${orgGoals.length})`, `Organisationsmål (${orgGoals.length})`)}
                     </div>
                     <div className="space-y-1.5">
                       {orgGoals.map((g) => {
@@ -1601,7 +2237,7 @@ export const OnboardingWizardPage: React.FC = () => {
                             onClick={() => openModuleWithHandHold('goal', g.id)}
                             className="w-full text-left rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 hover:border-teal-600/50 cursor-pointer"
                           >
-                            <div>
+                            <div className="min-w-0">
                               <span className="font-mono font-bold text-teal-700 dark:text-teal-300 mr-2">{g.id}</span>
                               <span className="font-semibold text-[var(--ink)]">{g.title}</span>
                               <span className="text-[var(--muted)] ml-2">
@@ -1609,8 +2245,11 @@ export const OnboardingWizardPage: React.FC = () => {
                               </span>
                             </div>
                             <div className="flex items-center gap-1.5">
-                              <StatusBadge label={ready ? 'ISO Ready' : 'Incomplete'} tone={ready ? 'green' : 'amber'} />
-                              <StatusBadge label={g.approval} />
+                              <StatusBadge
+                                label={ready ? t('ISO Ready', 'ISO-redo') : t('Incomplete', 'Ofullständig')}
+                                tone={ready ? 'green' : 'amber'}
+                              />
+                              <StatusBadge label={tStatus(g.approval)} />
                             </div>
                           </button>
                         );
@@ -1628,14 +2267,19 @@ export const OnboardingWizardPage: React.FC = () => {
                   <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div className="flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                      <span>Skapa först ett Organization-mål i Steg 3 innan du bryter ner till Site och Department.</span>
+                      <span>
+                        {t(
+                          'Create an Organization goal in Step 3 before cascading to Site and Department.',
+                          'Skapa först ett organisationsmål i Steg 3 innan du bryter ner till anläggning och avdelning.'
+                        )}
+                      </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveStep(3)}
                       className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
                     >
-                      Gå till Steg 3
+                      {t('Go to Step 3', 'Gå till Steg 3')}
                     </button>
                   </div>
                 ) : (
@@ -1643,34 +2287,40 @@ export const OnboardingWizardPage: React.FC = () => {
                     {/* 4A: Site Goal */}
                     <form onSubmit={handleCreateSiteGoal} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[var(--ink)]">4A. Skapa Site-mål (Nivå 2)</span>
+                        <span className="font-bold text-[var(--ink)]">
+                          {t('4A. Create Site Goal (Level 2)', '4A. Skapa anläggningsmål (Nivå 2)')}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
-                            setSiteTitle(`Nå 68% OEE under ${year}`);
+                            setSiteTitle(t(`Reach 68% OEE in ${year}`, `Nå 68% OEE under ${year}`));
                             setSiteOwner('Site Manager');
                             setSiteTarget('68');
                           }}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Exempel</span>
+                          <span>{t('Example', 'Exempel')}</span>
                         </button>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Site</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Site', 'Anläggning')}
+                        </label>
                         <select
                           value={siteLevel}
                           onChange={(e) => setSiteLevel(e.target.value)}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         >
                           {ALL_SCOPES.filter((s) => s.startsWith('Site:')).map((s) => (
-                            <option key={s} value={s}>{s}</option>
+                            <option key={s} value={s}>{tScope(s)}</option>
                           ))}
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Primary Parent (Organization)</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Primary Parent (Organization)', 'Överordnat mål (Organisation)')}
+                        </label>
                         <select
                           value={siteParent}
                           onChange={(e) => setSiteParent(e.target.value)}
@@ -1684,19 +2334,23 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Site-målets titel *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Site goal title *', 'Anläggningsmålets titel *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={siteTitle}
                           onChange={(e) => setSiteTitle(e.target.value)}
-                          placeholder="t.ex. Nå 68% OEE i Uppsala 2027"
+                          placeholder={t('e.g. Reach 68% OEE in Uppsala 2027', 't.ex. Nå 68% OEE i Uppsala 2027')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block font-semibold text-[var(--muted)] mb-1">Målvärde</label>
+                          <label className="block font-semibold text-[var(--muted)] mb-1">
+                            {t('Target', 'Målvärde')}
+                          </label>
                           <input
                             type="number"
                             step="any"
@@ -1721,50 +2375,61 @@ export const OnboardingWizardPage: React.FC = () => {
                       <button
                         type="submit"
                         disabled={!canGoalCreate || busy}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                        className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Skapa Site-mål</span>
+                        <span>{t('Create Site Goal', 'Skapa anläggningsmål')}</span>
                       </button>
                     </form>
 
                     {/* 4B: Department Goal */}
                     <form onSubmit={handleCreateDeptGoal} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[var(--ink)]">4B. Skapa Department-mål (Nivå 3)</span>
+                        <span className="font-bold text-[var(--ink)]">
+                          {t('4B. Create Department Goal (Level 3)', '4B. Skapa avdelningsmål (Nivå 3)')}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
-                            setDeptTitle('Minska omställningsförluster med 30%');
+                            setDeptTitle(
+                              t('Reduce changeover losses by 30%', 'Minska omställningsförluster med 30%')
+                            );
                             setDeptOwner('Production Manager');
                             setDeptTarget('42');
                           }}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Exempel</span>
+                          <span>{t('Example', 'Exempel')}</span>
                         </button>
                       </div>
                       {siteGoals.length === 0 ? (
                         <p className="text-xs text-[var(--muted)] py-6">
-                          Skapa först ett Site-mål till vänster (4A) så kan du välja det som <strong>Primary Parent</strong> här.
+                          {t(
+                            'Create a Site Goal on the left (4A) first so you can select it as the Primary Parent here.',
+                            'Skapa först ett anläggningsmål till vänster (4A) så kan du välja det som överordnat mål här.'
+                          )}
                         </p>
                       ) : (
                         <>
                           <div>
-                            <label className="block font-semibold text-[var(--muted)] mb-1">Avdelning</label>
+                            <label className="block font-semibold text-[var(--muted)] mb-1">
+                              {t('Department', 'Avdelning')}
+                            </label>
                             <select
                               value={deptLevel}
                               onChange={(e) => setDeptLevel(e.target.value)}
                               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                             >
                               {ALL_SCOPES.filter((s) => s.startsWith('Department:')).map((s) => (
-                                <option key={s} value={s}>{s}</option>
+                                <option key={s} value={s}>{tScope(s)}</option>
                               ))}
                             </select>
                           </div>
                           <div>
-                            <label className="block font-semibold text-[var(--muted)] mb-1">Primary Parent (Site)</label>
+                            <label className="block font-semibold text-[var(--muted)] mb-1">
+                              {t('Primary Parent (Site)', 'Överordnat mål (Anläggning)')}
+                            </label>
                             <select
                               value={deptParent}
                               onChange={(e) => setDeptParent(e.target.value)}
@@ -1772,25 +2437,29 @@ export const OnboardingWizardPage: React.FC = () => {
                             >
                               {permittedParents(goals, deptLevel).map((p) => (
                                 <option key={p.id} value={p.id}>
-                                  {p.id} · {p.title} ({p.level})
+                                  {p.id} · {p.title} ({tScope(p.level)})
                                 </option>
                               ))}
                             </select>
                           </div>
                           <div>
-                            <label className="block font-semibold text-[var(--muted)] mb-1">Avdelningsmålets titel *</label>
+                            <label className="block font-semibold text-[var(--muted)] mb-1">
+                              {t('Department goal title *', 'Avdelningsmålets titel *')}
+                            </label>
                             <input
                               type="text"
                               required
                               value={deptTitle}
                               onChange={(e) => setDeptTitle(e.target.value)}
-                              placeholder="t.ex. Minska omställningsförluster med 30%"
+                              placeholder={t('e.g. Reduce changeover losses by 30%', 't.ex. Minska omställningsförluster med 30%')}
                               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             <div>
-                              <label className="block font-semibold text-[var(--muted)] mb-1">Målvärde</label>
+                              <label className="block font-semibold text-[var(--muted)] mb-1">
+                                {t('Target', 'Målvärde')}
+                              </label>
                               <input
                                 type="number"
                                 step="any"
@@ -1815,10 +2484,10 @@ export const OnboardingWizardPage: React.FC = () => {
                           <button
                             type="submit"
                             disabled={!canGoalCreate || busy}
-                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                            className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>Skapa Department-mål</span>
+                            <span>{t('Create Department Goal', 'Skapa avdelningsmål')}</span>
                           </button>
                         </>
                       )}
@@ -1826,10 +2495,11 @@ export const OnboardingWizardPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Mini Live Cascade Preview */}
                 {goals.length > 0 && (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2 text-xs">
-                    <div className="font-bold text-[var(--ink)]">Live Goal Cascade-träd ({goals.length} mål)</div>
+                    <div className="font-bold text-[var(--ink)]">
+                      {t(`Live Goal Tree (${goals.length} goals)`, `Live-målträd (${goals.length} mål)`)}
+                    </div>
                     <div className="space-y-1.5">
                       {orgGoals.map((og) => {
                         const sites = goals.filter((s) => s.parent === og.id);
@@ -1837,20 +2507,21 @@ export const OnboardingWizardPage: React.FC = () => {
                           <div key={og.id} className="space-y-1">
                             <div className="font-semibold text-[var(--ink)]">
                               <span className="font-mono text-teal-700 dark:text-teal-300 mr-1.5">{og.id}</span>
-                              {og.title} <span className="text-[var(--muted)] font-normal">(Organization)</span>
+                              {og.title}{' '}
+                              <span className="text-[var(--muted)] font-normal">({tScope('Organization')})</span>
                             </div>
                             {sites.map((sg) => {
                               const depts = goals.filter((d) => d.parent === sg.id);
                               return (
-                                <div key={sg.id} className="pl-5 border-l border-dashed border-[var(--border-strong)] ml-2 space-y-1">
+                                <div key={sg.id} className="pl-4 sm:pl-5 border-l border-dashed border-[var(--border-strong)] ml-2 space-y-1">
                                   <div className="text-[var(--ink)]">
                                     <span className="font-mono text-[var(--muted)] mr-1.5">{sg.id}</span>
-                                    {sg.title} <span className="text-[var(--muted)]">({sg.level})</span>
+                                    {sg.title} <span className="text-[var(--muted)]">({tScope(sg.level)})</span>
                                   </div>
                                   {depts.map((dg) => (
-                                    <div key={dg.id} className="pl-5 border-l border-dashed border-[var(--border-strong)] ml-2 text-[var(--muted)]">
+                                    <div key={dg.id} className="pl-4 sm:pl-5 border-l border-dashed border-[var(--border-strong)] ml-2 text-[var(--muted)]">
                                       <span className="font-mono mr-1.5">{dg.id}</span>
-                                      <span className="text-[var(--ink)]">{dg.title}</span> ({dg.level})
+                                      <span className="text-[var(--ink)]">{dg.title}</span> ({tScope(dg.level)})
                                     </div>
                                   ))}
                                 </div>
@@ -1869,26 +2540,38 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 5 && (
               <div className="space-y-4">
                 {goals.length === 0 ? (
-                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex items-center justify-between gap-3 text-xs">
-                    <span>Skapa först mål i Steg 3–4 innan Catchball och formellt godkännande.</span>
-                    <button type="button" onClick={() => setActiveStep(3)} className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                      Gå till Steg 3
+                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span>
+                      {t(
+                        'Create goals in Steps 3–4 before running Catchball and formal approval.',
+                        'Skapa först mål i Steg 3–4 innan Catchball och formellt godkännande.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(3)}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      {t('Go to Step 3', 'Gå till Steg 3')}
                     </button>
                   </div>
                 ) : (
                   <>
-                    {/* Separation of duties helper for Admin */}
                     {isActualAdmin && !canApprove && (
                       <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
                         <div className="text-[var(--ink)]">
-                          <strong>ISO Separation of Duties:</strong> Rollen <em>Administrator</em> bygger och konfigurerar systemet, men formellt godkännande (<em>Approve</em>) kräver rollen <strong>General director</strong> eller <strong>QMS auditor</strong>.
+                          <strong>{t('ISO Separation of Duties:', 'ISO-rollseparation:')}</strong>{' '}
+                          {t(
+                            'Administrator configures the workspace, while formal approval requires General director or QMS auditor.',
+                            'Administratör konfigurerar arbetsytan, medan formellt godkännande kräver VD eller Kvalitetschef.'
+                          )}
                         </div>
                         <button
                           type="button"
                           onClick={() => setPreviewRole('General director')}
-                          className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer whitespace-nowrap"
+                          className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
                         >
-                          Växla till General director-vy
+                          {t('Switch to General director view', 'Växla till VD-vy')}
                         </button>
                       </div>
                     )}
@@ -1902,15 +2585,15 @@ export const OnboardingWizardPage: React.FC = () => {
                             key={g.id}
                             className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
                           >
-                            <div className="space-y-0.5">
+                            <div className="space-y-0.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono font-bold text-[var(--muted)]">{g.id}</span>
-                                <span className="font-semibold text-[var(--ink)]">{g.title}</span>
-                                <StatusBadge label={g.approval} />
-                                {cb && <StatusBadge label={`Catchball: ${cb.status}`} tone="teal" />}
+                                <span className="font-semibold text-[var(--ink)] break-words">{g.title}</span>
+                                <StatusBadge label={tStatus(g.approval)} />
+                                {cb && <StatusBadge label={`Catchball: ${tStatus(cb.status)}`} tone="teal" />}
                               </div>
                               <div className="text-[11px] text-[var(--muted)]">
-                                {g.level} · Mål: {g.target} {g.unit} · Revision v{g.revision}
+                                {tScope(g.level)} · {t('Target:', 'Mål:')} {g.target} {g.unit} · v{g.revision}
                               </div>
                             </div>
 
@@ -1918,7 +2601,7 @@ export const OnboardingWizardPage: React.FC = () => {
                               {g.approval === 'Approved' ? (
                                 <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                                   <CheckCircle2 className="w-4 h-4" />
-                                  Officiellt godkänt
+                                  {t('Formally approved', 'Officiellt godkänt')}
                                 </span>
                               ) : pendingAp ? (
                                 <div className="w-full space-y-2">
@@ -1959,10 +2642,12 @@ export const OnboardingWizardPage: React.FC = () => {
                                       onClick={() => decideApproval(pendingAp.id, 'Approved')}
                                       className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                                     >
-                                      Approve ({pendingAp.id})
+                                      {t(`Approve (${pendingAp.id})`, `Godkänn (${pendingAp.id})`)}
                                     </button>
                                   ) : (
-                                    <span className="text-[11px] text-[var(--muted)]">Väntar GD / QMS auditor</span>
+                                    <span className="text-[11px] text-[var(--muted)]">
+                                      {t('Awaiting GD / QMS auditor', 'Väntar på VD / Kvalitetschef')}
+                                    </span>
                                   )}
                                 </div>
                               ) : g.level === 'Organization' ? (
@@ -1971,7 +2656,7 @@ export const OnboardingWizardPage: React.FC = () => {
                                   onClick={() => submitGoal(g.id)}
                                   className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 cursor-pointer"
                                 >
-                                  Skicka till Approvals
+                                  {t('Submit for approval', 'Skicka till godkännande')}
                                 </button>
                               ) : !cb ? (
                                 <button
@@ -1980,15 +2665,18 @@ export const OnboardingWizardPage: React.FC = () => {
                                     await createCatchball({
                                       goalId: g.id,
                                       target: Number(g.target || 0),
-                                      resources: g.resources || 'Ordinarie teamresurser',
+                                      resources: g.resources || t('Regular team resources', 'Ordinarie teamresurser'),
                                       due: g.planDue || `${year}-12-31`,
-                                      reason: `Förslag på målnivå för ${g.title} enligt strategisk nedbrytning.`,
+                                      reason: t(
+                                        `Proposed target for ${g.title} per strategic cascade.`,
+                                        `Förslag på målnivå för ${g.title} enligt strategisk nedbrytning.`
+                                      ),
                                       recipientScope: g.level,
                                     });
                                   }}
                                   className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800 cursor-pointer"
                                 >
-                                  1. Starta Catchball
+                                  {t('1. Start Catchball', '1. Starta Catchball')}
                                 </button>
                               ) : cb.status === 'Draft' && cbCanAct(cb, 'send', activeRole, goals, initiatives) ? (
                                 <button
@@ -1996,7 +2684,7 @@ export const OnboardingWizardPage: React.FC = () => {
                                   onClick={() => sendCatchball(cb.id)}
                                   className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800 cursor-pointer"
                                 >
-                                  2. Skicka förslag
+                                  {t('2. Send proposal', '2. Skicka förslag')}
                                 </button>
                               ) : cbCanAct(cb, 'align', activeRole, goals, initiatives) ? (
                                 <button
@@ -2004,7 +2692,7 @@ export const OnboardingWizardPage: React.FC = () => {
                                   onClick={() => alignCatchball(cb.id)}
                                   className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                                 >
-                                  3. Agree &amp; Align
+                                  {t('3. Agree & Align', '3. Enas & bekräfta')}
                                 </button>
                               ) : cb.status === 'Aligned' ? (
                                 <button
@@ -2012,7 +2700,7 @@ export const OnboardingWizardPage: React.FC = () => {
                                   onClick={() => submitCatchballForApproval(cb.id)}
                                   className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 cursor-pointer"
                                 >
-                                  4. Skicka till Approvals
+                                  {t('4. Submit for approval', '4. Skicka till godkännande')}
                                 </button>
                               ) : (
                                 <button
@@ -2020,7 +2708,7 @@ export const OnboardingWizardPage: React.FC = () => {
                                   onClick={() => openModuleWithHandHold('catchballitem', cb.id)}
                                   className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                                 >
-                                  Öppna {cb.id}
+                                  {t(`Open ${cb.id}`, `Öppna ${cb.id}`)}
                                 </button>
                               )}
                             </div>
@@ -2036,7 +2724,7 @@ export const OnboardingWizardPage: React.FC = () => {
                           onClick={() => setPreviewRole(actualRole)}
                           className="text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                         >
-                          Återgå till {formatRoleLabel(actualRole)}-roll
+                          {t(`Return to ${tRole(actualRole)} role`, `Återgå till rollen ${tRole(actualRole)}`)}
                         </button>
                       </div>
                     )}
@@ -2049,22 +2737,35 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 6 && (
               <div className="space-y-4">
                 {goals.length === 0 ? (
-                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex items-center justify-between gap-3 text-xs">
-                    <span>Skapa minst ett mål i Steg 3–4 innan du skapar ett förbättringsinitiativ.</span>
-                    <button type="button" onClick={() => setActiveStep(3)} className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                      Gå till Steg 3
+                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span>
+                      {t(
+                        'Create at least one goal in Steps 3–4 before adding an improvement initiative.',
+                        'Skapa minst ett mål i Steg 3–4 innan du skapar ett förbättringsinitiativ.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(3)}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      {t('Go to Step 3', 'Gå till Steg 3')}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleCreateInitiative} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-bold text-[var(--ink)]">Skapa förbättringsinitiativ (länkas automatiskt ● Strong i X-Matrix)</div>
+                      <div className="font-bold text-[var(--ink)]">
+                        {t('Create improvement initiative', 'Skapa förbättringsinitiativ')}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
-                          setInitTitle('SMED-pilot Linje 3 · Snabbare omställningar');
+                          setInitTitle(
+                            t('SMED Pilot Line 3 · Faster Changeovers', 'SMED-pilot Linje 3 · Snabbare omställningar')
+                          );
                           setInitOwner('Production Manager');
-                          setInitValueStream('Linje 3 Förpackning · Flaskhals');
+                          setInitValueStream(t('Line 3 Packaging · Bottleneck', 'Linje 3 Förpackning · Flaskhals'));
                           setInitBudget('120 000 kr');
                           setInitBottleneck(true);
                           setInitSqdc({ S: 1, Q: 1, D: 2, C: 2 });
@@ -2072,38 +2773,44 @@ export const OnboardingWizardPage: React.FC = () => {
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
-                        <span>Fyll i exempeldata (SMED)</span>
+                        <span>{t('Fill example (SMED)', 'Fyll i exempel (SMED)')}</span>
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="sm:col-span-2">
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Initiativets namn *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Initiative name *', 'Initiativets namn *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={initTitle}
                           onChange={(e) => setInitTitle(e.target.value)}
-                          placeholder="t.ex. SMED-pilot på Linje 3"
+                          placeholder={t('e.g. SMED pilot on Line 3', 't.ex. SMED-pilot på Linje 3')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Stöttar mål *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Supports goal *', 'Stöttar mål *')}
+                        </label>
                         <select
                           value={initGoal}
                           onChange={(e) => setInitGoal(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
+                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-2 text-xs"
                         >
                           {goals.map((g) => (
                             <option key={g.id} value={g.id}>
-                              {g.id} · {g.title} ({g.level})
+                              {g.id} · {g.title}
                             </option>
                           ))}
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Ansvarig</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Owner', 'Ansvarig')}
+                        </label>
                         <input
                           type="text"
                           value={initOwner}
@@ -2112,17 +2819,21 @@ export const OnboardingWizardPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Värdeflöde / Flaskhals</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Value stream / Bottleneck', 'Värdeflöde / Flaskhals')}
+                        </label>
                         <input
                           type="text"
                           value={initValueStream}
                           onChange={(e) => setInitValueStream(e.target.value)}
-                          placeholder="t.ex. Linje 3 · Kapacitetsflaskhals"
+                          placeholder={t('e.g. Line 3 · Capacity bottleneck', 't.ex. Linje 3 · Kapacitetsflaskhals')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Budgetuppskattning</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Budget estimate', 'Budgetuppskattning')}
+                        </label>
                         <input
                           type="text"
                           value={initBudget}
@@ -2141,9 +2852,9 @@ export const OnboardingWizardPage: React.FC = () => {
                             onChange={(e) => setInitSqdc((p) => ({ ...p, [k]: Number(e.target.value) }))}
                             className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-xs"
                           >
-                            <option value={0}>0 · Ingen</option>
-                            <option value={1}>1 · Sekundär</option>
-                            <option value={2}>2 · Primär</option>
+                            <option value={0}>{t('0 · None', '0 · Ingen')}</option>
+                            <option value={1}>{t('1 · Secondary', '1 · Sekundär')}</option>
+                            <option value={2}>{t('2 · Primary', '2 · Primär')}</option>
                           </select>
                         </div>
                       ))}
@@ -2156,15 +2867,15 @@ export const OnboardingWizardPage: React.FC = () => {
                           checked={initBottleneck}
                           onChange={(e) => setInitBottleneck(e.target.checked)}
                         />
-                        <span>Markera som TOC-systemflaskhals</span>
+                        <span>{t('Flag as system bottleneck (TOC)', 'Markera som flaskhals (TOC)')}</span>
                       </label>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Skapa initiativ</span>
+                        <span>{t('Create initiative', 'Skapa initiativ')}</span>
                       </button>
                     </div>
                   </form>
@@ -2177,7 +2888,7 @@ export const OnboardingWizardPage: React.FC = () => {
                         key={i.id}
                         type="button"
                         onClick={() => openModuleWithHandHold('initiative', i.id)}
-                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs hover:border-teal-600/50 cursor-pointer"
+                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs hover:border-teal-600/50 cursor-pointer text-left"
                       >
                         <span className="font-mono font-bold text-teal-700 dark:text-teal-300 mr-1.5">{i.id}</span>
                         <span className="font-semibold text-[var(--ink)]">{i.title}</span>
@@ -2193,20 +2904,31 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 7 && (
               <div className="space-y-4">
                 {initiatives.length === 0 || kpis.length === 0 ? (
-                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex items-center justify-between gap-3 text-xs">
-                    <span>Du behöver minst en KPI (Steg 2) och ett Initiativ (Steg 6) för att koppla ihop X-Matrix.</span>
-                    <button type="button" onClick={() => setActiveStep(initiatives.length === 0 ? 6 : 2)} className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                      Gå till saknat steg
+                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span>
+                      {t(
+                        'You need at least one KPI (Step 2) and one Initiative (Step 6) to link X-Matrix.',
+                        'Du behöver minst en KPI (Steg 2) och ett initiativ (Steg 6) för att koppla ihop X-matrisen.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(initiatives.length === 0 ? 6 : 2)}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      {t('Go to missing step', 'Gå till saknat steg')}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleLinkXMatrix} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                     <div className="font-bold text-[var(--ink)]">
-                      Koppla Initiativ → KPI (Nordöstra kvadranten) &amp; KPI-ägare (Sydöstra vingen)
+                      {t('Link Initiative → KPI & KPI Owner', 'Koppla Initiativ → KPI & KPI-ägare')}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Initiativ</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Initiative', 'Initiativ')}
+                        </label>
                         <select
                           value={mxInitId}
                           onChange={(e) => setMxInitId(e.target.value)}
@@ -2218,7 +2940,9 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">KPI som påverkas</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Impacted KPI', 'KPI som påverkas')}
+                        </label>
                         <select
                           value={mxKpiId}
                           onChange={(e) => setMxKpiId(e.target.value)}
@@ -2230,53 +2954,61 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Påverkansstyrka</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Impact strength', 'Påverkansstyrka')}
+                        </label>
                         <select
                           value={mxStrength}
                           onChange={(e) => setMxStrength(Number(e.target.value) as 0.5 | 1 | 2)}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-2 text-xs"
                         >
-                          <option value={2}>● Strong (Primär påverkan)</option>
-                          <option value={1}>◐ Medium (Stödjande)</option>
-                          <option value={0.5}>○ Weak (Indirekt)</option>
+                          <option value={2}>{t('● Strong (Primary)', '● Stark (Primär)')}</option>
+                          <option value={1}>{t('◐ Medium (Supporting)', '◐ Medel (Stödjande)')}</option>
+                          <option value={0.5}>{t('○ Weak (Indirect)', '○ Svag (Indirekt)')}</option>
                         </select>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border)]">
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Tvärfunktionell KPI-ägare (SE-vingen)</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Cross-functional KPI owner', 'KPI-ägare')}
+                        </label>
                         <input
                           type="text"
                           value={mxOwnerName}
                           onChange={(e) => setMxOwnerName(e.target.value)}
-                          placeholder="t.ex. Production Manager"
+                          placeholder={t('e.g. Production Manager', 't.ex. Production Manager')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Ägarskapsnivå</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Ownership level', 'Ägarskapsnivå')}
+                        </label>
                         <select
                           value={mxOwnerStrength}
                           onChange={(e) => setMxOwnerStrength(Number(e.target.value) as 1 | 2)}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-2 text-xs"
                         >
-                          <option value={2}>● Primary Owner</option>
-                          <option value={1}>◐ Supporting Owner</option>
+                          <option value={2}>{t('● Primary Owner', '● Huvudägare')}</option>
+                          <option value={1}>{t('◐ Supporting Owner', '◐ Medansvarig')}</option>
                         </select>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-[11px] text-[var(--muted)]">
-                        Aktiva kopplingar: <strong>{initToKpiLinks.length}</strong> Init→KPI · <strong>{activeKpiOwners.length}</strong> KPI-ägare
+                        {t('Active links:', 'Aktiva kopplingar:')} <strong>{initToKpiLinks.length}</strong>{' '}
+                        {t('Init→KPI', 'Initiativ→KPI')} · <strong>{activeKpiOwners.length}</strong>{' '}
+                        {t('KPI owners', 'KPI-ägare')}
                       </span>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                       >
-                        <span>Spara X-Matrix-koppling</span>
+                        <span>{t('Save X-Matrix link', 'Spara X-matris-koppling')}</span>
                       </button>
                     </div>
                   </form>
@@ -2288,10 +3020,19 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 8 && (
               <div className="space-y-4">
                 {initiatives.length === 0 ? (
-                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex items-center justify-between gap-3 text-xs">
-                    <span>Skapa först ett initiativ i Steg 6 så kan Project A3 kopplas direkt under det.</span>
-                    <button type="button" onClick={() => setActiveStep(6)} className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                      Gå till Steg 6
+                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span>
+                      {t(
+                        'Create an initiative in Step 6 first so Project A3 can link directly under it.',
+                        'Skapa först ett initiativ i Steg 6 så kan Projekt A3 kopplas direkt under det.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(6)}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      {t('Go to Step 6', 'Gå till Steg 6')}
                     </button>
                   </div>
                 ) : (
@@ -2299,27 +3040,36 @@ export const OnboardingWizardPage: React.FC = () => {
                     {/* 8A: Project A3 */}
                     <form onSubmit={handleCreateProjectA3} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[var(--ink)]">8A. Skapa Project A3 + 5-Why</span>
+                        <span className="font-bold text-[var(--ink)]">
+                          {t('8A. Create Project A3 + 5-Why', '8A. Skapa Projekt A3 + 5-Why')}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
-                            setProjTitle('SMED Linje 3 · Standardiserad omställning');
+                            setProjTitle(t('SMED Line 3 · Standardized Changeover', 'SMED Linje 3 · Standardiserad omställning'));
                             setProjOwner('Process Engineer');
                             setProjTier('Full A3');
-                            setProjProblem('Omställningar på Linje 3 tar i snitt 60 minuter och orsakar 18% förlorad produktionstid.');
-                            setProjCurrent('60 min/ställ · verktyg saknas vid linjen');
-                            setProjTargetText('≤ 42 min/ställ (-30%) senast Q3');
-                            setProjRoot('Externa förberedelser görs först efter maskinstopp.');
-                            setProjCounter('Standardiserad verktygsvagn + SMED-checklista före stopp.');
+                            setProjProblem(
+                              t(
+                                'Changeovers on Line 3 average 60 minutes and cause 18% lost production time.',
+                                'Omställningar på Linje 3 tar i snitt 60 minuter och orsakar 18% förlorad produktionstid.'
+                              )
+                            );
+                            setProjCurrent(t('60 min/setup · tools missing at line', '60 min/ställ · verktyg saknas vid linjen'));
+                            setProjTargetText(t('≤ 42 min/setup (-30%) by Q3', '≤ 42 min/ställ (-30%) senast Q3'));
+                            setProjRoot(t('External prep starts only after machine stops.', 'Externa förberedelser görs först efter maskinstopp.'));
+                            setProjCounter(t('Standard tool cart + SMED pre-stop checklist.', 'Standardiserad verktygsvagn + SMED-checklista före stopp.'));
                           }}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Exempel</span>
+                          <span>{t('Example', 'Exempel')}</span>
                         </button>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Initiativ</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Initiative', 'Initiativ')}
+                        </label>
                         <select
                           value={projInit}
                           onChange={(e) => setProjInit(e.target.value)}
@@ -2331,19 +3081,23 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Projekttitel *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Project title *', 'Projekttitel *')}
+                        </label>
                         <input
                           type="text"
                           required
                           value={projTitle}
                           onChange={(e) => setProjTitle(e.target.value)}
-                          placeholder="t.ex. SMED Linje 3"
+                          placeholder={t('e.g. SMED Line 3', 't.ex. SMED Linje 3')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block font-semibold text-[var(--muted)] mb-1">Projektledare</label>
+                          <label className="block font-semibold text-[var(--muted)] mb-1">
+                            {t('Project leader', 'Projektledare')}
+                          </label>
                           <input
                             type="text"
                             value={projOwner}
@@ -2352,7 +3106,9 @@ export const OnboardingWizardPage: React.FC = () => {
                           />
                         </div>
                         <div>
-                          <label className="block font-semibold text-[var(--muted)] mb-1">Djup (Tier)</label>
+                          <label className="block font-semibold text-[var(--muted)] mb-1">
+                            {t('Depth (Tier)', 'Djup (Nivå)')}
+                          </label>
                           <select
                             value={projTier}
                             onChange={(e) => setProjTier(e.target.value as EscalationTier)}
@@ -2365,37 +3121,46 @@ export const OnboardingWizardPage: React.FC = () => {
                         </div>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Problem &amp; Rotårsak</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Problem & Root cause', 'Problem & Rotorsak')}
+                        </label>
                         <textarea
                           rows={2}
                           value={projProblem}
                           onChange={(e) => setProjProblem(e.target.value)}
-                          placeholder="Vad är problemet och dess rotårsak?"
+                          placeholder={t('What is the problem and root cause?', 'Vad är problemet och dess rotorsak?')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         />
                       </div>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                        className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Skapa Project A3</span>
+                        <span>{t('Create Project A3', 'Skapa Projekt A3')}</span>
                       </button>
                     </form>
 
                     {/* 8B: Project Tasks */}
                     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
-                      <div className="font-bold text-[var(--ink)]">8B. Lägg till konkreta Project Tasks ({tasks.length})</div>
+                      <div className="font-bold text-[var(--ink)]">
+                        {t(`8B. Add concrete tasks (${tasks.length})`, `8B. Lägg till uppgifter (${tasks.length})`)}
+                      </div>
                       {projects.length === 0 ? (
                         <p className="text-xs text-[var(--muted)] py-6">
-                          Skapa först ditt Project A3 till vänster (8A) så kan du lägga till uppgifter och se projektprocenten räknas upp automatiskt.
+                          {t(
+                            'Create your Project A3 on the left (8A) first to add tasks and track automatic progress.',
+                            'Skapa först ditt Projekt A3 till vänster (8A) för att lägga till uppgifter och se automatisk progress.'
+                          )}
                         </p>
                       ) : (
                         <>
                           <form onSubmit={handleAddTask} className="space-y-2.5">
                             <div>
-                              <label className="block font-semibold text-[var(--muted)] mb-1">Project A3</label>
+                              <label className="block font-semibold text-[var(--muted)] mb-1">
+                                {t('Project A3', 'Projekt A3')}
+                              </label>
                               <select
                                 value={taskProjId}
                                 onChange={(e) => setTaskProjId(e.target.value)}
@@ -2408,47 +3173,54 @@ export const OnboardingWizardPage: React.FC = () => {
                                 ))}
                               </select>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex flex-wrap sm:flex-nowrap gap-2">
                               <input
                                 type="text"
                                 required
                                 value={taskTitle}
                                 onChange={(e) => setTaskTitle(e.target.value)}
-                                placeholder="t.ex. Bygg SMED-vagn & märk verktyg"
-                                className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
+                                placeholder={t('e.g. Build SMED cart & label tools', 't.ex. Bygg SMED-vagn & märk verktyg')}
+                                className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                               />
                               <button
                                 type="submit"
                                 disabled={busy}
-                                className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800 cursor-pointer shrink-0"
+                                className="min-h-[36px] rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800 cursor-pointer shrink-0"
                               >
-                                + Task
+                                {t('+ Task', '+ Uppgift')}
                               </button>
                             </div>
                             <button
                               type="button"
-                              onClick={() => setTaskTitle('Standardisera extern verktygsförberedelse på Linje 3')}
+                              onClick={() =>
+                                setTaskTitle(
+                                  t(
+                                    'Standardize external tool preparation on Line 3',
+                                    'Standardisera extern verktygsförberedelse på Linje 3'
+                                  )
+                                )
+                              }
                               className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                             >
                               <Sparkles className="w-3 h-3" />
-                              <span>Fyll i exempel-task</span>
+                              <span>{t('Fill example task', 'Fyll i exempeluppgift')}</span>
                             </button>
                           </form>
 
                           {tasks.length > 0 && (
                             <div className="space-y-1.5 pt-2 border-t border-[var(--border)] max-h-40 overflow-y-auto">
-                              {tasks.slice(0, 6).map((t) => (
-                                <div key={t.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
+                              {tasks.slice(0, 6).map((tk) => (
+                                <div key={tk.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
                                   <span className="truncate font-medium text-[var(--ink)]">
-                                    <span className="font-mono text-[var(--muted)] mr-1">{t.id}</span>
-                                    {t.title}
+                                    <span className="font-mono text-[var(--muted)] mr-1">{tk.id}</span>
+                                    {tk.title}
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => toggleTaskStatus(t.id)}
+                                    onClick={() => toggleTaskStatus(tk.id)}
                                     className="cursor-pointer shrink-0"
                                   >
-                                    <StatusBadge label={t.status} />
+                                    <StatusBadge label={tStatus(tk.status)} />
                                   </button>
                                 </div>
                               ))}
@@ -2466,41 +3238,56 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 9 && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
-                  <div className="font-bold text-[var(--ink)]">9A. Logga dagens Safety Cross</div>
+                  <div className="font-bold text-[var(--ink)]">
+                    {t('9A. Log today’s Safety Cross', '9A. Logga dagens Safety Cross')}
+                  </div>
                   <p className="text-[var(--muted)] leading-relaxed">
-                    Klicka nedan för att registrera dagens status på Safety &amp; Quality Cross (Grön = OK · Gul = Tillbud · Röd = Olycka/Avvikelse).
+                    {t(
+                      'Log today’s Safety & Quality Cross status (Green = OK · Yellow = Near miss · Red = Incident).',
+                      'Registrera dagens status på Safety & Quality Cross (Grön = OK · Gul = Tillbud · Röd = Olycka/Avvikelse).'
+                    )}
                   </p>
                   <button
                     type="button"
                     onClick={async () => {
                       const day = Math.min(28, new Date().getDate());
                       await toggleSafetyDay(scope, `${year}-01`, day);
-                      toast('Dagens Safety Cross-status uppdaterad', 'success');
+                      toast(
+                        t('Today’s Safety Cross status updated', 'Dagens Safety Cross-status uppdaterad'),
+                        'success'
+                      );
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                   >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>Markera dag i Safety Cross ({scope})</span>
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>{t(`Mark day (${tScope(scope)})`, `Markera dag (${tScope(scope)})`)}</span>
                   </button>
                   <div className="text-[11px] text-[var(--muted)]">
-                    Status: {hasSafetyEntry ? 'Minst en dag registrerad ✓' : 'Ingen dag registrerad ännu'}
+                    {t('Status:', 'Status:')}{' '}
+                    {hasSafetyEntry
+                      ? t('At least one day logged ✓', 'Minst en dag registrerad ✓')
+                      : t('No day logged yet', 'Ingen dag registrerad ännu')}
                   </div>
                 </div>
 
                 <form onSubmit={handleCreatePulseCard} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[var(--ink)]">9B. Skapa dagligt Pulse Card (Kanban)</span>
+                    <span className="font-bold text-[var(--ink)]">
+                      {t('9B. Create Daily Pulse Card', '9B. Skapa dagligt pulskort')}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        setPulseTitle('Sensorfel vid etikettering Linje 3 — snabbjustering');
+                        setPulseTitle(
+                          t('Label sensor drift on Line 3 — quick adjustment', 'Sensorfel vid etikettering Linje 3 — snabbjustering')
+                        );
                         setPulseRoute('Direct fix');
                         setPulseOwner('Team Leader');
                       }}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Exempel</span>
+                      <span>{t('Example', 'Exempel')}</span>
                     </button>
                   </div>
                   <input
@@ -2508,7 +3295,7 @@ export const OnboardingWizardPage: React.FC = () => {
                     required
                     value={pulseTitle}
                     onChange={(e) => setPulseTitle(e.target.value)}
-                    placeholder="Beskriv dagens avvikelse eller uppgift..."
+                    placeholder={t('Describe today’s deviation or task...', 'Beskriv dagens avvikelse eller uppgift...')}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                   />
                   <div className="grid grid-cols-2 gap-2">
@@ -2517,25 +3304,25 @@ export const OnboardingWizardPage: React.FC = () => {
                       onChange={(e) => setPulseRoute(e.target.value as PulseCard['routeType'])}
                       className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                     >
-                      <option value="Direct fix">Direct fix</option>
+                      <option value="Direct fix">{t('Direct fix', 'Snabbåtgärd')}</option>
                       <option value="A3">A3</option>
-                      <option value="Escalate">Escalate</option>
+                      <option value="Escalate">{t('Escalate', 'Eskalera')}</option>
                     </select>
                     <input
                       type="text"
                       value={pulseOwner}
                       onChange={(e) => setPulseOwner(e.target.value)}
-                      placeholder="Ansvarig"
+                      placeholder={t('Owner', 'Ansvarig')}
                       className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Skapa Pulse Card på Daily Board</span>
+                    <span>{t('Create Pulse Card', 'Skapa pulskort')}</span>
                   </button>
                 </form>
               </div>
@@ -2545,16 +3332,27 @@ export const OnboardingWizardPage: React.FC = () => {
             {activeStep === 10 && (
               <div className="space-y-4">
                 {kpis.length === 0 ? (
-                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex items-center justify-between gap-3 text-xs">
-                    <span>Skapa först en KPI i Steg 2 innan du registrerar månadsutfall.</span>
-                    <button type="button" onClick={() => setActiveStep(2)} className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                      Gå till Steg 2
+                  <div className="rounded-xl border border-amber-600/25 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span>
+                      {t(
+                        'Create a KPI in Step 2 first before logging monthly actuals.',
+                        'Skapa först en KPI i Steg 2 innan du registrerar månadsutfall.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(2)}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      {t('Go to Step 2', 'Gå till Steg 2')}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleSaveKpiMonth} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-[var(--ink)]">Mata in månadsutfall i Bowling Chart</span>
+                      <span className="font-bold text-[var(--ink)]">
+                        {t('Log monthly actual in Bowling Chart', 'Mata in månadsutfall i Bowling Chart')}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -2565,12 +3363,14 @@ export const OnboardingWizardPage: React.FC = () => {
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
-                        <span>Fyll i Jan-exempel (55 mot mål 56)</span>
+                        <span>{t('Fill Jan example (55 vs target 56)', 'Fyll i Jan-exempel (55 mot mål 56)')}</span>
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                       <div className="sm:col-span-2">
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Välj KPI</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Select KPI', 'Välj KPI')}
+                        </label>
                         <select
                           value={actualKpiId}
                           onChange={(e) => setActualKpiId(e.target.value)}
@@ -2582,19 +3382,25 @@ export const OnboardingWizardPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Månad ({year})</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t(`Month (${year})`, `Månad (${year})`)}
+                        </label>
                         <select
                           value={actualMonthIdx}
                           onChange={(e) => setActualMonthIdx(Number(e.target.value))}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-2 text-xs"
                         >
-                          {MONTHS_SHORT.map((m, idx) => (
-                            <option key={m} value={idx}>{m} {year}</option>
+                          {Array.from({ length: 12 }, (_, idx) => (
+                            <option key={idx} value={idx}>
+                              {tMonth(idx)} {year}
+                            </option>
                           ))}
                         </select>
                       </div>
                       <div>
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Månadsmål</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Monthly target', 'Månadsmål')}
+                        </label>
                         <input
                           type="number"
                           step="any"
@@ -2607,34 +3413,37 @@ export const OnboardingWizardPage: React.FC = () => {
                     </div>
                     <div className="flex flex-wrap items-end justify-between gap-3">
                       <div className="w-full sm:w-48">
-                        <label className="block font-semibold text-[var(--muted)] mb-1">Faktiskt utfall (Actual) *</label>
+                        <label className="block font-semibold text-[var(--muted)] mb-1">
+                          {t('Actual value *', 'Faktiskt utfall *')}
+                        </label>
                         <input
                           type="number"
                           step="any"
                           required
                           value={actualVal}
                           onChange={(e) => setActualVal(e.target.value)}
-                          placeholder="Ange uppmätt värde"
+                          placeholder={t('Enter measured value', 'Ange uppmätt värde')}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs font-mono tabular-nums"
                         />
                       </div>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
                       >
-                        <span>Spara månadsutfall</span>
+                        <span>{t('Save monthly actual', 'Spara månadsutfall')}</span>
                       </button>
                     </div>
 
                     {selectedActualKpi && (
                       <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="text-[var(--muted)]">
-                          Beräknad KPI-status:{' '}
-                          <StatusBadge label={selectedActualStatus.label} />
+                          {t('KPI status:', 'KPI-status:')}{' '}
+                          <StatusBadge label={tStatus(selectedActualStatus.label)} />
                         </span>
                         <span className="font-mono text-[var(--ink)] tabular-nums">
-                          Senaste utfall: {selectedActualStatus.actual ?? '—'} / Mål: {selectedActualStatus.target ?? '—'} {selectedActualKpi.unit}
+                          {t('Latest:', 'Senaste:')} {selectedActualStatus.actual ?? '—'} / {t('Target:', 'Mål:')}{' '}
+                          {selectedActualStatus.target ?? '—'} {selectedActualKpi.unit}
                         </span>
                       </div>
                     )}
@@ -2648,17 +3457,24 @@ export const OnboardingWizardPage: React.FC = () => {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
                 <form onSubmit={handleCreateReview} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[var(--ink)]">11A. Skapa PDCA Review-möte</span>
+                    <span className="font-bold text-[var(--ink)]">
+                      {t('11A. Create PDCA Review', '11A. Skapa PDCA-uppföljning')}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        setRevTitle(`Månadsuppföljning PDCA · ${scope}`);
-                        setRevNotes('Genomgång av KPI-avvikelser och åtgärder för att säkra OEE-målet.');
+                        setRevTitle(t(`Monthly PDCA Review · ${tScope(scope)}`, `Månadsuppföljning PDCA · ${tScope(scope)}`));
+                        setRevNotes(
+                          t(
+                            'Review of KPI deviations and corrective actions to secure the OEE target.',
+                            'Genomgång av KPI-avvikelser och åtgärder för att säkra OEE-målet.'
+                          )
+                        );
                       }}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Exempel</span>
+                      <span>{t('Example', 'Exempel')}</span>
                     </button>
                   </div>
                   <input
@@ -2666,43 +3482,52 @@ export const OnboardingWizardPage: React.FC = () => {
                     required
                     value={revTitle}
                     onChange={(e) => setRevTitle(e.target.value)}
-                    placeholder="t.ex. Månadsuppföljning PDCA Q1"
+                    placeholder={t('e.g. Monthly PDCA Review Q1', 't.ex. Månadsuppföljning PDCA Q1')}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                   />
                   <textarea
                     rows={2}
                     value={revNotes}
                     onChange={(e) => setRevNotes(e.target.value)}
-                    placeholder="Sammanfattning av avvikelser och orsaker..."
+                    placeholder={t('Summary of deviations and causes...', 'Sammanfattning av avvikelser och orsaker...')}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Skapa PDCA Review</span>
+                    <span>{t('Create PDCA Review', 'Skapa PDCA-uppföljning')}</span>
                   </button>
                 </form>
 
                 <form onSubmit={handleAddDecision} className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[var(--ink)]">11B. Dokumentera spårbart beslut</span>
+                    <span className="font-bold text-[var(--ink)]">
+                      {t('11B. Record traceable decision', '11B. Dokumentera beslut')}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        setDecText('Genomför extra SMED-workshop på Linje 3 och följ upp ställtid dagligen i 2 veckor.');
+                        setDecText(
+                          t(
+                            'Run focused SMED workshop on Line 3 and follow up changeover time daily for 2 weeks.',
+                            'Genomför extra SMED-workshop på Linje 3 och följ upp ställtid dagligen i 2 veckor.'
+                          )
+                        );
                         setDecOwner('Production Manager');
                       }}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Exempel</span>
+                      <span>{t('Example', 'Exempel')}</span>
                     </button>
                   </div>
                   {reviews.length === 0 ? (
-                    <p className="text-[var(--muted)] py-5">Skapa först en PDCA Review till vänster (11A).</p>
+                    <p className="text-[var(--muted)] py-5">
+                      {t('Create a PDCA Review on the left (11A) first.', 'Skapa först en PDCA-uppföljning till vänster (11A).')}
+                    </p>
                   ) : (
                     <>
                       <select
@@ -2719,7 +3544,7 @@ export const OnboardingWizardPage: React.FC = () => {
                         required
                         value={decText}
                         onChange={(e) => setDecText(e.target.value)}
-                        placeholder="Korrigerande beslut..."
+                        placeholder={t('Corrective decision...', 'Korrigerande beslut...')}
                         className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs"
                       />
                       <div className="grid grid-cols-2 gap-2">
@@ -2727,7 +3552,7 @@ export const OnboardingWizardPage: React.FC = () => {
                           type="text"
                           value={decOwner}
                           onChange={(e) => setDecOwner(e.target.value)}
-                          placeholder="Ansvarig"
+                          placeholder={t('Owner', 'Ansvarig')}
                           className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         />
                         <input
@@ -2740,10 +3565,10 @@ export const OnboardingWizardPage: React.FC = () => {
                       <button
                         type="submit"
                         disabled={busy}
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
+                        className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Lägg till PDCA-beslut</span>
+                        <span>{t('Add PDCA decision', 'Lägg till PDCA-beslut')}</span>
                       </button>
                     </>
                   )}
@@ -2756,19 +3581,25 @@ export const OnboardingWizardPage: React.FC = () => {
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1">
-                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">ISO 6.2 Planeringskompletta</div>
+                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">
+                      {t('ISO 6.2 Planning Ready', 'ISO 6.2 Planeringskompletta')}
+                    </div>
                     <div className="font-mono text-lg font-bold tabular-nums text-[var(--ink)]">
                       {goals.filter((g) => goalPlanCheck(g, kpis).ready).length} / {goals.length}
                     </div>
                   </div>
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1">
-                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">Godkända mål (Approved)</div>
+                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">
+                      {t('Approved Goals', 'Godkända mål')}
+                    </div>
                     <div className="font-mono text-lg font-bold tabular-nums text-[var(--ink)]">
                       {approvedGoals.length} / {goals.length}
                     </div>
                   </div>
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1">
-                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">PDCA &amp; Management Reviews</div>
+                    <div className="text-[11px] text-[var(--muted)] font-semibold uppercase">
+                      {t('PDCA & Mgmt Reviews', 'PDCA & Genomgångar')}
+                    </div>
                     <div className="font-mono text-lg font-bold tabular-nums text-[var(--ink)]">
                       {reviews.length}
                     </div>
@@ -2776,48 +3607,79 @@ export const OnboardingWizardPage: React.FC = () => {
                 </div>
 
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3">
-                  <div className="font-bold text-[var(--ink)]">Slut den strategiska loopen (ISO 9.3 &amp; Revision)</div>
+                  <div className="font-bold text-[var(--ink)]">
+                    {t('Close the strategic loop (ISO 9.3 & Audit)', 'Slut den strategiska loopen (ISO 9.3 & Revision)')}
+                  </div>
                   <p className="text-[var(--muted)] leading-relaxed">
-                    Sammanställ en formell <strong>Management Review</strong> direkt från arbetsytans live-data och öppna sedan <strong>Audit Evidence Pack</strong> för att inspektera eller exportera ett komplett revisionsunderlag i JSON/PDF.
+                    {t(
+                      'Generate a formal Management Review from live workspace data, then open Audit Evidence Pack to inspect or export audit documentation.',
+                      'Sammanställ en formell ledningsgenomgång från arbetsytans data och öppna sedan Revisionspaketet för att granska eller exportera revisionsunderlag.'
+                    )}
                   </p>
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
                       disabled={busy || !canLeadWrite}
                       onClick={handlePrepareMgmt}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 cursor-pointer"
                     >
-                      <Award className="w-3.5 h-3.5" />
-                      <span>Generera Management Review (ISO 9.3)</span>
+                      <Award className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('Generate Management Review (ISO 9.3)', 'Generera Ledningens genomgång (ISO 9.3)')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => openModuleWithHandHold('iso')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                     >
-                      <span>Öppna ISO Compliance</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span>{t('Open ISO Compliance', 'Öppna ISO-efterlevnad')}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                     <button
                       type="button"
                       onClick={() => openModuleWithHandHold('evidence')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 font-semibold hover:bg-[var(--surface-subtle)] cursor-pointer"
                     >
-                      <ClipboardCheck className="w-3.5 h-3.5" />
-                      <span>Öppna Audit Evidence Pack</span>
+                      <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('Open Audit Evidence Pack', 'Öppna Revisionspaket')}</span>
                     </button>
                   </div>
                 </div>
 
                 {completedCount === activeSteps.length && (
-                  <div className="rounded-xl border border-emerald-600/30 bg-emerald-500/10 p-4 flex items-start gap-3 text-xs">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div
+                    className={`rounded-xl border p-4 flex items-start gap-3 text-xs ${
+                      dataQualityReport.totalCount > 0
+                        ? 'border-amber-500/40 bg-amber-500/10'
+                        : 'border-emerald-600/30 bg-emerald-500/10'
+                    }`}
+                  >
+                    {dataQualityReport.totalCount > 0 ? (
+                      <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    )}
                     <div className="space-y-1">
                       <div className="font-bold text-[var(--ink)]">
-                        Alla aktiva steg i arbetsytan är klara ({completedCount} / {activeSteps.length})!
+                        {dataQualityReport.totalCount > 0
+                          ? t(
+                              `All ${activeSteps.length} setup steps completed — ${dataQualityReport.totalCount} data links still need review`,
+                              `Alla ${activeSteps.length} uppstartssteg klara — ${dataQualityReport.totalCount} datakopplingar behöver fortfarande granskas`
+                            )
+                          : t(
+                              `All ${activeSteps.length} setup steps completed!`,
+                              `Alla ${activeSteps.length} uppstartssteg i arbetsytan är klara!`
+                            )}
                       </div>
                       <p className="text-[var(--muted)] leading-relaxed">
-                        Arbetsytan <strong>{activeWorkspace?.name}</strong> är uppsatt enligt valt paket ({tierName}) och redo för det dagliga arbetet i Mitt fokus.
+                        {dataQualityReport.totalCount > 0
+                          ? t(
+                              'Review unit mismatches, shared KPI series, and goal horizons in X-Matrix before treating the workspace as fully clean.',
+                              'Granska enhetskonflikter, gemensamma KPI-serier och tidshorisonter i X-matrisen innan arbetsytan bedöms som helt genomgången.'
+                            )
+                          : t(
+                              `Workspace ${activeWorkspace?.name || ''} is configured under ${tierName} and ready for daily use.`,
+                              `Arbetsytan ${activeWorkspace?.name || ''} är uppsatt enligt ${tierName} och redo för det dagliga arbetet.`
+                            )}
                       </p>
                     </div>
                   </div>
@@ -2833,33 +3695,41 @@ export const OnboardingWizardPage: React.FC = () => {
                 onClick={() =>
                   currentVisibleIdx > 0 && setActiveStep(visibleSteps[currentVisibleIdx - 1].step)
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Föregående steg</span>
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Previous', 'Föregående')}</span>
               </button>
 
               <span className="font-mono text-xs text-[var(--muted)] tabular-nums">
-                Steg {Math.max(1, currentVisibleIdx + 1)} av {visibleSteps.length}
+                {t(
+                  `Step ${Math.max(1, currentVisibleIdx + 1)} of ${visibleSteps.length}`,
+                  `Steg ${Math.max(1, currentVisibleIdx + 1)} av ${visibleSteps.length}`
+                )}
               </span>
 
               {currentVisibleIdx >= 0 && currentVisibleIdx < visibleSteps.length - 1 ? (
                 <button
                   type="button"
                   onClick={() => setActiveStep(visibleSteps[currentVisibleIdx + 1].step)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer"
                 >
-                  <span>Nästa steg ({visibleSteps[currentVisibleIdx + 1].shortTitle})</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>
+                    {t(
+                      `Next: ${stepShort(visibleSteps[currentVisibleIdx + 1])}`,
+                      `Nästa: ${stepShort(visibleSteps[currentVisibleIdx + 1])}`
+                    )}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => navigate('myfocus')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Gå till Mitt fokus</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('Go to My Focus', 'Gå till Mitt fokus')}</span>
                 </button>
               )}
             </div>
@@ -2869,11 +3739,7 @@ export const OnboardingWizardPage: React.FC = () => {
 
       <WorkspaceStarterModal
         open={starterOpen}
-        initialName={newCustomerName}
-        onClose={() => {
-          setStarterOpen(false);
-          setNewCustomerName('');
-        }}
+        onClose={() => setStarterOpen(false)}
       />
     </div>
   );

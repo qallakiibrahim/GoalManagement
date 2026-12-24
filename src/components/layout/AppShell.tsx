@@ -207,19 +207,30 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }, [mobileOpen]);
 
   const isBasic = activeRole === 'Basic user';
+  const isAuditor = activeRole === 'Auditor';
+  const isDeptDirector = activeRole === 'Department director';
+  const isGeneralDirector = activeRole === 'General director';
   const isHierarchyActive = isInjectedHierarchyDataActive(hierarchyData);
-  const isDeptDirectorHierarchy = isHierarchyActive && activeRole === 'Department director';
-  const isExecutiveHierarchy = isHierarchyActive && activeRole === 'General director';
-  const canCreateGoal = roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
-  const canWriteKpi = roleCan(activeRole, 'kpiWrite', { id: 'K-002' }, { goals, initiatives });
+  const isDeptDirectorHierarchy = isHierarchyActive && isDeptDirector;
+  const isExecutiveHierarchy = isHierarchyActive && isGeneralDirector;
+  const canCreateGoal = !isAuditor && roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
+  const canWriteKpi = !isAuditor && roleCan(activeRole, 'kpiWrite', { id: 'K-002' }, { goals, initiatives });
   const hasGovernance = hasAnyGovernanceModule(enabledModules);
 
-  const myFocusNavLabel = isDeptDirectorHierarchy
-    ? t('My Department', 'Min avdelning')
-    : t('My Focus (Obeya)', 'Mitt fokus');
-  const overviewNavLabel = isExecutiveHierarchy
-    ? t('Group Overview', 'Koncernöversikt')
-    : t('Overview', 'Översikt');
+  const myFocusNavLabel =
+    isDeptDirector || isDeptDirectorHierarchy
+      ? t('My Department', 'Min avdelning')
+      : isGeneralDirector
+        ? t('Executive Focus', 'Ledningsfokus')
+        : isAuditor
+          ? t('Audit View', 'Granskningsvy')
+          : t('My Focus', 'Mitt fokus');
+  const overviewNavLabel =
+    isGeneralDirector || isExecutiveHierarchy
+      ? t('Group Overview', 'Koncernöversikt')
+      : t('Overview', 'Översikt');
+
+  const showAdminOnboarding = isActualAdmin && activeRole === 'Administratör';
 
   const sections: NavSection[] = [
     {
@@ -228,8 +239,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       items: [
         { route: 'myfocus', label: myFocusNavLabel, icon: Compass },
         { route: 'overview', label: overviewNavLabel, icon: LayoutDashboard },
-        { route: 'sop', label: t('SOP & User Guide', 'SOP & Användarguide'), icon: BookOpen },
-        { route: 'onboarding', label: t('Start from Zero', 'Starta från noll'), icon: Rocket },
+        { route: 'sop', label: t('Help & SOP Guide', 'Hjälp & SOP-guide'), icon: BookOpen },
+        { route: 'onboarding', label: t('Get Started', 'Kom igång'), icon: Rocket, hidden: !showAdminOnboarding },
       ],
     },
     {
@@ -255,7 +266,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       items: [
         { route: 'projects', label: t('Initiatives & A3', 'Initiativ & A3'), icon: FolderKanban },
         { route: 'kpis', label: t('KPIs & Bowling Chart', 'Nyckeltal & KPI-tavla'), icon: BarChart3 },
-        { route: 'import', label: t('CSV KPI Import', 'CSV-import av KPI'), icon: Upload, hidden: !canWriteKpi && isLimitedRole(activeRole) },
+        { route: 'import', label: t('CSV KPI Import', 'CSV-import av KPI'), icon: Upload, hidden: isAuditor || (!canWriteKpi && isLimitedRole(activeRole)) },
       ],
     },
     {
@@ -279,30 +290,46 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   ];
 
   const focusPrimaryItems: NavItem[] = (
-    [
-      {
-        route: 'myfocus',
-        label: isDeptDirectorHierarchy ? t('My Department', 'Min avdelning') : t('My Focus', 'Mitt fokus'),
-        icon: Compass,
-      },
-      { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
-      { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: isBasic || !enabledModules.xMatrix },
-      { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
-      { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
-      { route: 'reviews', label: t('PDCA & Exceptions', 'PDCA & Avvikelser'), icon: RefreshCw, hidden: !enabledModules.pdca },
-      { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: ShieldCheck, hidden: !hasGovernance },
-    ] as NavItem[]
+    isAuditor
+      ? ([
+          { route: 'overview', label: t('Overview', 'Översikt'), icon: LayoutDashboard },
+          { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
+          { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: !enabledModules.xMatrix },
+          { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: ShieldCheck, hidden: !hasGovernance },
+          { route: 'reviews', label: t('Follow-up & PDCA', 'Uppföljning & PDCA'), icon: RefreshCw, hidden: !enabledModules.pdca },
+        ] as NavItem[])
+      : isGeneralDirector
+        ? ([
+            { route: 'overview', label: t('Group Overview', 'Koncernöversikt'), icon: LayoutDashboard },
+            { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: !enabledModules.xMatrix },
+            { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
+            { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
+            { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
+            { route: 'reviews', label: t('Follow-up & PDCA', 'Uppföljning & PDCA'), icon: RefreshCw, hidden: !enabledModules.pdca },
+            { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: ShieldCheck, hidden: !hasGovernance },
+          ] as NavItem[])
+        : ([
+            { route: 'myfocus', label: myFocusNavLabel, icon: Compass },
+            { route: 'daily', label: t('Daily Board', 'Daglig styrning'), icon: Kanban, hidden: !enabledModules.dailyBoard },
+            { route: 'goalskpis', label: t('Goals & KPIs', 'Mål & KPI'), icon: BarChart3 },
+            { route: 'matrix', label: t('X-Matrix · Goal planning', 'X-matris · Målsättning'), icon: Grid3X3, hidden: isBasic || !enabledModules.xMatrix },
+            { route: 'projects', label: t('Initiatives', 'Initiativ'), icon: FolderKanban },
+            { route: 'reviews', label: t('Follow-up & PDCA', 'Uppföljning & PDCA'), icon: RefreshCw, hidden: !enabledModules.pdca },
+            { route: 'governance', label: t('Governance & ISO', 'Styrning & ISO'), icon: ShieldCheck, hidden: !hasGovernance },
+          ] as NavItem[])
   ).filter((item) => !item.hidden);
 
-  const focusSecondaryItems: NavItem[] = [
-    {
-      route: 'overview',
-      label: isExecutiveHierarchy ? t('Group Overview', 'Koncernöversikt') : t('Executive Overview', 'Översikt'),
-      icon: LayoutDashboard,
-    },
-    { route: 'onboarding', label: t('Start from Zero', 'Starta från noll'), icon: Rocket },
-    { route: 'sop', label: t('SOP & User Guide', 'SOP & Användarguide'), icon: BookOpen },
-  ];
+  const focusSecondaryItems: NavItem[] = (
+    [
+      ...(isGeneralDirector
+        ? [{ route: 'myfocus' as AppRoute, label: t('Executive Focus', 'Ledningsfokus'), icon: Compass }]
+        : isAuditor
+          ? []
+          : [{ route: 'overview' as AppRoute, label: overviewNavLabel, icon: LayoutDashboard }]),
+      { route: 'onboarding' as AppRoute, label: t('Get Started', 'Kom igång'), icon: Rocket, hidden: !showAdminOnboarding },
+      { route: 'sop' as AppRoute, label: t('Help & SOP Guide', 'Hjälp & SOP-guide'), icon: BookOpen },
+    ] as NavItem[]
+  ).filter((item) => !item.hidden);
 
   const pendingApprovalsCount = useMemo(
     () => (enabledModules.approvals ? approvals.filter((a) => a.status === 'Pending').length : 0),
@@ -1233,7 +1260,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <FirestoreErrorBanner />
 
           {/* Cross-Module Onboarding Follow-Along Banner */}
-          {onboardingBanner && route !== 'onboarding' && (
+          {showAdminOnboarding && onboardingBanner && route !== 'onboarding' && (
             <div className="mx-4 sm:mx-6 mt-4 rounded-xl border border-teal-600/30 bg-teal-600/10 px-4 py-2.5 text-xs text-teal-950 dark:border-teal-400/30 dark:bg-teal-400/10 dark:text-teal-100 flex flex-wrap items-center justify-between gap-3 no-print">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Rocket className="w-4 h-4 shrink-0 text-teal-700 dark:text-teal-300" />

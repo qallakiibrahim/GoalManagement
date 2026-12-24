@@ -158,11 +158,11 @@ export const SectionHeader: React.FC<{
   subtitle?: string;
   actions?: React.ReactNode;
 }> = ({ title, subtitle, actions }) => (
-  <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[var(--border)]">
-    <div className="min-w-0">
-      <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.015em] text-[var(--ink)]">{title}</h1>
-      {subtitle && <p className="mt-1 text-xs sm:text-sm text-[var(--muted)] max-w-3xl leading-relaxed">{subtitle}</p>}
+  <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4 pb-4 border-b border-[var(--border)] min-w-0 max-w-full">
+    <div className="min-w-0 flex-1 basis-52">
+      <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.015em] text-[var(--ink)] break-words">{title}</h1>
+      {subtitle && <p className="mt-1 text-xs sm:text-sm text-[var(--muted)] max-w-3xl leading-relaxed break-words">{subtitle}</p>}
     </div>
-    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    {actions && <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">{actions}</div>}
   </div>
 );

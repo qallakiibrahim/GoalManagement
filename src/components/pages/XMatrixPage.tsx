@@ -76,6 +76,7 @@ export const XMatrixPage: React.FC = () => {
     year,
     reportingMonth = 1,
     setReportingMonth,
+    uiMode,
     activeRole,
     goals,
     initiatives,
@@ -95,12 +96,13 @@ export const XMatrixPage: React.FC = () => {
     editKpiOwnerNote,
   } = useWorkspace();
 
+  const isFocusMode = uiMode === 'focus';
   const storageKey = `safeqms_xmatrix_ui_${activeWorkspace?.id || 'default'}_${activeLocalPersonaUid || activeRole}_${localExampleScenario || 'base'}`;
 
   const [strongOnly, setStrongOnly] = useState(false);
   const [showTables, setShowTables] = useState(false);
   const [showAllChecks, setShowAllChecks] = useState(false);
-  const [viewMode, setViewMode] = useState<'both' | 'matrix' | 'chain'>('both');
+  const [viewMode, setViewMode] = useState<'both' | 'matrix' | 'chain'>(isFocusMode ? 'chain' : 'both');
   const [selection, setSelection] = useState<Selection>({ kind: 'none' });
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorConfig, setEditorConfig] = useState<{
@@ -486,14 +488,15 @@ export const XMatrixPage: React.FC = () => {
           >
             {(
               [
+                { id: 'chain', label: t('Goal chain', 'Målkedja') },
+                { id: 'matrix', label: t('X-Matrix', 'X-matris') },
                 { id: 'both', label: t('Both', 'Båda') },
-                { id: 'matrix', label: t('Matrix', 'Matris') },
-                { id: 'chain', label: t('Chain list', 'Kedjelista') },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
+                data-testid={`xmatrix-view-mode-${opt.id}`}
                 onClick={() => setViewMode(opt.id)}
                 className={`min-h-[32px] rounded-md px-2.5 text-[11px] cursor-pointer ${
                   viewMode === opt.id ? 'bg-teal-700 text-white dark:bg-teal-600' : 'text-[var(--muted)]'
@@ -503,6 +506,20 @@ export const XMatrixPage: React.FC = () => {
               </button>
             ))}
           </div>
+          {isFocusMode && (
+            <button
+              type="button"
+              data-testid="xmatrix-focus-toggle-board"
+              onClick={() => setViewMode((prev) => (prev === 'chain' ? 'matrix' : 'chain'))}
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-teal-700/35 bg-teal-600/10 px-3 text-xs font-semibold text-teal-900 hover:bg-teal-600/15 dark:border-teal-400/35 dark:bg-teal-400/10 dark:text-teal-200 cursor-pointer"
+            >
+              <span>
+                {viewMode === 'chain'
+                  ? t('Show X-Matrix', 'Visa X-matris')
+                  : t('Show Goal Chain', 'Visa målkedja')}
+              </span>
+            </button>
+          )}
         </div>
       </Card>
 
@@ -524,56 +541,79 @@ export const XMatrixPage: React.FC = () => {
         </div>
       )}
 
-      {/* Completeness Checks Strip (strictly over visible records) */}
-      {completenessChecks.length > 0 && !isBasic && (
-        <Card className="p-4 space-y-2.5 no-print" data-testid="xmatrix-checks-strip">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink)] flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              <span>
-                {t('Completeness & Exception Checks', 'Kontroller & avvikelser')} ({completenessChecks.length})
-              </span>
-            </h2>
-            <div className="flex items-center gap-3">
-              <span className="text-[11px] text-[var(--muted)]">
-                {t('Period', 'Period')}: {activePeriodText}
-              </span>
-              {completenessChecks.length > 6 && (
-                <button
-                  type="button"
-                  data-testid="xmatrix-checks-toggle"
-                  onClick={() => setShowAllChecks((v) => !v)}
-                  className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                >
-                  {showAllChecks
-                    ? t('Show fewer', 'Visa färre')
-                    : t(`Show all (${completenessChecks.length})`, `Visa alla (${completenessChecks.length})`)}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {(showAllChecks ? completenessChecks : completenessChecks.slice(0, 6)).map((chk) => (
-              <button
-                key={chk.id}
-                type="button"
-                data-testid={`xmatrix-check-${chk.code}-${chk.entityId}`}
-                onClick={() => handleCheckClick(chk)}
-                className="text-left rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 hover:border-teal-600/50 px-3 py-2 text-xs flex items-start gap-2 transition-colors cursor-pointer"
-              >
-                <span
-                  className={`mt-0.5 shrink-0 font-bold ${
-                    chk.severity === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400'
-                  }`}
-                >
-                  {chk.severity === 'error' ? '!' : '▲'}
+      {/* Compact Data Quality & Exception Summary Bar (strictly over visible records) */}
+      {completenessChecks.length > 0 && !isBasic && (() => {
+        const errorCount = completenessChecks.filter((c) => c.severity === 'error').length;
+        const warnCount = completenessChecks.length - errorCount;
+        const visibleChecks = showAllChecks
+          ? completenessChecks
+          : isFocusMode
+            ? []
+            : completenessChecks.slice(0, 2);
+        return (
+          <Card className="px-4 py-3 space-y-2.5 no-print" data-testid="xmatrix-checks-strip">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <h2 className="text-xs font-bold tracking-tight text-[var(--ink)] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>
+                    {t('Completeness & Exception Checks', 'Kontroller & avvikelser')} ({completenessChecks.length})
+                  </span>
+                </h2>
+                <span className="text-[11px] text-[var(--muted)]">
+                  {errorCount > 0 && (
+                    <strong className="text-rose-700 dark:text-rose-400 mr-1.5">
+                      {errorCount} {t('critical', 'kritiska')}
+                    </strong>
+                  )}
+                  {warnCount > 0 && (
+                    <span>
+                      {warnCount} {t('to review', 'att granska')}
+                    </span>
+                  )}
+                  <span className="mx-1.5">·</span>
+                  <span>
+                    {t('Period', 'Period')}: {activePeriodText}
+                  </span>
                 </span>
-                <span className="text-[var(--ink)]">{lang === 'en' ? chk.messageEn : chk.messageSv}</span>
+              </div>
+              <button
+                type="button"
+                data-testid="xmatrix-checks-toggle"
+                aria-expanded={showAllChecks}
+                onClick={() => setShowAllChecks((v) => !v)}
+                className="min-h-[32px] inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                {showAllChecks
+                  ? t('Hide details', 'Dölj detaljer')
+                  : t(`Review details (${completenessChecks.length})`, `Granska detaljer (${completenessChecks.length})`)}
               </button>
-            ))}
-          </div>
-        </Card>
-      )}
+            </div>
+            {visibleChecks.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1 border-t border-[var(--border)]">
+                {visibleChecks.map((chk) => (
+                  <button
+                    key={chk.id}
+                    type="button"
+                    data-testid={`xmatrix-check-${chk.code}-${chk.entityId}`}
+                    onClick={() => handleCheckClick(chk)}
+                    className="text-left rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/40 hover:border-teal-600/50 px-3 py-2 text-xs flex items-start gap-2 transition-colors cursor-pointer"
+                  >
+                    <span
+                      className={`mt-0.5 shrink-0 font-bold ${
+                        chk.severity === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {chk.severity === 'error' ? '!' : '▲'}
+                    </span>
+                    <span className="text-[var(--ink)]">{lang === 'en' ? chk.messageEn : chk.messageSv}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {!hierarchyData && (
         <ScopeBar

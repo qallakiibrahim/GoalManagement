@@ -159,7 +159,7 @@ export interface SharedKpiBreakdown {
   goalTargetsDiffer: boolean;
   sharedActualMonthsCount: number;
   sharedActualLatestValue: number | null;
-  actualsSeparatedPerUnit: false;
+  actualsSeparatedPerUnit: boolean;
   decisionNeeded: string;
 }
 
@@ -174,19 +174,24 @@ export interface WorkspaceMappingAuditReport {
 }
 
 export interface AuditableWorkspaceSnapshot {
-  plans?: Array<Pick<StrategyPlan, 'id' | 'name' | 'scope'>>;
-  goals?: Array<Pick<StrategicGoal, 'id' | 'title' | 'level' | 'parent' | 'kpi' | 'target' | 'unit'>>;
-  kpis?: Array<Pick<KpiMetric, 'id' | 'name' | 'unit' | 'direction' | 'tolerance' | 'values' | 'targets'>>;
-  initiatives?: Array<Pick<Initiative, 'id' | 'title' | 'goal'>>;
-  projects?: Array<Pick<ProjectA3, 'id' | 'title' | 'initiative'>>;
-  tasks?: Array<Pick<ProjectTask, 'id' | 'title' | 'project' | 'owner'>>;
-  pulseCards?: Array<Pick<PulseCard, 'id' | 'title' | 'scope' | 'project' | 'initiative' | 'kpi'>>;
-  safetyCross?: Array<Pick<SafetyCrossMonth, 'id' | 'scope' | 'month'>>;
-  blockers?: Array<Pick<EscalatedBlocker, 'id' | 'summary' | 'scope' | 'targetType' | 'targetId'>>;
-  reviews?: Array<Pick<PdcaReview, 'id' | 'title' | 'scope'>>;
-  catchballs?: Array<Pick<CatchballThread, 'id' | 'goal' | 'recipientScope'>>;
-  approvals?: Array<Pick<GoalApproval, 'id' | 'goal'>>;
-  members?: Array<Pick<WorkspaceMember, 'uid' | 'displayName' | 'safeqmsRole' | 'assignedSite' | 'assignedDepartment'>>;
+  plans?: Array<Pick<StrategyPlan, 'id' | 'name' | 'scope'> & { unitId?: string }>;
+  goals?: Array<Pick<StrategicGoal, 'id' | 'title' | 'level' | 'parent' | 'kpi' | 'target' | 'unit'> & { unitId?: string }>;
+  kpis?: Array<Pick<KpiMetric, 'id' | 'name' | 'unit' | 'direction' | 'tolerance' | 'values' | 'targets'> & { unitId?: string }>;
+  initiatives?: Array<Pick<Initiative, 'id' | 'title' | 'goal'> & { unitId?: string }>;
+  projects?: Array<Pick<ProjectA3, 'id' | 'title' | 'initiative'> & { unitId?: string }>;
+  tasks?: Array<Pick<ProjectTask, 'id' | 'title' | 'project' | 'owner'> & { unitId?: string; assigneeUid?: string }>;
+  pulseCards?: Array<Pick<PulseCard, 'id' | 'title' | 'scope' | 'project' | 'initiative' | 'kpi'> & { unitId?: string }>;
+  safetyCross?: Array<Pick<SafetyCrossMonth, 'id' | 'scope' | 'month'> & { unitId?: string }>;
+  blockers?: Array<Pick<EscalatedBlocker, 'id' | 'summary' | 'scope' | 'targetType' | 'targetId'> & { unitId?: string }>;
+  reviews?: Array<Pick<PdcaReview, 'id' | 'title' | 'scope'> & { unitId?: string }>;
+  catchballs?: Array<Pick<CatchballThread, 'id' | 'goal' | 'recipientScope'> & { originUnitId?: string; recipientUnitId?: string }>;
+  approvals?: Array<Pick<GoalApproval, 'id' | 'goal'> & { unitId?: string }>;
+  members?: Array<
+    Pick<WorkspaceMember, 'uid' | 'displayName' | 'safeqmsRole' | 'assignedSite' | 'assignedDepartment'> & {
+      assignedUnitIds?: string[];
+      contextAncestorUnitIds?: string[];
+    }
+  >;
 }
 
 function resolveLegacyScopeWithSiteHint(
@@ -284,6 +289,23 @@ export function auditWorkspaceHierarchyMapping(
 
   // 2. Goals
   for (const g of snapshot.goals || []) {
+    if (g.unitId) {
+      const valid = index.byId.has(g.unitId);
+      resolvedGoalUnit.set(g.id, valid ? g.unitId : null);
+      results.push({
+        collection: 'goals',
+        recordId: g.id,
+        label: g.title,
+        legacyValue: g.level,
+        status: valid ? 'unambiguous' : 'unlinked',
+        resolvedUnitId: valid ? g.unitId : null,
+        candidateUnitIds: valid ? [g.unitId] : [],
+        reason: valid
+          ? `Uttryckligt enhets-ID (${getUnitBreadcrumb(index, g.unitId)})`
+          : `Ogiltigt enhets-ID "${g.unitId}" — saknas i orgUnits`,
+      });
+      continue;
+    }
     const siteHint = resolveGoalSiteHint(g);
     const r = resolveLegacyScopeWithSiteHint(index, g.level, siteHint);
     resolvedGoalUnit.set(g.id, r.unitId);
@@ -365,23 +387,37 @@ export function auditWorkspaceHierarchyMapping(
 
   // 5. Tasks (unit inherited from project -> initiative -> goal; NEVER guess user owner from a role string)
   for (const t of snapshot.tasks || []) {
-    const pUnit = resolvedProjUnit.get(t.project) ?? null;
+    const explicitUnitValid = Boolean(t.unitId && index.byId.has(t.unitId));
+    const pUnit = explicitUnitValid ? t.unitId! : resolvedProjUnit.get(t.project) ?? null;
     const projExists = (snapshot.projects || []).some((x) => x.id === t.project);
+    const explicitUid = (t.assigneeUid || '').trim();
     const rawOwner = (t.owner || '').trim();
-    const ownerIsExactUid = Boolean(rawOwner) && memberUidSet.has(rawOwner);
+    const effectiveUid = explicitUid || rawOwner;
+    const ownerIsExactUid = Boolean(effectiveUid) && memberUidSet.has(effectiveUid);
 
     if (!projExists) {
       results.push({
         collection: 'tasks',
         recordId: t.id,
         label: t.title,
-        legacyValue: `project:${t.project} (owner:${rawOwner || 'tom'})`,
+        legacyValue: `project:${t.project} (owner:${effectiveUid || 'tom'})`,
         status: 'unlinked',
         resolvedUnitId: null,
         candidateUnitIds: [],
         reason: `Saknar giltigt projekt-ID (${t.project || 'tomt'})`,
       });
-    } else if (!rawOwner) {
+    } else if (t.unitId && !explicitUnitValid) {
+      results.push({
+        collection: 'tasks',
+        recordId: t.id,
+        label: t.title,
+        legacyValue: `project:${t.project} (unitId:${t.unitId})`,
+        status: 'unlinked',
+        resolvedUnitId: null,
+        candidateUnitIds: [],
+        reason: `Uppgiften har ogiltigt enhets-ID "${t.unitId}" — saknas i orgUnits`,
+      });
+    } else if (!effectiveUid) {
       results.push({
         collection: 'tasks',
         recordId: t.id,
@@ -399,32 +435,34 @@ export function auditWorkspaceHierarchyMapping(
         collection: 'tasks',
         recordId: t.id,
         label: t.title,
-        legacyValue: `project:${t.project} (owner:${rawOwner})`,
+        legacyValue: `project:${t.project} (owner:${effectiveUid})`,
         status: 'ambiguous',
         resolvedUnitId: null,
         candidateUnitIds: [],
         reason: ownerIsExactUid
           ? `Kopplat projekt ${t.project} saknar entydig enhet`
-          : `Kopplat projekt ${t.project} saknar entydig enhet, och ägare "${rawOwner}" är roll-/namntext (ej användar-ID) — gissas ej`,
+          : `Kopplat projekt ${t.project} saknar entydig enhet, och ägare "${effectiveUid}" är roll-/namntext (ej användar-ID) — gissas ej`,
       });
     } else if (!ownerIsExactUid) {
-      // STRICT RULE: Never guess a task owner account from a role text such as "Team Leader"
+      // STRICT RULE: Never guess a task owner account from a role text or unknown UID
       results.push({
         collection: 'tasks',
         recordId: t.id,
         label: t.title,
-        legacyValue: `project:${t.project} (owner:${rawOwner})`,
+        legacyValue: `project:${t.project} (owner:${effectiveUid})`,
         status: 'ambiguous',
         resolvedUnitId: pUnit,
         candidateUnitIds: [pUnit],
-        reason: `Enhet entydig via ${t.project} (${getUnitBreadcrumb(index, pUnit)}), men ägare "${rawOwner}" är rolltext och inte ett användar-ID — ägare gissas aldrig, kräver manuellt beslut`,
+        reason: explicitUid
+          ? `Uttryckligt assigneeUid "${explicitUid}" matchar ingen verifierad medlem — åtkomst blockeras`
+          : `Enhet entydig via ${t.project} (${getUnitBreadcrumb(index, pUnit)}), men ägare "${rawOwner}" är rolltext och inte ett användar-ID — ägare gissas aldrig, kräver manuellt beslut`,
       });
     } else {
       results.push({
         collection: 'tasks',
         recordId: t.id,
         label: t.title,
-        legacyValue: `project:${t.project} (uid:${rawOwner})`,
+        legacyValue: `project:${t.project} (uid:${effectiveUid})`,
         status: 'unambiguous',
         resolvedUnitId: pUnit,
         candidateUnitIds: [pUnit],
@@ -458,6 +496,22 @@ export function auditWorkspaceHierarchyMapping(
 
   // 7. Safety Cross (STRICT RULE: Never guess site for department-level Safety Cross records!)
   for (const s of snapshot.safetyCross || []) {
+    if (s.unitId) {
+      const valid = index.byId.has(s.unitId);
+      results.push({
+        collection: 'safetyCross',
+        recordId: s.id,
+        label: `${s.scope} (${s.month})`,
+        legacyValue: s.scope,
+        status: valid ? 'unambiguous' : 'unlinked',
+        resolvedUnitId: valid ? s.unitId : null,
+        candidateUnitIds: valid ? [s.unitId] : [],
+        reason: valid
+          ? `Uttryckligt enhets-ID (${getUnitBreadcrumb(index, s.unitId)})`
+          : `Ogiltigt enhets-ID "${s.unitId}" för Safety Cross — saknas i orgUnits`,
+      });
+      continue;
+    }
     const cleanScope = (s.scope || '').trim();
     if (!cleanScope) {
       results.push({
@@ -630,11 +684,22 @@ export function auditWorkspaceHierarchyMapping(
       goalTargetsDiffer,
       sharedActualMonthsCount: nonNullActuals.length,
       sharedActualLatestValue: nonNullActuals.length ? nonNullActuals[nonNullActuals.length - 1] : null,
-      actualsSeparatedPerUnit: false,
+      actualsSeparatedPerUnit: Boolean(k.unitId && index.byId.has(k.unitId) && !isSharedAcrossUnits),
       decisionNeeded,
     });
 
-    if (distinctUnits.length === 0) {
+    if (k.unitId && index.byId.has(k.unitId) && !isSharedAcrossUnits) {
+      results.push({
+        collection: 'kpis',
+        recordId: k.id,
+        label: k.name,
+        legacyValue: `unitId:${k.unitId}`,
+        status: 'unambiguous',
+        resolvedUnitId: k.unitId,
+        candidateUnitIds: [k.unitId],
+        reason: `Enhetsspecifik KPI-serie bunden till ${getUnitBreadcrumb(index, k.unitId)}`,
+      });
+    } else if (distinctUnits.length === 0) {
       results.push({
         collection: 'kpis',
         recordId: k.id,
@@ -672,6 +737,47 @@ export function auditWorkspaceHierarchyMapping(
 
   // 13. Members
   for (const m of snapshot.members || []) {
+    if (Array.isArray(m.assignedUnitIds)) {
+      const assigned = m.assignedUnitIds;
+      const ancestors = m.contextAncestorUnitIds || [];
+      const allValid = assigned.length > 0 && assigned.every((u) => index.byId.has(u)) && ancestors.every((u) => index.byId.has(u));
+      if (assigned.length === 0) {
+        results.push({
+          collection: 'members',
+          recordId: m.uid,
+          label: `${m.displayName} (${m.safeqmsRole})`,
+          legacyValue: '(tom assignedUnitIds)',
+          status: 'unlinked',
+          resolvedUnitId: null,
+          candidateUnitIds: [],
+          reason: 'Medlem har tom assignedUnitIds — ingen åtkomst tillåts',
+        });
+      } else if (!allValid) {
+        results.push({
+          collection: 'members',
+          recordId: m.uid,
+          label: `${m.displayName} (${m.safeqmsRole})`,
+          legacyValue: assigned.join(', '),
+          status: 'ambiguous',
+          resolvedUnitId: null,
+          candidateUnitIds: assigned.filter((u) => index.byId.has(u)),
+          reason: 'Medlem har okänt eller ogiltigt enhets-ID i assignedUnitIds/contextAncestorUnitIds — blockeras',
+        });
+      } else {
+        results.push({
+          collection: 'members',
+          recordId: m.uid,
+          label: `${m.displayName} (${m.safeqmsRole})`,
+          legacyValue: assigned.join(', '),
+          status: 'unambiguous',
+          resolvedUnitId: assigned[0],
+          candidateUnitIds: assigned,
+          reason: `Uttrycklig enhetstilldelning (${assigned.map((u) => getUnitBreadcrumb(index, u)).join(', ')})`,
+        });
+      }
+      continue;
+    }
+
     const hasSite = Boolean((m.assignedSite || '').trim());
     const hasDept = Boolean((m.assignedDepartment || '').trim());
     if (!hasSite && !hasDept) {

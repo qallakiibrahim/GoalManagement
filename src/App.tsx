@@ -35,6 +35,9 @@ const RouteView: React.FC = () => {
   if (route === 'settings') {
     return isActualAdmin ? <SettingsPage /> : <OverviewPage />;
   }
+  if (route === 'onboarding') {
+    return isActualAdmin ? <OnboardingWizardPage /> : <MyFocusPage />;
+  }
   if (isBasic && ['catchball', 'catchballnew', 'catchballitem', 'approvals', 'iso', 'evidence', 'management'].includes(route)) {
     return <MyFocusPage />;
   }
@@ -44,8 +47,6 @@ const RouteView: React.FC = () => {
       return <OverviewPage />;
     case 'sop':
       return <SopGuidePage />;
-    case 'onboarding':
-      return <OnboardingWizardPage />;
     case 'daily':
       return <DailyBoardPage />;
     case 'myfocus':

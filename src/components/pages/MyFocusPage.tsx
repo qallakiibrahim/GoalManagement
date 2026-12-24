@@ -5,6 +5,7 @@ import {
   BarChart3,
   Check,
   Compass,
+  Info,
   Loader2,
   MessageSquareMore,
   Plus,
@@ -25,7 +26,6 @@ import {
   selectSeparatedUnitGoals,
 } from '../../domain/orgHierarchy';
 import {
-  computeKpiStatus,
   pdcaExceptionQueue,
   roleCan,
   visibleInitiative,
@@ -35,6 +35,7 @@ import {
 } from '../../domain/syncEngine';
 import {
   analyzeGoalKpiTargetAlignment,
+  evaluateGoalKpiComparison,
   formatGoalPeriodLabel,
   formatMonthName,
   formatPeriodLabel,
@@ -731,13 +732,14 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
 };
 
 const LeadershipFocusPage: React.FC = () => {
-  const { t, tScope, tMonth } = useLanguage();
+  const { lang, t, tScope, tMonth } = useLanguage();
   const {
     activeWorkspace,
     activeRole,
     isActualAdmin,
     enabledModules,
     domainSnapshot,
+    year,
     goals,
     kpis,
     initiatives,
@@ -774,7 +776,23 @@ const LeadershipFocusPage: React.FC = () => {
     [domainSnapshot, xData, currentOwner]
   );
 
-  const myGoals = goals.filter((g) => visibleToRole(g, activeRole) && (g.owner === currentOwner || influence.annual.has(g.id)));
+  const visibleGoals = useMemo(
+    () => goals.filter((g) => visibleToRole(g, activeRole)),
+    [goals, activeRole]
+  );
+  const kpiById = useMemo(() => new Map(kpis.map((k) => [k.id, k])), [kpis]);
+  const goalsByKpiId = useMemo(() => {
+    const map = new Map<string, typeof visibleGoals>();
+    for (const g of visibleGoals) {
+      if (!g.kpi) continue;
+      const list = map.get(g.kpi) || [];
+      list.push(g);
+      map.set(g.kpi, list);
+    }
+    return map;
+  }, [visibleGoals]);
+
+  const myGoals = visibleGoals.filter((g) => g.owner === currentOwner || influence.annual.has(g.id));
   const myGoalKpiIds = new Set(myGoals.map((g) => g.kpi).filter(Boolean));
   const myKpis = kpis.filter((k) => influence.kpi.has(k.id) || myGoalKpiIds.has(k.id));
   const myInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole) && (i.owner === currentOwner || influence.initiative.has(i.id)));
@@ -788,12 +806,62 @@ const LeadershipFocusPage: React.FC = () => {
       )
     : [];
 
+  const goalComparisonById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateGoalKpiComparison>>();
+    for (const g of myGoals) {
+      const kpi = g.kpi ? kpiById.get(g.kpi) || null : null;
+      const sharingGoals = g.kpi ? goalsByKpiId.get(g.kpi) || [g] : [];
+      map.set(
+        g.id,
+        evaluateGoalKpiComparison({
+          goal: g,
+          kpi,
+          activePlanYear: year,
+          sharingGoals,
+        })
+      );
+    }
+    return map;
+  }, [myGoals, kpiById, goalsByKpiId, year]);
+
   const isBlankWorkspace = goals.length === 0 && kpis.length === 0;
   const openTaskCount = myTasks.filter((tk) => tk.status !== 'Done').length;
   const kpisMissingThisMonth = myKpis.filter(
     (k) => k.values[currentMonthIdx] === null || k.values[currentMonthIdx] === undefined
   ).length;
   const canCreateGoal = roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
+  const isAuditor = activeRole === 'Auditor';
+  const canWriteAnyKpi =
+    !isAuditor &&
+    (myKpis.length > 0
+      ? myKpis.some((k) => roleCan(activeRole, 'kpiWrite', k, { goals, initiatives }))
+      : roleCan(activeRole, 'kpiWrite', { id: 'K-002' }, { goals, initiatives }));
+  const showAdminOnboarding = isActualAdmin && activeRole === 'Administratör';
+  const isDirectorLegacyScope = activeRole === 'Department director';
+
+  const headerTitle =
+    activeRole === 'Department director'
+      ? t('My Department · Focus', 'Min avdelning · Fokus')
+      : isAuditor
+        ? t('Audit View · Read-only', 'Granskningsvy · Läsläge')
+        : activeRole === 'General director'
+          ? t('Executive Focus', 'Ledningsfokus')
+          : t('My Focus', 'Mitt fokus');
+  const headerSubtitle =
+    activeRole === 'Department director'
+      ? t(
+          'Your department goals, KPI reporting, initiatives, and daily follow-up in one calm view.',
+          'Din avdelnings mål, KPI-rapportering, initiativ och dagliga uppföljning i en samlad vy.'
+        )
+      : isAuditor
+        ? t(
+            'Read-only review of goals, KPIs, initiatives, and open follow-ups.',
+            'Skrivskyddad granskning av mål, KPI:er, initiativ och öppna uppföljningar.'
+          )
+        : t(
+            'Your key goals, KPIs to report, active initiatives, and open follow-ups.',
+            'Dina viktigaste mål, KPI:er att rapportera, aktiva initiativ och öppna uppföljningar.'
+          );
 
   const handleInlineKpiSave = async (kpiId: string) => {
     const kpi = kpis.find((x) => x.id === kpiId);
@@ -828,20 +896,18 @@ const LeadershipFocusPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full overflow-x-clip">
       <SectionHeader
-        title={t('Personal Obeya · My Focus', 'Personlig Obeya · Mitt fokus')}
-        subtitle={t(
-          'Accountability cockpit linking X-Matrix KPIs, owned initiatives, daily pulse actions, and open PDCA exceptions.',
-          'Ansvarscockpit som samlar dina X-Matrix-KPI:er, initiativ, dagliga pulskort och öppna PDCA-avvikelser.'
-        )}
+        title={headerTitle}
+        subtitle={headerSubtitle}
         actions={
-          <div data-tour="myfocus-header" className="flex flex-wrap items-center gap-2">
-            <Compass className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+          <div data-tour="myfocus-header" className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            <Compass className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
             <select
               value={currentOwner}
               onChange={(e) => setMyFocusOwner(e.target.value)}
-              className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)]"
+              aria-label={t('Select owner focus', 'Välj ansvarsfokus')}
+              className="max-w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] min-h-[36px]"
             >
               {[...new Set([defaultOwner, ...ownerOptions])].map((o) => (
                 <option key={o} value={o}>
@@ -849,13 +915,13 @@ const LeadershipFocusPage: React.FC = () => {
                 </option>
               ))}
             </select>
-            {canCreateGoal && (
+            {canCreateGoal && !isAuditor && (
               <button
                 type="button"
                 onClick={openQuickCreate}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer min-h-[36px]"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('Quick Create', 'Snabbskapa')}</span>
               </button>
             )}
@@ -863,47 +929,76 @@ const LeadershipFocusPage: React.FC = () => {
         }
       />
 
+      {isDirectorLegacyScope && !isBlankWorkspace && (
+        <div
+          data-testid="myfocus-unverified-scope-notice"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs text-[var(--ink)] flex items-start gap-2.5"
+        >
+          <Info className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            <strong className="font-semibold">
+              {t('Department scope note:', 'Avdelningsavgränsning:')}
+            </strong>{' '}
+            {t(
+              'This shared workspace does not yet verify individual unit IDs for department directors. Shown items reflect role-filtered workspace data and the selected owner filter.',
+              'Denna delade arbetsyta saknar ännu verifierad enhets-ID-koppling för avdelningschefer. Visade poster följer rollens behörighetsfilter och valt ansvarsfilter.'
+            )}
+          </p>
+        </div>
+      )}
+
       {/* Welcome Quick-Start Panel for Blank Workspaces */}
       {isBlankWorkspace && (
-        <Card className="p-6 border-teal-600/30 bg-teal-600/6 dark:border-teal-400/25 dark:bg-teal-400/8 space-y-4">
+        <Card className="p-5 sm:p-6 border-teal-600/30 bg-teal-600/6 dark:border-teal-400/25 dark:bg-teal-400/8 space-y-4">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-bold tracking-tight text-[var(--ink)]">
               {t('Welcome to', 'Välkommen till')} {activeWorkspace?.name || 'SafeQMS'}
             </h2>
             <p className="text-xs text-[var(--muted)] leading-relaxed">
-              {t(
-                'Your workspace is clean and ready. Create your first linked Goal + KPI + Initiative in 30 seconds, or follow the guided setup step by step.',
-                'Din arbetsyta är ren och klar att använda. Skapa ditt första kopplade Mål + KPI + Initiativ på 30 sekunder, eller följ vår guidade uppstart steg för steg.'
-              )}
+              {showAdminOnboarding
+                ? t(
+                    'Your workspace is clean and ready. Follow the guided setup step by step or create your first linked Goal + KPI + Initiative right away.',
+                    'Din arbetsyta är tom och klar att sättas upp. Följ den guidade uppstarten steg för steg eller skapa ditt första kopplade Mål + KPI + Initiativ direkt.'
+                  )
+                : t(
+                    'This workspace has no goals or KPIs yet. Contact your workspace administrator to complete the initial setup.',
+                    'Denna arbetsyta har inga mål eller KPI:er ännu. Kontakta din arbetsytas administratör för att slutföra grundinställningarna.'
+                  )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            {canCreateGoal && (
+            {showAdminOnboarding && (
+              <button
+                type="button"
+                onClick={() => navigate('onboarding')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer min-h-[40px]"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>{t('Open Guided Setup', 'Öppna Kom igång-guide')}</span>
+              </button>
+            )}
+            {canCreateGoal && !isAuditor && (
               <button
                 type="button"
                 onClick={openQuickCreate}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer min-h-[40px] ${
+                  showAdminOnboarding
+                    ? 'border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
+                    : 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500'
+                }`}
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('Quick Create First Goal', 'Snabbskapa första målet')}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => navigate('onboarding')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-            >
-              <Rocket className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-              <span>{t('Start from Zero Guide', 'Öppna Starta från noll')}</span>
-            </button>
-            {isActualAdmin && (
+            {showAdminOnboarding && (
               <button
                 type="button"
                 onClick={() => navigate('settings')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer min-h-[40px]"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                <span>{t('Customize Package & Modules', 'Anpassa paket & moduler')}</span>
+                <span>{t('Team & Settings', 'Team & Inställningar')}</span>
               </button>
             )}
           </div>
@@ -930,10 +1025,17 @@ const LeadershipFocusPage: React.FC = () => {
           </div>
           <button
             type="button"
+            data-testid="myfocus-daily-action-cta"
             onClick={() => navigate(enabledModules.dailyBoard ? 'daily' : 'projects')}
             className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
           >
-            {enabledModules.dailyBoard ? 'Daily Board →' : `${t('Initiatives', 'Initiativ')} →`}
+            {enabledModules.dailyBoard
+              ? isAuditor
+                ? t('Review Daily Board →', 'Granska daglig styrning →')
+                : t('Daily Board →', 'Daglig styrning →')
+              : isAuditor
+                ? t('Review Initiatives →', 'Granska initiativ →')
+                : `${t('Initiatives', 'Initiativ')} →`}
           </button>
         </Card>
 
@@ -951,10 +1053,13 @@ const LeadershipFocusPage: React.FC = () => {
           </div>
           <button
             type="button"
+            data-testid="myfocus-kpi-action-cta"
             onClick={() => navigate('goalskpis')}
             className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
           >
-            {t('Log KPIs →', 'Registrera →')}
+            {isAuditor || !canWriteAnyKpi
+              ? t('Review KPIs →', 'Granska KPI →')
+              : t('Log KPIs →', 'Registrera →')}
           </button>
         </Card>
 
@@ -979,10 +1084,11 @@ const LeadershipFocusPage: React.FC = () => {
             </div>
             <button
               type="button"
+              data-testid="myfocus-pdca-action-cta"
               onClick={() => navigate('reviews')}
               className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
             >
-              PDCA →
+              {isAuditor ? t('Review PDCA →', 'Granska PDCA →') : 'PDCA →'}
             </button>
           </Card>
         ) : (
@@ -1003,7 +1109,9 @@ const LeadershipFocusPage: React.FC = () => {
               onClick={() => navigate('goalskpis')}
               className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
             >
-              {t('Goals & KPIs', 'Mål & KPI')} →
+              {isAuditor
+                ? t('Review Goals & KPIs →', 'Granska mål & KPI →')
+                : `${t('Goals & KPIs', 'Mål & KPI')} →`}
             </button>
           </Card>
         )}
@@ -1012,8 +1120,13 @@ const LeadershipFocusPage: React.FC = () => {
       {/* Accountability KPIs with Inline Quick-Log */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {myKpis.slice(0, 4).map((k) => {
-          const st = computeKpiStatus(k);
-          const canWrite = roleCan(activeRole, 'kpiWrite', k, { goals, initiatives });
+          const periodSummary = getKpiPeriodSummary(k, currentMonthIdx);
+          const linkedGoals = goalsByKpiId.get(k.id) || [];
+          const hasSharedGoals = linkedGoals.length > 1;
+          const unitMismatchGoal = linkedGoals.find(
+            (lg) => goalComparisonById.get(lg.id)?.unitMismatch
+          );
+          const canWrite = !isAuditor && roleCan(activeRole, 'kpiWrite', k, { goals, initiatives });
           const mActual = k.values[currentMonthIdx];
           const valStr =
             kpiDrafts[k.id] !== undefined
@@ -1035,7 +1148,17 @@ const LeadershipFocusPage: React.FC = () => {
                 >
                   {k.id}
                 </button>
-                <StatusBadge label={st.label} />
+                {unitMismatchGoal ? (
+                  <span className="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    {t('Unit check', 'Enhetskontroll')}
+                  </span>
+                ) : hasSharedGoals ? (
+                  <span className="inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)]">
+                    {t('Shared KPI', 'Gemensam KPI')}
+                  </span>
+                ) : (
+                  <StatusBadge label={periodSummary.selectedStatus.label} />
+                )}
               </div>
               <button
                 type="button"
@@ -1045,9 +1168,25 @@ const LeadershipFocusPage: React.FC = () => {
                 {k.name}
               </button>
               <div className="text-lg font-bold font-mono tabular-nums text-[var(--ink)]">
-                {st.actual ?? '—'} {k.unit}{' '}
-                <span className="text-xs font-normal text-[var(--muted)]">/ {st.target ?? '—'}</span>
+                {periodSummary.selectedActual ?? '—'} {k.unit}{' '}
+                <span className="text-xs font-normal text-[var(--muted)]">/ {periodSummary.selectedTarget ?? '—'}</span>
               </div>
+              {unitMismatchGoal && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                  {t(
+                    `KPI unit "${k.unit}" differs from goal ${unitMismatchGoal.id} ("${unitMismatchGoal.unit}")`,
+                    `KPI-enhet "${k.unit}" avviker från mål ${unitMismatchGoal.id} ("${unitMismatchGoal.unit}")`
+                  )}
+                </p>
+              )}
+              {!unitMismatchGoal && hasSharedGoals && (
+                <p className="text-[11px] text-[var(--muted)] leading-snug">
+                  {t(
+                    `Shared KPI series across ${linkedGoals.length} goals (not unit-specific)`,
+                    `Gemensam KPI-serie för ${linkedGoals.length} mål (ej enhetsspecifik)`
+                  )}
+                </p>
+              )}
               {canWrite && (
                 <form
                   onSubmit={(e) => {
@@ -1090,28 +1229,68 @@ const LeadershipFocusPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* My Goals */}
         <Card className="p-5 space-y-3">
-          <h2 className="text-sm font-bold text-[var(--ink)]">{t('Strategic Goals in Scope', 'Strategiska mål i fokus')} ({myGoals.length})</h2>
+          <h2 className="text-sm font-bold text-[var(--ink)]">
+            {t('Goals in Focus', 'Mål i fokus')} ({myGoals.length})
+          </h2>
           {myGoals.length === 0 ? (
             <p className="text-xs text-[var(--muted)]">{t('No goals directly owned by', 'Inga mål direkt ägda av')} {currentOwner}.</p>
           ) : (
             <div className="space-y-2">
-              {myGoals.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => navigate('goal', g.id)}
-                  className="w-full text-left rounded-lg border border-[var(--border)] p-3 hover:border-teal-600/50 dark:hover:border-teal-400/50 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--ink)] truncate">
-                      <span className="font-mono text-[var(--muted)] mr-1.5">{g.id}</span>
-                      {g.title}
+              {myGoals.map((g) => {
+                const cmp = goalComparisonById.get(g.id);
+                const linkedKpi = g.kpi ? kpiById.get(g.kpi) : undefined;
+                const kpiSummary = linkedKpi && cmp?.comparable ? getKpiPeriodSummary(linkedKpi, currentMonthIdx) : null;
+                const nonComparable = Boolean(cmp && !cmp.comparable && cmp.issue !== 'no_kpi');
+                const nonCompLabel = cmp ? (lang === 'sv' ? cmp.statusLabelSv : cmp.statusLabelEn) : null;
+                const nonCompDetail = cmp ? (lang === 'sv' ? cmp.detailSv : cmp.detailEn) : null;
+                const liveStatus = kpiSummary
+                  ? kpiSummary.selectedStatus.label
+                  : linkedKpi
+                    ? 'Not measured'
+                    : 'Not measured';
+
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    data-testid={`myfocus-goal-row-${g.id}`}
+                    onClick={() => navigate('goal', g.id)}
+                    className="w-full text-left rounded-lg border border-[var(--border)] p-3 hover:border-teal-600/50 dark:hover:border-teal-400/50 transition-colors flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs font-bold text-[var(--ink)] break-words">
+                        <span className="font-mono text-[var(--muted)] mr-1.5">{g.id}</span>
+                        {g.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        {tScope(g.level)} · {t('Target', 'Mål')} {g.target} {g.unit}
+                        {cmp?.goalPeriodLabel ? ` · ${cmp.goalPeriodLabel}` : ''}
+                      </div>
+                      {nonComparable && nonCompDetail && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                          {nonCompDetail}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-[11px] text-[var(--muted)]">{tScope(g.level)} · {t('Target', 'Mål')} {g.target} {g.unit}</div>
-                  </div>
-                  <StatusBadge label={g.performance} />
-                </button>
-              ))}
+                    {nonComparable && nonCompLabel ? (
+                      <span
+                        data-testid={`myfocus-goal-status-${g.id}`}
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${
+                          cmp?.unitMismatch
+                            ? 'border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300'
+                            : 'border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {nonCompLabel}
+                      </span>
+                    ) : (
+                      <span data-testid={`myfocus-goal-status-${g.id}`} className="shrink-0">
+                        <StatusBadge label={liveStatus} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </Card>
@@ -1151,18 +1330,24 @@ const LeadershipFocusPage: React.FC = () => {
         {enabledModules.dailyBoard && (
           <Card className="p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[var(--ink)]">{t('Open Daily Pulse Cards', 'Öppna pulskort i Daily Board')} ({myCards.length})</h2>
+              <h2 className="text-sm font-bold text-[var(--ink)]">
+                {t('Open Daily Pulse Cards', 'Öppna pulskort i daglig styrning')} ({myCards.length})
+              </h2>
               <button
                 type="button"
                 onClick={() => navigate('daily')}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
               >
-                Daily Board
+                {isAuditor
+                  ? t('Review Daily Board', 'Granska daglig styrning')
+                  : t('Daily Board', 'Daglig styrning')}
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
             {myCards.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">{t('No open Daily Board cards assigned.', 'Inga öppna kort i Daily Board tilldelade.')}</p>
+              <p className="text-xs text-[var(--muted)]">
+                {t('No open Daily Board cards assigned.', 'Inga öppna pulskort i daglig styrning tilldelade.')}
+              </p>
             ) : (
               <div className="space-y-2">
                 {myCards.map((c) => (
@@ -1214,14 +1399,19 @@ const LeadershipFocusPage: React.FC = () => {
                       {t('Due', 'Förfaller')} {tk.due || '—'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={activeRole === 'Auditor'}
-                    onClick={() => toggleTaskStatus(tk.id)}
-                    className="cursor-pointer shrink-0"
-                  >
-                    <StatusBadge label={tk.status} />
-                  </button>
+                  {isAuditor ? (
+                    <span className="shrink-0">
+                      <StatusBadge label={tk.status} />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toggleTaskStatus(tk.id)}
+                      className="cursor-pointer shrink-0"
+                    >
+                      <StatusBadge label={tk.status} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

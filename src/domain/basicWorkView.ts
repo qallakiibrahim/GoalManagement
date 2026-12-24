@@ -8,7 +8,14 @@ import {
   PulseCard,
   StrategicGoal,
 } from '../types/safeqms';
-import { computeKpiStatus, roleCan, visibleProject, visibleToRole } from './syncEngine';
+import { roleCan, visibleProject, visibleToRole } from './syncEngine';
+import {
+  evaluateGoalKpiComparison,
+  formatMonthName,
+  formatPeriodLabel,
+  getKpiPeriodSummary,
+  GoalKpiComparisonIssue,
+} from './reportingPeriod';
 
 export type BasicWorkItemKind = 'task' | 'pulseCard';
 export type BasicWorkActionKind = 'completeTask' | 'openPulseCard';
@@ -35,44 +42,19 @@ export interface BasicGoalContextItem {
   level: string;
   statusText: string;
   statusTone: 'ok' | 'warn' | 'bad' | 'neutral';
+  comparable: boolean;
+  comparisonIssue: GoalKpiComparisonIssue | null;
+  comparisonDetail: string | null;
   kpiId?: string;
   kpiName?: string;
   unit: string;
   actual: number | null;
   target: number | null;
+  selectedMonthIndex: number;
+  periodLabel: string;
   canReportKpi: boolean;
   reportActionLabel: string | null;
 }
-
-const SV_MONTHS_LOWER = [
-  'januari',
-  'februari',
-  'mars',
-  'april',
-  'maj',
-  'juni',
-  'juli',
-  'augusti',
-  'september',
-  'oktober',
-  'november',
-  'december',
-];
-
-const EN_MONTHS_LOWER = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
 
 export function formatGoalPerformanceText(
   perf: 'On track' | 'At risk' | 'Off track' | 'Not measured',
@@ -87,7 +69,7 @@ export function formatGoalPerformanceText(
   if (perf === 'Off track') {
     return { text: lang === 'sv' ? 'Efter plan' : 'Off track', tone: 'bad' };
   }
-  return { text: lang === 'sv' ? 'Ej mätt ännu' : 'Not measured yet', tone: 'neutral' };
+  return { text: lang === 'sv' ? 'Ej mätt' : 'Not measured', tone: 'neutral' };
 }
 
 export function buildBasicWorkItems(params: {
@@ -225,35 +207,85 @@ export function buildBasicGoalContext(params: {
   kpis: KpiMetric[];
   initiatives: Initiative[];
   currentMonthIdx: number;
+  activePlanYear?: string;
   lang?: 'sv' | 'en';
 }): BasicGoalContextItem[] {
-  const { goals, kpis, initiatives, currentMonthIdx, lang = 'sv' } = params;
+  const { goals, kpis, initiatives, currentMonthIdx, activePlanYear = '', lang = 'sv' } = params;
   const kpiMap = new Map<string, KpiMetric>();
   for (const k of kpis) {
     kpiMap.set(k.id, k);
   }
 
-  const safeMonthIdx = Math.max(0, Math.min(11, currentMonthIdx));
-  const monthLabel = lang === 'sv' ? SV_MONTHS_LOWER[safeMonthIdx] : EN_MONTHS_LOWER[safeMonthIdx];
+  const safeMonthIdx = Math.max(0, Math.min(11, Math.trunc(currentMonthIdx)));
+  const monthLabel = formatMonthName(safeMonthIdx, lang, false);
+  const periodLabel = activePlanYear
+    ? formatPeriodLabel(activePlanYear, safeMonthIdx, lang, false)
+    : monthLabel;
 
   const visibleGoals = goals.filter((g) => visibleToRole(g, 'Basic user'));
+  const goalsByKpiId = new Map<string, StrategicGoal[]>();
+  for (const g of visibleGoals) {
+    if (!g.kpi) continue;
+    const list = goalsByKpiId.get(g.kpi) || [];
+    list.push(g);
+    goalsByKpiId.set(g.kpi, list);
+  }
 
   return visibleGoals.map((g) => {
     const kpi = g.kpi ? kpiMap.get(g.kpi) : undefined;
-    const kpiStatus = kpi ? computeKpiStatus(kpi) : null;
-    const perf: 'On track' | 'At risk' | 'Off track' | 'Not measured' = kpiStatus
-      ? kpiStatus.label
-      : g.performance || 'Not measured';
-    const { text: statusText, tone: statusTone } = formatGoalPerformanceText(perf, lang);
+    const sharingGoals = g.kpi ? goalsByKpiId.get(g.kpi) || [g] : [];
+    const comparison = evaluateGoalKpiComparison({
+      goal: g,
+      kpi,
+      activePlanYear,
+      sharingGoals,
+    });
 
-    const actual = kpiStatus && kpiStatus.actual !== undefined ? kpiStatus.actual : null;
-    const target =
-      kpiStatus && kpiStatus.target !== undefined
-        ? kpiStatus.target
-        : g.target !== undefined
-          ? g.target
-          : null;
-    const unit = kpi?.unit || g.unit || '';
+    let statusText: string;
+    let statusTone: 'ok' | 'warn' | 'bad' | 'neutral';
+    let actual: number | null;
+    let target: number | null;
+    let unit: string;
+
+    if (kpi && !comparison.comparable) {
+      statusText =
+        (lang === 'sv' ? comparison.statusLabelSv : comparison.statusLabelEn) ||
+        (lang === 'sv' ? 'Ej jämförbar' : 'Not comparable');
+      statusTone = comparison.unitMismatch ? 'warn' : 'neutral';
+      actual = null;
+      target = g.target !== undefined ? g.target : null;
+      unit = g.unit || '';
+    } else if (!kpi && comparison.multiYearHorizon) {
+      statusText =
+        lang === 'sv'
+          ? `Strategiskt (${comparison.goalPeriodLabel || 'flerårigt'})`
+          : `Strategic (${comparison.goalPeriodLabel || 'multi-year'})`;
+      statusTone = 'neutral';
+      actual = null;
+      target = g.target !== undefined ? g.target : null;
+      unit = g.unit || '';
+    } else if (!kpi) {
+      // No linked KPI: never display stale/false colored performance status from legacy goal fields.
+      statusText = lang === 'sv' ? 'Ingen KPI kopplad' : 'No KPI linked';
+      statusTone = 'neutral';
+      actual = null;
+      target = g.target !== undefined ? g.target : null;
+      unit = g.unit || '';
+    } else {
+      // Strictly evaluate KPI at the explicit selected month — never fall back to last measured month.
+      const periodSummary = getKpiPeriodSummary(kpi, safeMonthIdx);
+      const formatted = formatGoalPerformanceText(periodSummary.selectedStatus.label, lang);
+      statusText = formatted.text;
+      statusTone = formatted.tone;
+      actual = periodSummary.selectedActual;
+      target =
+        periodSummary.selectedTarget !== null
+          ? periodSummary.selectedTarget
+          : g.target !== undefined
+            ? g.target
+            : null;
+      unit = kpi.unit || g.unit || '';
+    }
 
     const canReportKpi = Boolean(
       kpi && roleCan('Basic user', 'kpiWrite', kpi, { goals, initiatives })
@@ -275,11 +307,21 @@ export function buildBasicGoalContext(params: {
       level: g.level,
       statusText,
       statusTone,
+      comparable: comparison.comparable,
+      comparisonIssue: comparison.issue,
+      comparisonDetail:
+        !comparison.comparable && comparison.issue !== 'no_kpi'
+          ? lang === 'sv'
+            ? comparison.detailSv
+            : comparison.detailEn
+          : null,
       kpiId: kpi?.id,
       kpiName: kpi?.name,
       unit,
       actual,
       target,
+      selectedMonthIndex: safeMonthIdx,
+      periodLabel,
       canReportKpi,
       reportActionLabel,
     };

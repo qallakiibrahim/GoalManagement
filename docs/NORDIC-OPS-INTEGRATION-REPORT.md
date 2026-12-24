@@ -122,3 +122,88 @@ Implementerad som ren, skrivskyddad domänmodul i `src/domain/sharedHierarchyBri
 5. **Uppdatera skarp `firestore.rules` och `firebase-blueprint.json`** i en separat, granskad ändring — först när alla emulatortester är gröna.
 6. **Kör torrköra-migreringen i staging/kopia** av produktionsdata, verifiera logg, kontrollsumma och rollback.
 7. **Stegvis aktivering bakom funktionsflagga** (`matrixPlanningWriteEnabled` per arbetsyta): börja med 1 pilotarbetsyta och följ revisioner/behörigheter innan bred utrullning.
+
+---
+
+## 7. FAS 9C — Körbar isolerad syntetisk testpilot & beslutsmatris (7 beslut)
+
+Baslinje: `main` `199eafd` · Körbar testpilot implementerad i befintlig domänlogik och testpaket (`src/domain/sharedHierarchyBridge.ts`, `src/domain/orgHierarchy.ts`, `src/domain/planningModel.ts`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`).  
+**Säkerhetsgräns:** Noll ändringar i verkliga `SafeQMS · Nordic Operations`-data, skarp Firebase, skarp `/firestore.rules`, `/firebase-blueprint.json`, normal produktions-UI eller befintliga rollbehörigheter.
+
+### 7.1 Vad den körbara testpiloten verifierar (`P9C-1` till `P9C-6`)
+1. **`K-003` & `G-012` (enhetsseparation utan datakopiering — `P9C-2`):**
+   - `K-003` (`h`) kvarstår för oplanerad stopptid på `G-004` (`dept_uppsala_maint`, mål `80 h`).
+   - `G-012` (*Eliminate Line 2 Micro-stops*, `dept_uppsala_prod`) får separat ny KPI-definition och serie (`K-003-MICRO`, enhet `stops/wk`, mål `18 stops/wk`) med **12 `null`-utfall** (`startsEmptyByDesign: true`). Inga timmar kopieras eller konverteras från `K-003`.
+2. **Delade KPI:er `K-001` (OEE), `K-006` (Safety closure) & `K-007` (FTR) (`P9C-2`, `P9C-3`):**
+   - Separata enhets- och årsbundna KPI-serier skapas per mål med respekt för godkända mål (`G-001` 80 % flerårigt, `G-002` 75 % Uppsala, `G-011` 74 % Falkenberg, `G-008` 95 % flerårigt, `G-007` 95 % `Pending` Uppsala, `G-010` 96 % Uppsala, `G-013` 97 % Kvalitet).
+   - Varje gemensam historisk serie har okänd enhetsfördelning och bevaras oförändrad i `archivedSharedKpiSeries` med full proveniens (`disposition: 'preserve_shared_archive_unknown_split'`, exakta ursprungliga `values` och `targets` utan klippning eller fabricerad utfyllnad — t.ex. bevaras 7-månadersserien exakt som 7 värden).
+   - Alla nya enhetsspecifika serier startar helt tomma (**12 `null`-utfall**) utan fabricerade utfall eller felaktiga planmål. Om ägardisposition saknas blockeras migreringen (`unresolved_manual_decisions`).
+3. **`K-005` energiintensitet (`index` vs `kWh/unit index` — `P9C-1`, `P9C-2`):**
+   - Uttrycklig standardisering kräver `confirmedNoNumericConversion: true` och tillåts endast mellan verifierat kompatibla etikettvarianter på samma skala; utan bekräftelse eller med inkompatibel enhet blockeras migreringen (NO-GO).
+   - Ingen numerisk omräkning gissas; källvärden bevaras och `legacyUnit` + arkiverad källpost dokumenterar historiken.
+4. **Tvetydig `Safety Cross` (`Department: Production`), `T-001..T-016` och `members` (`P9C-1`, `P9C-5`):**
+   - Samtliga 9 syntetiska testmedlemmar (`NORDIC_OPS_PILOT_SYNTH_MEMBERS`) använder **enbart fiktiva testidentiteter** i testfixtur (`tests/hierarchy-emulator/nordicOpsFixture.mjs`).
+   - Saknat beslut, okänd enhets-ID, okänd användar-UID eller tom `assignedUnitIds` blockerar migreringen (NO-GO) och ger **noll åtkomst** vid behörighetskontroll (fail-closed RBAC).
+5. **Tidshorisonter, historiska godkännanden, databevarande & UI-verifiering (`P9C-3`):**
+   - Exakt **14 unika mål**: **4 strategiska flerårsmål** (`G-001`, `G-005`, `G-008`, `G-009` med `horizon: 'strategic'`, `year: '2027'`, `endYear: '2029'`, `legacyYear: '2027–2029'`) och **10 årsmål** (`2027`).
+   - Samtliga **7 historiska godkännandeposter (`AP-001..AP-007`)** behåller avsaknad av snapshot och presenteras som `Ej dokumenterat` / `Not recorded` (aldrig fabricerad godkännare eller datum).
+   - Alla original-ID:n (`G-001..G-014`, `I-001..I-007`, `P-001..P-004`, `T-001..T-016`, `CB-001..CB-003`, `AP-001..AP-007`), målvärden, revisioner, statusar, relationer, aktiviteter och historik bevaras.
+   - Efter syntetisk migrering faller alla datakopplingsavvikelser bort (0 kritiska avvikelser, 0 olösta manuella beslut; kvar står endast 7 förväntade informativa `incomplete_approval_snapshot`-poster). Verifierat i både domänrevision (`auditWorkspaceHierarchyMapping` / `buildReadOnlyMatrixChecks`) och verkliga vyer (`XMatrixPage` och `OverviewPage`) utan dubbelräkning.
+6. **Dry-run, determinism, idempotens, kontrollsumma, rollback & säkerhetsgränser (`P9C-1`, `P9C-4`, `P9C-5`):**
+   - Ofullständiga beslut = **strikt NO-GO** (`canApply: false`, `reason: 'unresolved_manual_decisions'`).
+   - Fullständig syntetisk plan är **atomisk** och **deterministisk/reproducerbar** (`nowIso`-styrd kanonisk kontrollsumma, `planIntegrityHash` och `idempotencyKey`).
+   - Andra körningen och ny plan mot redan migrerad snapshot avvisas (`already_migrated`); ändring i valfritt fält i valfri samling eller manipulerad plan/backup ger avslag (`checksum_mismatch` / `plan_integrity_failed`).
+   - `rollbackMigrationInMemory` återställer ursprungsläget **bit-för-bit**.
+   - Separat säkerhetskontroll (`P9C-5`) verifierar fail-closed åtkomst vid oklar/saknad medlemsidentitet eller enhet, strikt anläggningsisolering (`Site: Uppsala` vs `Site: Falkenberg`), `Basic user` uppgiftsisolering och skrivskyddad `Auditor`.
+7. **Rättning av React duplicate key-varning (`chk-dev-kser_smed_changeover_upp_prod_2027` — `P9C-6`):**
+   - **Grundorsak:** `runMatrixCompletenessChecks` i `src/domain/planningModel.ts` loopade över `visibleGoals` och emitterade serie-kontroller (`chk-owner-*`, `chk-multiowner-*`, `chk-dev-*`) en gång per mål istället för en gång per unik KPI-serie. När två mål delade en avvikande KPI-serie (reproducerat i `XM-33` och `XM-36`) dubbelräknades kontrollen och gav React-varningen `Encountered two children with the same key, chk-dev-kser_smed_changeover_upp_prod_2027`.
+   - **Åtgärd:** Lade till `checkedSeriesIds = new Set<string>()` så varje unik `matchingSeries.id` kontrolleras högst en gång.
+   - **Verifiering:** Regressionstest `P9C-6` verifierar strikt unika kontroll-ID:n, exakt 1 avvikelsepost (noll dubbelräkning) och 0 React `console.error`-varningar. Hela 84-testsviten löper med **0 React duplicate-key-varningar**.
+
+### 7.2 Beslutsmatris — De 7 ägarbesluten inför eventuell senare skarp migrering
+
+| # | Beslutsområde | Kan föreslås tekniskt (struktur/schema) | Kräver verkligt ägarbeslut före skarp körning | Måste verifieras före skarp skrivaktivering |
+| --- | --- | --- | --- | --- |
+| **1** | **`K-003` (`h`) vs `G-012` (`stops/wk`)** | Ny KPI-definition/serie (`K-003-MICRO`, `stops/wk`, startar `null`) skild från `K-003` (`h` för `G-004`). | Verksamhetsägare måste bekräfta KPI-namn, målkurva (månadsvis plan mot 18 `stops/wk`), tolerans och primär KPI-ägare för `G-012`. | Att `G-004` behåller `K-003` (`h`) oförändrad, att `G-012` har noll kopierade timmar och att inga enhetskonflikter kvarstår i Overview/Strategy/X-matris. |
+| **2** | **Delade KPI:er (`K-001`, `K-006`, `K-007`)** | Delad `kpiDefinition` + enhets-/årsspecifika `kpiSeries` med `null`-start + arkivering av historisk gemensam serie i `archivedSharedKpiSeries`. | Verksamhetsägare måste avgöra historikdisposition (arkivera som okänd fördelning eller knyta till en utpekad enhet) samt godkänna månatlig målkurva per anläggning/avdelning (`75 %` Uppsala, `74 %` Falkenberg, `96 %`/`97 %` FTR, `95 %` Safety). | Att historiska utfall inte dupliceras/fördelas godtyckligt, att `G-001` (`80 %`, `2027–2029`) och `G-008` (`95 %`, `2027–2029`) förblir strategiska flerårsmål och att `G-007` förblir `Pending`. |
+| **3** | **`K-005` energiintensitet (`index` vs `kWh/unit index`)** | Gemensam teknisk standardisering av enhetsetikett med bevarad `legacyUnit` och noll numerisk omräkning. | Verksamhetsägare måste skriftligen bekräfta om `index` och `kWh/unit index` mäter exakt samma skala utan omräkningsfaktor (annars måste serierna delas). | Kontroll av `confirmedNoNumericConversion: true`, att historiska värden är orörda och att både `G-009` och `G-006` visas utan falsk enhetskonflikt. |
+| **4** | **`Safety Cross` (`Department: Production`, 2027-06 / 2027-07)** | Schemastöd för uttrycklig `unitId` på `safetyCross`-poster och fail-closed blockering när `unitId` saknas. | Verksamhetsägare måste peka ut faktisk anläggning (`dept_uppsala_prod` eller `dept_falkenberg_prod`) för respektive månadspost i skarp databas. | Verifiera anläggningsisolering i `Safety Cross` så Uppsala och Falkenberg inte ser varandras poster. |
+| **5** | **Uppgiftsägare (`T-001..T-016`)** | Schemastöd för `assigneeUid` (parallellt med bevarad rolltext `owner`) med fail-closed kontroll mot kända medlemmar. | Arbetsyteägare måste mappa varje skarp uppgift till verklig användares Firebase-UID (eller explicit markera ej tilldelad). | Verifiera att `Basic user` endast ser/uppdaterar egna tilldelade uppgifter och aldrig får åtkomst via rolltext. |
+| **6** | **Medlemstilldelningar (`members`)** | Schemastöd för `assignedUnitIds[]` och `contextAncestorUnitIds[]` där tom lista alltid innebär noll åtkomst. | Administratör/ägare måste fastställa exakta enhets-ID:n och anläggningsscope för varje verkligt konto i `SafeQMS · Nordic Operations`. | Verifiera samtliga 6 roller i Firestore-emulator (`test:emulator` / `test:integration` / `test:realviews`) + skarp regelgranskning innan deploy. |
+| **7** | **Tidshorisonter (`G-001`, `G-005`, `G-008`, `G-009`)** | Deterministisk tolkning av `'2027–2029'` → `{ horizon: 'strategic', year: '2027', endYear: '2029', legacyYear: '2027–2029' }`. | Verksamhetsägare måste bekräfta att dessa 4 mål är 3-åriga strategiska mål och att övriga 10 mål är årsmål för `2027` (samt hur planår `2029` ska förhålla sig till `2027`-årsmålen). | Verifiera 4 strategiska + 10 årsmål = 14 unika mål, noll jämförelse mellan flerårsmål och 1-årig KPI-plan, samt korrekt särredovisning av 2027-mål på 2029-vy. |
+
+### 7.3 Exakta verifieringskrav före senare skarp skrivaktivering
+1. **Kör Firestore-emulatorsviterna i Java 11+/25-miljö (t.ex. Jarvis miljö):** `npm run test:emulator` (8/8), `npm run test:integration` (7/7), `npm run test:realviews` (7/7) mot `demo-safeqms-hierarchy`.
+2. **Färsk skrivskyddad export & verifierad backup** av skarpa `SafeQMS · Nordic Operations` (`ai-studio-safeqmsgoalmanag-64442976-521d-41b0-bb6c-b0b9298b1e20`).
+3. **Skriftlig sign-off på alla 7 ägarbeslut** i tabell 7.2 med verkliga användar-UID:n och verifierade anläggningskopplingar.
+4. **Torrköra (dry-run) på stagingkopia** av färsk export: verifiera `canApply: true`, 0 olösta blockerare, deterministisk kontrollsumma, avvisad dubbelkörning och bit-för-bit verifierad rollback.
+5. **Separat granskad PR för skarpa `/firestore.rules` och `/firebase-blueprint.json`** — först efter att emulatorsviterna och regelrevisionen godkänts.
+6. **Visuell acceptanskontroll i riktig webbläsare** (svenska & engelska, ljus & mörk, 320–1366 px) och stegvis aktivering bakom funktionsflaggan `matrixPlanningWriteEnabled`.
+
+### 7.4 FAS 9C Säkerhetshärdning efter oberoende acceptansgranskning (5 kritiska NO-GO-grupper)
+
+Samtliga 5 grupper av falska GO-resultat som reproducerades i den oberoende granskningen har åtgärdats i `src/domain/sharedHierarchyBridge.ts` och täckts med negativa säkerhetstester (`P9C-7`–`P9C-12` i `tests/hierarchy-emulator/phase9.integration.test.tsx`). Testerna `P9C-7`–`P9C-11` kördes **före rättningen** och reproducerade samtliga 5 fel (5/5 röda före fix, 6/6 gröna efter fix):
+
+1. **Grupp 1 — Kanonisk hel-snapshot-checksummning, planintegritet, omvalidering och spärr för redan migrerad snapshot (`P9C-7`):**
+   - `computeSnapshotChecksum(snapshot, units)` hashar nu hela den kanoniskt serialiserade snapshoten (samtliga fält i alla 13 samlingar, `migrationMeta`, `archivedSharedKpiSeries` samt `orgUnits`-hierarkin) med 128-bitars deterministisk hash.
+   - `DryRunMigrationPlan` binder även `unitsChecksum`, `decisionsChecksum` och `planIntegrityHash`. `applyMigrationPlanInMemory` verifierar planintegritet + snapshotchecksumma + enhetslista och kör fullständig oberoende omvalidering före applicering — manipulerad plan, manipulerad backup eller ändring i `goal.title`, `task.title`, `activity.payload`, `approval.approvedSnapshot` eller `member.contextAncestorUnitIds` avvisas med `checksum_mismatch` / `plan_integrity_failed`.
+   - `isSnapshotAlreadyMigrated` blockerar även skapande av en **ny** plan mot redan migrerad snapshot (`already_migrated`).
+2. **Grupp 2 — Borttagen `acknowledgedDiscrepancyIds`-kringgåelse (`P9C-8`, `P9-3`):**
+   - `acknowledgedDiscrepancyIds` kan aldrig längre lösa någon strukturell blockerare. Endast uttryckliga, fullständigt validerade ägarbeslut kan ge `canApply: true`.
+3. **Grupp 3 — Globala unika ID:n, definitionskompatibilitet och ogiltiga/extra/samma-enhet-beslut (`P9C-9`, `P9C-12`):**
+   - Globalt krav på unika `newSeriesId` (inklusive kollisionskontroll mot kvardröjande och arkiverade KPI-ID:n).
+   - Delade `newDefinitionId` kräver identisk `sourceKpiId`, `unit`, `direction` och `tolerance`.
+   - Två delade serier får aldrig skapas för samma `(sourceKpiId, targetUnitId, periodYear)` utan konflikt; felaktig `direction`/`tolerance` och extra/ogiltiga beslut även på entydiga poster avvisas.
+4. **Grupp 4 — Strikt `monthlyTargets`-validering, ALLA split-enheter och snäv `K-005`-standardisering (`P9C-10`):**
+   - `monthlyTargets` kräver exakt 12 värden (`number | null`); om något numeriskt värde anges för ett årsmål måste december (index 11) exakt matcha det godkända årsmålet (`goal.target`), medan stegvisa planer och `null`-luckor bevaras. Strategiska flerårsmål får aldrig ha numerisk månadsplan.
+   - Samtliga split-enheter (inte bara `G-012`) kontrolleras mot godkänd målenhet/källenhet (t.ex. avvisas `G-002.unit = 'h'`).
+   - `unitStandardizationDecisions` tillåter endast verifierat kompatibla etikettvarianter (`index` ↔ `kWh/unit index`) med `confirmedNoNumericConversion: true`; godtycklig omskrivning (t.ex. `index` → `h`) avvisas.
+5. **Grupp 5 — Strukturella ID-overrides, äkta förfäder, uppgiftsägarens enhet/roll, rena split-UID:n, oklippt arkivering och post-dry-run-verifiering (`P9C-11`, `P9C-12`):**
+   - `orgUnits` valideras mot dubbletter, okända `parentId` och cykler; `unitOverrides` validerar existerande post/enhet samt strukturell matchning (inkl. anläggnings-/avdelningsgren för `goals`, `safetyCross`, `initiatives`, `projects`, `tasks`).
+   - `memberUnitAssignments.contextAncestorUnitIds` tillåter endast **äkta strikta förfäder** (aldrig egen enhet, syskon eller annan anläggning).
+   - `taskAssigneeOverrides` kräver existerande icke-`Auditor`-medlem vars enhetsscope täcker uppgiftens enhet.
+   - Nya split-KPI-serier ärver aldrig okända legacy-`ownerUid`/`memberUids` från annan enhet (`resolveAuthorizedKpiAccess`).
+   - `archivedSharedKpiSeries` klonar exakta källarrayer (`values`/`targets`) utan att klippa >12 eller fabricera extra `null`-poster vid <12; kvardröjande KPI-serier med >12 poster blockeras via kritisk `kpi_array_overflow`.
+   - `verifyMigratedSnapshotIntegrity` kör fullständig efterkontroll i torrköra-steget **innan** `canApply: true` tillåts (och igen vid applicering).
+
+

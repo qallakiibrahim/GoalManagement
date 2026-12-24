@@ -95,6 +95,7 @@ import {
   resolveEnabledModules,
   resolvePackageTier,
 } from '../domain/moduleConfig';
+import { resolveInitialLandingRoute } from '../domain/defaultLandingRoute';
 import { buildIndustryTemplateDataset } from '../domain/industryTemplates';
 import {
   InjectedHierarchyData,
@@ -283,6 +284,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const closeQuickCreate = useCallback(() => setQuickCreateOpen(false), []);
 
   const [navState, setNavState] = useState<{ route: AppRoute; routeId: string }>(parseHashRoute);
+  const initialHashWasExplicitRef = useRef<boolean>(
+    typeof window !== 'undefined' && Boolean(window.location.hash && window.location.hash !== '#')
+  );
+  const appliedInitialLandingRef = useRef<boolean>(false);
+  const [hydratedCoreForWs, setHydratedCoreForWs] = useState<{
+    wsId: string;
+    members: boolean;
+    goals: boolean;
+    kpis: boolean;
+  }>({ wsId: '', members: false, goals: false, kpis: false });
   const [previewRole, setPreviewRoleState] = useState<SafeQmsRole | null>(null);
   const [localScope, setLocalScope] = useState<string>('');
   const [localYear, setLocalYear] = useState<string>('');
@@ -386,6 +397,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const navigate = useCallback((r: AppRoute, id?: string) => {
+    appliedInitialLandingRef.current = true;
     const targetHash = id ? `#${r}/${encodeURIComponent(id)}` : `#${r}`;
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -652,12 +664,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     );
 
+    setHydratedCoreForWs({ wsId: activeWorkspaceId, members: false, goals: false, kpis: false });
+
     const watchSub = <T,>(sub: string, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
       const q = query(collection(db, 'workspaces', activeWorkspaceId, sub), where('memberUids', 'array-contains', uid));
       const u = onSnapshot(
         q,
         (snap) => {
           setter(snap.docs.map((d) => d.data() as T));
+          if (sub === 'members' || sub === 'goals' || sub === 'kpis') {
+            setHydratedCoreForWs((prev) =>
+              prev.wsId === activeWorkspaceId ? { ...prev, [sub]: true } : prev
+            );
+          }
         },
         (err) => {
           setFirestoreError(`${sub}: ${err.message}`);
@@ -727,6 +746,46 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     isBootstrappedAdminEmail ||
     Boolean(user && activeWorkspace?.ownerUid === user.uid);
   const activeRole: SafeQmsRole = isActualAdmin && previewRole ? previewRole : actualRole;
+
+  // Role-aware initial landing route ONLY on empty URL hash after core workspace snapshots hydrate.
+  // Never overrides explicit deep links (#matrix, #goalskpis, etc.) or subsequent user navigation.
+  useEffect(() => {
+    if (initialHashWasExplicitRef.current || appliedInitialLandingRef.current) return;
+    if (!authReady || !user || !activeWorkspace || loadingWorkspace) return;
+    if (
+      hydratedCoreForWs.wsId !== activeWorkspace.id ||
+      !hydratedCoreForWs.members ||
+      !hydratedCoreForWs.goals ||
+      !hydratedCoreForWs.kpis
+    ) {
+      return;
+    }
+    appliedInitialLandingRef.current = true;
+    const targetRoute = resolveInitialLandingRoute({
+      activeRole,
+      isActualAdmin,
+      isBlankWorkspace: goals.length === 0 && kpis.length === 0,
+      enabledModules,
+    });
+    if (targetRoute !== navState.route) {
+      setNavState({ route: targetRoute, routeId: '' });
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        window.history.replaceState(null, '', `#${targetRoute}`);
+      }
+    }
+  }, [
+    authReady,
+    user,
+    activeWorkspace,
+    loadingWorkspace,
+    hydratedCoreForWs,
+    activeRole,
+    isActualAdmin,
+    goals.length,
+    kpis.length,
+    enabledModules,
+    navState.route,
+  ]);
 
   const scope = useMemo(() => {
     const candidate = localScope || activeWorkspace?.scope || 'Site: Uppsala';

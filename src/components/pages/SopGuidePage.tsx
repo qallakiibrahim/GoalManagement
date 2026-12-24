@@ -557,21 +557,23 @@ const FullSopGuidePage: React.FC = () => {
         title="SOP & User Guide — Interaktiv Utbildningsplattform"
         subtitle={`Komplett end-to-end-guide för SafeQMS Goal Management från strategi och kaskadering till daglig styrning, KPI, PDCA och ISO-revision. Aktiv roll: ${formatRoleLabel(activeRole)} · Scope: ${scope} · Horizon: ${year}.`}
         actions={
-          <div className="flex flex-wrap items-center gap-2 no-print">
-            <button
-              type="button"
-              onClick={() => navigate('onboarding')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Rocket className="w-3.5 h-3.5" />
-              <span>Ny kund · Starta från noll</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 no-print min-w-0 max-w-full">
+            {isActualAdmin && activeRole === 'Administratör' && (
+              <button
+                type="button"
+                onClick={() => navigate('onboarding')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
+              >
+                <Rocket className="w-3.5 h-3.5 shrink-0" />
+                <span>Kom igång · Guidad uppstart</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => startFullTour(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700/30 bg-teal-600/10 px-3.5 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-600/15 dark:border-teal-400/30 dark:bg-teal-400/10 dark:text-teal-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700/30 bg-teal-600/10 px-3.5 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-600/15 dark:border-teal-400/30 dark:bg-teal-400/10 dark:text-teal-200 transition-colors cursor-pointer"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-3.5 h-3.5 shrink-0" />
               <span>Starta guidad genomgång</span>
             </button>
             {progress.lastTourStepId && (

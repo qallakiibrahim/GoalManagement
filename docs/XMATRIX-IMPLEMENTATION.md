@@ -142,14 +142,14 @@ Full read-only discrepancy analysis, integration plan, and dry-run migration saf
   - Added `tests/hierarchy-emulator/nordicOpsFixture.mjs` and Test 8 in `tests/hierarchy-emulator/hierarchy.rules.test.mjs` (**unrun here — Java missing**).
   - Added `tests/hierarchy-emulator/phase9.integration.test.tsx` (**5/5 passed** without Java).
 
-### Latest Automated Verification Totals (72 / 72 Passed — Phase 9B Acceptance Fix)
+### Latest Automated Verification Totals (84 / 84 Passed — Phase 9C Hardened Synthetic Pilot)
 - `node --test tests/hierarchy-emulator/hierarchy.domain.test.mjs`: **3/3 passed**
-- `tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (`MA-1` through `MA-13`, restored using isolated test-harness controls while verifying zero production demo UI controls)
-- `tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed** (`XM-1` through `XM-39`)
-- `tsx --test tests/hierarchy-emulator/phase9.integration.test.tsx`: **12/12 passed** (`P9-1` through `P9-5`, `P9B-1` through `P9B-4`, plus acceptance regression tests `P9B-5` through `P9B-7`)
+- `tsx --test tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`: **13/13 passed** (`MA-1` through `MA-13`)
+- `tsx --test tests/hierarchy-emulator/xmatrix.suite.test.tsx`: **39/39 passed** (`XM-1` through `XM-39`, **0 React duplicate-key warnings**)
+- `tsx --test tests/hierarchy-emulator/phase9.integration.test.tsx`: **24/24 passed** (`P9-1..P9-5`, `P9B-1..P9B-7`, FAS 9C pilot suites `P9C-1..P9C-6`, and independent audit negative security suites `P9C-7..P9C-12`)
 - `tsx --test tests/hierarchy-emulator/production.session.test.tsx`: **5/5 passed** (`PROD-1` through `PROD-5`)
 - **Failed:** **0**
-- **Unrun / Blocked:** Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`, including Test 8) — Java JDK 11+ is not installed in this container. Live headless Chromium visual verification across SV/EN, light/dark, and 320–1366 px — Chromium/Chrome is not installed in this container.
+- **Unrun / Blocked in this container:** Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews` — Java JDK 11+ is not installed here; executable in Jarvis's Java 25 + Firebase CLI environment). Live Chromium visual pass — Chromium/Chrome is not installed in this container.
 
 ## Phase 9B — Read-Only X-Matrix Bridge & Acceptance Fixes (2026-12-23)
 
@@ -162,15 +162,65 @@ Full read-only discrepancy analysis, integration plan, and dry-run migration saf
   - Read-only `XMatrixEditorPanel` and `XMatrixPage` Inspector copy cleaned in SV & EN (replaced `Direct edit`/`Direktredigera`, `Saving edits to an approved goal...`, and one-click matrix strength hints with accurate read-only inspection text).
   - Inspectable right-hand `XMatrixEditorPanel` (Steps 1–5 + Catchball & Approval tab) with read-only goal switcher, honest legacy scope disclosure (`Enhets-ID ej tilldelat ännu`), 12-month preview padding unrecorded months as `—` (never `0`), and `ApprovalSnapshotDiff` / `HistoricalApprovalMeta` showing `Ej dokumenterat` on legacy approvals (`AP-001..AP-007`).
 
+## Phase 9C — Isolated Runnable Synthetic Data-Link Pilot, Duplicate-Key Fix & Audit Hardening (2026-12-23)
+
+Full 7-decision classification matrix, pilot outcomes, independent audit hardening, and pre-live verification gates are documented in **`docs/NORDIC-OPS-INTEGRATION-REPORT.md` (Section 7)**.
+
+- **Boundaries honored:** Zero changes to live `SafeQMS · Nordic Operations` data, live Firebase, `/firestore.rules`, `/firebase-blueprint.json`, normal production UI, or existing role permissions; zero GitHub push/publish; demo workspace remains excluded from user flow.
+- **Runnable synthetic pilot (`P9C-1..P9C-5`):**
+  - `K-003` (`h`) remains on `G-004` (`dept_uppsala_maint`); `G-012` gets dedicated `K-003-MICRO` (`stops/wk`) with 12 `null` actuals and zero copied hours.
+  - `K-001`, `K-006`, and `K-007` split into per-unit/year series starting with 12 `null` actuals while preserving exact unclipped/unpadded shared historical series in `archivedSharedKpiSeries` with explicit provenance (`preserve_shared_archive_unknown_split`); missing owner disposition strictly blocks migration (NO-GO).
+  - `K-005` (`index` vs `kWh/unit index`) requires `confirmedNoNumericConversion: true` and verified compatible label variants, preserves source data and `legacyUnit`, and performs zero guessed numeric conversion.
+  - Ambiguous `Safety Cross` (`Department: Production`), `T-001..T-016` assignees, and `members` use strictly fictional test identities (`NORDIC_OPS_PILOT_SYNTH_MEMBERS`) inside test fixtures; missing/invalid decisions block migration and fail closed in RBAC.
+  - Preserves 14 unique goals (`4` strategic `2027–2029` + `10` annual `2027`), all original IDs/revisions/statuses/relations/activities, `AP-001..AP-007` as `Ej dokumenterat` / `Not recorded`, and resolves audit + UI (`XMatrixPage` & `OverviewPage`) discrepancies with zero double-counting.
+  - Verifies deterministic/atomic dry-run, canonical full-snapshot checksum drift rejection (`checksum_mismatch`), plan/backup tamper rejection (`plan_integrity_failed`), double-run & new-plan-on-migrated-snapshot rejection (`already_migrated`), bit-for-bit rollback (`rollbackMigrationInMemory`), and separate fail-closed RBAC/site isolation checks.
+- **Duplicate React key warning fixed (`P9C-6`):**
+  - Root cause: `runMatrixCompletenessChecks` in `src/domain/planningModel.ts` emitted series-level checks (`chk-owner-*`, `chk-multiowner-*`, `chk-dev-*`) per goal rather than per unique KPI series, causing `chk-dev-kser_smed_changeover_upp_prod_2027` duplicate keys in `XM-33`/`XM-36`.
+  - Fix: Deduplicated series-level checks with `checkedSeriesIds = new Set<string>()`. Verified zero duplicate-key warnings across all 84 tests plus dedicated regression test `P9C-6`.
+- **Independent Audit Hardening (`P9C-7..P9C-12` — 5 Critical NO-GO Groups):**
+  - Group 1 (`P9C-7`): Canonical full-snapshot + `orgUnits` 128-bit checksum (`goal.title`, `task.title`, `activity.payload`, `approval.approvedSnapshot`, `member.contextAncestorUnitIds` drift all rejected), `planIntegrityHash` tamper detection, full independent re-validation in `applyMigrationPlanInMemory`, and `already_migrated` guard blocking new plans on already-migrated snapshots.
+  - Group 2 (`P9C-8`, `P9-3`): Removed `acknowledgedDiscrepancyIds` bypass completely so acknowledgements can never resolve any structural blocker.
+  - Group 3 (`P9C-9`, `P9C-12`): Global unique `newSeriesId` & surviving/archived legacy ID collision checks, shared `newDefinitionId` compatibility (`sourceKpiId`, `unit`, `direction`, `tolerance`), same-unit/same-period split guard, direction/tolerance preservation, and rejection of invalid/extra decisions even on unambiguous records.
+  - Group 4 (`P9C-10`): Strict 12-entry `monthlyTargets` validation (December must equal `goal.target` on annual goals when numeric; stepped plans & `null` gaps preserved; numeric plans rejected on strategic multi-year goals), strict unit validation on ALL split units, and `K-005` standardization restricted strictly to verified compatible label variants.
+  - Group 5 (`P9C-11`, `P9C-12`): Structural `orgUnits` cycle/parent & `unitOverrides` validation across all collections, strictly genuine ancestors on `contextAncestorUnitIds`, task assignee unit + non-`Auditor` write-capable role validation, clean `resolveAuthorizedKpiAccess` preventing legacy cross-unit `ownerUid`/`memberUids` leakage on split series, exact unclipped/unpadded `archivedSharedKpiSeries` preservation + `kpi_array_overflow` guard on surviving >12 KPIs, and full `verifyMigratedSnapshotIntegrity` post-dry-run gate prior to granting GO.
+
 ## Files Added & Modified
 
 - **New (Phases 0–9B):** `src/domain/reportingPeriod.ts`, `src/domain/planningModel.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/xmatrix.suite.test.tsx`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `tests/hierarchy-emulator/production.session.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/SafeQMS_Gemini_Masterplan.txt`.
-- **Modified (including Phase 9B acceptance fixes):** `src/domain/reportingPeriod.ts`, `src/domain/syncEngine.ts`, `src/domain/sharedHierarchyBridge.ts`, `src/components/pages/OverviewPage.tsx`, `src/components/pages/StrategyPages.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/components/ui/XMatrixEditorPanel.tsx`, `tests/hierarchy-emulator/hierarchy.mainapp.test.tsx`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md` (plus Phase 0–9 files listed above).
+- **Modified in Phase 9C:** `src/domain/planningModel.ts`, `src/domain/orgHierarchy.ts`, `src/domain/sharedHierarchyBridge.ts`, `tests/hierarchy-emulator/nordicOpsFixture.mjs`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/XMATRIX-IMPLEMENTATION.md`.
+- **Modified in Phase 9C Audit Hardening Pass:** `src/domain/sharedHierarchyBridge.ts`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/NORDIC-OPS-INTEGRATION-REPORT.md`, `docs/XMATRIX-IMPLEMENTATION.md`.
+- **Modified in Phase 9D (Customer-UX Release & Final Acceptance Pass):** `src/components/ui/Badge.tsx`, `src/domain/basicWorkView.ts`, `src/domain/defaultLandingRoute.ts` (new), `src/components/pages/BasicWorkPage.tsx`, `src/components/pages/MyFocusPage.tsx`, `src/components/pages/OnboardingWizardPage.tsx`, `src/App.tsx`, `src/components/layout/AppShell.tsx`, `src/components/pages/SopGuidePage.tsx`, `src/components/pages/XMatrixPage.tsx`, `src/context/WorkspaceContext.tsx`, `tests/hierarchy-emulator/phase9.integration.test.tsx`, `docs/XMATRIX-IMPLEMENTATION.md`.
+
+## Phase 9D — Customer-Ready Simple Goal Module ("Don't Make Me Think", 2026-12-23)
+
+- **Scope & safety:** Focused customer-UX release in existing views only. Preserves all FAS 9C audit hardening untouched (`sharedHierarchyBridge.ts` unmodified), zero live Firebase/rules/blueprint/write activation, zero GitHub push/publish, demo workspace remains excluded.
+- **Verified Issues Fixed (Initial Pass + Final Acceptance Pass):**
+  1. **Honest 4-Phase Guided Onboarding & Single Primary CTA (`OnboardingWizardPage.tsx`):** Grouped the 12 setup steps into 4 inspectable phases (`Kom igång → Sätt mål → Genomför → Följ upp` / `Get Started → Set Goals → Execute → Follow Up`), per-workspace Step 1 confirmation (`safeqms_onboarding_step1_confirmed_v1` — blank workspaces start at 0% unconfirmed), strictly **one** teal primary confirmation button inside Step 1 (no duplicate header confirm button; secondary jump link only when away from next step), focus jump straight to Step 2's KPI input after confirming Step 1, dynamic established-workspace title (no `"Ny kund"` on Nordic Operations), and separate **Data quality** reporting via `buildReadOnlyMatrixChecks`.
+  2. **100% SV/EN Localization on Onboarding & Touched Views:** Connected `OnboardingWizardPage.tsx` to `useLanguage()` and localized all labels, CTAs (including `"Daglig styrning"` in `MyFocusPage.tsx`), status badges, and notices cleanly in SV and EN.
+  3. **Real Mobile 320/390 px Overflow Fix (`Badge.tsx`, `OnboardingWizardPage.tsx`, `MyFocusPage.tsx`, `BasicWorkPage.tsx`):** Removed `shrink-0` / `whitespace-nowrap` overflow traps, added `min-w-0 max-w-full overflow-x-clip`, collapsible mobile step list, and `40–44px` touch targets.
+  4. **Period-Exact KPI Evaluation, Comparability & Legacy Scope Honesty (`basicWorkView.ts`, `BasicWorkPage.tsx`, `MyFocusPage.tsx`):** Replaced `computeKpiStatus` (last measured month) in `basicWorkView.ts` with explicit-month `getKpiPeriodSummary` / `evaluateKpiAtMonth` + `evaluateGoalKpiComparison`, wired `LegacyBasicWorkView` to `reportingMonth` (never `new Date().getMonth()`), ensured `null` renders as `Ej mätt` / `Not measured`, `0` evaluates as a genuine measurement, and no-KPI goals display neutral `Ingen KPI kopplad` / `No KPI linked` (never stale legacy colored performance). Legacy `BasicWorkPage` now discloses unverified unit-ID scope honestly (matching `Department director`'s notice) instead of claiming verified `"Production · Uppsala"`, while `HierarchyBasicWorkView` continues to show verified `orgUnits` breadcrumbs without broadening access.
+  5. **Strict Auditor Read-Only CTAs, Admin Role Preview Parity & Role-Aware Initial Landing (`MyFocusPage.tsx`, `AppShell.tsx`, `SopGuidePage.tsx`, `App.tsx`, `defaultLandingRoute.ts`, `WorkspaceContext.tsx`):** Real `Auditor` sees strictly read-only review wording (`Granska KPI →` / `Review KPIs →`, `Granska daglig styrning →`, `Granska PDCA →`, zero writable inputs/task toggle buttons); Admin Role Preview hides `Kom igång` whenever `activeRole !== 'Administratör'` while retaining the actual `isActualAdmin` route guard and preview exit bar; empty-hash first open resolves role-appropriate landing (`overview` for VD/Auditor, `onboarding` for blank-workspace Admin, `myfocus` for Basic user/Department director/established Admin) strictly after `members`/`goals`/`kpis` snapshots hydrate and without overriding explicit URL hashes or changing data access.
+- **Automated Verification (`P9D-1..P9D-9`):** 9 real-component & domain regression tests covering blank/established onboarding, single primary CTA + focus transition, SV/EN parity, period-exact `G-003/K-002` evaluation (`Jan null`, `Feb 50`, `Dec 100`, `0`, no-KPI neutral, reportingMonth switching), `G-012` comparability, Auditor read-only CTAs, Admin role preview gating, initial landing routes, and X-Matrix Focus mode.
+
+## Commercial Multi-Customer Readiness Gap (Hardcoded Legacy Scopes)
+
+The current shared-workspace runtime is suitable for **demonstrating the Nordic Operations structure**, but is **not yet multi-customer production-ready for arbitrary new organizations** until legacy hardcoded scopes are replaced by persisted `orgUnits` and member unit-ID assignments:
+- **Where legacy Nordic scopes are still hardcoded:**
+  - `src/types/safeqms.ts`: `ALL_SCOPES` (`Uppsala`, `Falkenberg`, `Production`, `Maintenance`, `Quality`), `ASSIGNED_SITE = 'Site: Uppsala'`, `ASSIGNED_DEPARTMENT = 'Department: Production'`.
+  - `src/domain/syncEngine.ts`: `visibleToRole`, `roleCan`, `blockerMatchesScope`, and Catchball/PDCA filters compare against `ASSIGNED_SITE` / `ASSIGNED_DEPARTMENT` and `'K-002'`.
+  - `src/context/WorkspaceContext.tsx`: default scope fallback validates against `ALL_SCOPES` / `'Site: Uppsala'`.
+  - `src/components/pages/OnboardingWizardPage.tsx` (Steps 1 & 4) & `SettingsPage.tsx`: scope selectors iterate `ALL_SCOPES` and default to `Site: Uppsala` / `Department: Production`.
+- **What is required in staging/production to onboard arbitrary new customers with custom sites, departments, and member unit-IDs:**
+  1. **Persisted `orgUnits` per workspace (`workspaces/{wsId}/orgUnits`)** created during customer setup (group root + arbitrary customer sites & departments with stable unit IDs, never string names).
+  2. **Member unit-ID assignment (`assignedUnitIds` & `contextAncestorUnitIds`)** managed in `SettingsPage` / member invitations and enforced fail-closed in `firestore.rules` (isolated draft rules already verified 8/8 in emulator, NOT yet activated in live production).
+  3. **Migrate UI & domain scope selectors** (`OnboardingWizardPage`, `SettingsPage`, `WorkspaceContext`, `syncEngine`) from static `ALL_SCOPES`/`ASSIGNED_*` constants to workspace-loaded `orgUnits` using `orgHierarchy.ts` (`canReadUnitGoal`, `canWriteUnitGoal`, `canWriteUnitTask`, `getUnitBreadcrumb`), preserving fail-closed zero-assignment behavior.
+  4. **Staging pilot & cutover:** Fresh backup, dry-run + rollback verification via `sharedHierarchyBridge.ts`, Java Firestore emulator validation (`test:emulator`, `test:integration`, `test:realviews`), and explicit owner approval before updating live `firestore.rules` / `firebase-blueprint.json`.
 
 ## Proposed Future Decisions (Shared Firestore Workspaces)
 
-Before enabling new X-Matrix / Catchball / approval writes in shared Firestore workspaces (see full 7-item list in `docs/NORDIC-OPS-INTEGRATION-REPORT.md`):
-1. Resolve `K-003` unit mismatch (`h` on `G-004` vs `stops/wk` on `G-012`), shared KPI splits (`K-001`, `K-006`, `K-007`), and `K-005` unit label (`index` vs `kWh/unit index`).
-2. Assign explicit sites for `Safety Cross` (`Department: Production`), explicit `assigneeUid` for `T-001..T-016`, and explicit `assignedUnitIds` / `contextAncestorUnitIds` for real workspace members.
-3. Run the isolated Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) with Java 11+ installed, and verify SV/EN mobile & desktop views in a real browser (320–1366 px).
-4. Review and deploy updated live `firestore.rules` + `firebase-blueprint.json` in a separate approved change after backup, dry-run staging verification, and feature-flagged pilot rollout.
+Before enabling new X-Matrix / Catchball / approval writes in shared Firestore workspaces (see full 7-decision matrix in `docs/NORDIC-OPS-INTEGRATION-REPORT.md` Section 7.2):
+1. Confirm owner decisions for `K-003`/`G-012`, shared KPI historical archival & monthly plans (`K-001`, `K-006`, `K-007`), and `K-005` unit standardization without numeric conversion.
+2. Assign explicit real sites for `Safety Cross` (`Department: Production`), explicit real `assigneeUid` for `T-001..T-016`, explicit `assignedUnitIds`/`contextAncestorUnitIds` for real workspace members, and confirm strategic `2027–2029` horizons.
+3. Run the isolated Firestore emulator suites (`test:emulator`, `test:integration`, `test:realviews`) in a Java 11+/25 environment, and verify SV/EN mobile & desktop views in a real browser (320/390/1366 px, light & dark).
+4. Review and deploy updated live `firestore.rules` + `firebase-blueprint.json` in a separate approved change after fresh backup, staging dry-run + rollback verification, and feature-flagged pilot rollout.
+
