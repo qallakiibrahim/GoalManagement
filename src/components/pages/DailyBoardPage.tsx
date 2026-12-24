@@ -7,10 +7,11 @@ import {
   GripVertical,
   LayoutGrid,
   List,
+  Play,
   Plus,
   Search,
 } from 'lucide-react';
-import { ALL_SCOPES, ASSIGNED_DEPARTMENT, ASSIGNED_SITE, PulseCard, SafetyDayState } from '../../types/safeqms';
+import { ALL_SCOPES, ASSIGNED_DEPARTMENT, ASSIGNED_SITE, AppRoute, PulseCard, SafetyDayState } from '../../types/safeqms';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import {
@@ -21,9 +22,17 @@ import {
   pdcaExceptionQueue,
   roleCan,
 } from '../../domain/syncEngine';
+import {
+  buildBoardMeetingViewModel,
+  clearBoardMeetingResume,
+  readBoardMeetingResume,
+  saveBoardMeetingResume,
+  type BoardMeetingStep,
+} from '../../domain/boardMeetingViewModel';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerExceptionList } from '../ui/BlockerPanel';
+import { BoardMeetingPanel } from '../ui/BoardMeetingPanel';
 import { PulseCardDetailModal } from '../ui/PulseCardDetailModal';
 import { AttachmentAuthContext, PulseCardAttachmentAdapter } from '../../domain/pulseCardAttachments';
 import { createSharedAttachmentsClient, SharedAttachmentsClient } from '../../domain/sharedAttachmentsClient';
@@ -99,20 +108,24 @@ export interface DailyBoardPageProps {
   sharedAttachmentClient?: SharedAttachmentsClient;
   /** Optional append-only subcollection event history adapter (UX-Iteration 7). */
   eventHistoryAdapter?: PulseCardEventHistoryAdapter;
+  /** Optional deterministic YYYY-MM-DD reference date for overdue checks in guided board meeting tests. */
+  meetingReferenceDate?: string;
 }
 
 export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
   attachmentAdapter,
   sharedAttachmentClient,
   eventHistoryAdapter,
+  meetingReferenceDate,
 }) => {
-  const { t, tScope } = useLanguage();
+  const { lang, t, tScope } = useLanguage();
   const {
     user,
     workspaces,
     activeWorkspace,
     members,
     scope,
+    year,
     setScope,
     activeRole,
     kpis,
@@ -121,6 +134,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     projects,
     tasks,
     blockers,
+    reviews,
     pulseCards,
     safetyCross,
     domainSnapshot,
@@ -139,9 +153,13 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     delegatePulseCard,
     addPulseCardComment,
     toggleTaskStatus,
+    convertToPdcaDecision,
+    resolveBlocker,
+    reopenBlocker,
   } = useWorkspace();
 
   const readOnly = activeRole === 'Auditor';
+  const canReviewWrite = !readOnly && roleCan(activeRole, 'reviewWrite', null, { goals, initiatives });
   const resolvedSharedClient = useMemo(
     () =>
       sharedAttachmentClient ??
@@ -164,6 +182,32 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     readDailyBoardViewPreference(prefUid, prefWorkspaceId)
   );
 
+  // Voluntary Guided Board Meeting state (UX-Iteration 9 — zero new DB writes or data model)
+  const initialMeetingResume = useMemo(
+    () =>
+      routeId === 'new'
+        ? null
+        : readBoardMeetingResume({
+            uid: prefUid,
+            workspaceId: prefWorkspaceId,
+            expectedScope: scope,
+            expectedRole: activeRole,
+            expectedTier: dailyTier,
+          }),
+    // Only evaluate once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [meetingOpen, setMeetingOpen] = useState<boolean>(() => Boolean(initialMeetingResume));
+  const [meetingStep, setMeetingStep] = useState<BoardMeetingStep>(
+    () => initialMeetingResume?.step ?? 1
+  );
+  const [meetingPages, setMeetingPages] = useState<Record<BoardMeetingStep, number>>(
+    () => initialMeetingResume?.pages ?? { 1: 1, 2: 1, 3: 1 }
+  );
+  const [meetingContextNotice, setMeetingContextNotice] = useState<string | null>(null);
+  const prevMeetingContextRef = useRef({ scope, activeRole, dailyTier });
+
   useEffect(() => {
     setBoardView(readDailyBoardViewPreference(prefUid, prefWorkspaceId));
   }, [prefUid, prefWorkspaceId]);
@@ -172,6 +216,46 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     const normalized: DailyBoardViewMode = nextMode === 'rows' ? 'rows' : 'cards';
     setBoardView(normalized);
     writeDailyBoardViewPreference(normalized, prefUid, prefWorkspaceId);
+  };
+
+  const handleStartMeeting = () => {
+    setMeetingContextNotice(null);
+    setMeetingStep(1);
+    setMeetingPages({ 1: 1, 2: 1, 3: 1 });
+    setMeetingOpen(true);
+    clearBoardMeetingResume(prefUid, prefWorkspaceId);
+  };
+
+  const handleExitMeeting = () => {
+    setMeetingOpen(false);
+    setMeetingContextNotice(null);
+    clearBoardMeetingResume(prefUid, prefWorkspaceId);
+  };
+
+  const handleSelectMeetingStep = (nextStep: BoardMeetingStep) => {
+    setMeetingStep(nextStep);
+    setMeetingContextNotice(null);
+  };
+
+  const handleChangeMeetingPage = (stepNum: BoardMeetingStep, nextPage: number) => {
+    setMeetingPages((prev) => ({ ...prev, [stepNum]: Math.max(1, nextPage) }));
+  };
+
+  const handleMeetingNavigateExternal = (targetRoute: AppRoute, targetId?: string) => {
+    if (meetingOpen) {
+      saveBoardMeetingResume(
+        {
+          tier: dailyTier,
+          scope,
+          activeRole,
+          step: meetingStep,
+          pages: meetingPages,
+        },
+        prefUid,
+        prefWorkspaceId
+      );
+    }
+    navigate(targetRoute, targetId);
   };
 
   // New quick card form
@@ -238,6 +322,46 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     }
   }, [drawerCard, scope, activeRole, members, user?.uid]);
 
+  // Safely re-evaluate or reset guided board meeting & open modal whenever scope, role, or tier changes
+  useEffect(() => {
+    const prev = prevMeetingContextRef.current;
+    const scopeChanged = prev.scope !== scope;
+    const roleChanged = prev.activeRole !== activeRole;
+    const tierChanged = prev.dailyTier !== dailyTier;
+    if (!scopeChanged && !roleChanged && !tierChanged) return;
+    prevMeetingContextRef.current = { scope, activeRole, dailyTier };
+
+    // Always invalidate stale cross-scope/cross-role/cross-tier resume tokens
+    clearBoardMeetingResume(prefUid, prefWorkspaceId);
+
+    if (meetingOpen) {
+      // Close any open detail modal on scope/role/tier switch so no wrong-unit card can linger
+      setDrawerCardId(null);
+      setMeetingPages({ 1: 1, 2: 1, 3: 1 });
+      if (scopeChanged || roleChanged) {
+        setMeetingContextNotice(
+          t(
+            `Board meeting updated for ${tScope(scope)}.`,
+            `Tavelmötet uppdaterades för ${tScope(scope)}.`
+          )
+        );
+      } else if (tierChanged) {
+        const nextTierText =
+          dailyTier === 'tier1'
+            ? t('Tier 1 · Team Pulse', 'Nivå 1 · Teampuls')
+            : dailyTier === 'tier2'
+              ? t('Tier 2 · Site Scorecard', 'Nivå 2 · Anläggning')
+              : t('Tier 3 · Obeya', 'Nivå 3 · Obeya');
+        setMeetingContextNotice(
+          t(
+            `Board meeting switched to ${nextTierText}.`,
+            `Tavelmötet växlade till ${nextTierText}.`
+          )
+        );
+      }
+    }
+  }, [scope, activeRole, dailyTier, meetingOpen, prefUid, prefWorkspaceId, t, tScope]);
+
   useEffect(() => {
     if (!routeId) {
       handledRouteIdRef.current = undefined;
@@ -246,6 +370,8 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     if (handledRouteIdRef.current === routeId) return;
     if (routeId === 'new') {
       handledRouteIdRef.current = routeId;
+      setMeetingOpen(false);
+      clearBoardMeetingResume(prefUid, prefWorkspaceId);
       window.setTimeout(() => {
         newCardInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         newCardInputRef.current?.focus();
@@ -357,6 +483,55 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     }
     return { riskKpis, openPulse, redDays };
   }, [tier2Scopes, goals, kpis, pulseCards, safetyCross, safetyMonth]);
+
+  const meetingViewModel = useMemo(
+    () =>
+      buildBoardMeetingViewModel({
+        tier: dailyTier,
+        scope,
+        activeRole,
+        year: year || activeWorkspace?.year || '2027',
+        safetyMonth,
+        lang,
+        uid: user?.uid,
+        members,
+        kpis,
+        goals,
+        initiatives,
+        projects,
+        tasks,
+        blockers,
+        pulseCards,
+        safetyCross,
+        reviews,
+        domainSnapshot,
+        tier2Scopes,
+        referenceDate: meetingReferenceDate,
+      }),
+    [
+      dailyTier,
+      scope,
+      activeRole,
+      year,
+      activeWorkspace?.year,
+      safetyMonth,
+      lang,
+      user?.uid,
+      members,
+      kpis,
+      goals,
+      initiatives,
+      projects,
+      tasks,
+      blockers,
+      pulseCards,
+      safetyCross,
+      reviews,
+      domainSnapshot,
+      tier2Scopes,
+      meetingReferenceDate,
+    ]
+  );
 
   const handleAddCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -946,40 +1121,85 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
           'Operativ realtidspuls: Safety Cross-kalender, live KPI-status, dra-och-släpp Kanban med eskalering/delegering samt synkade teamuppgifter.'
         )}
         actions={
-          <div
-            data-tour="daily-tiers"
-            className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-0.5"
-          >
-            {(
-              [
-                { id: 'tier1', label: t('Tier 1 · Team Pulse', 'Nivå 1 · Teampuls') },
-                { id: 'tier2', label: t('Tier 2 · Site Scorecard', 'Nivå 2 · Anläggning') },
-                { id: 'tier3', label: t('Tier 3 · Obeya', 'Nivå 3 · Obeya') },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`daily-tier-tab-${tab.id}`}
-                aria-pressed={dailyTier === tab.id}
-                onClick={() => setDailyTier(tab.id)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
-                  dailyTier === tab.id
-                    ? 'bg-teal-700 text-white dark:bg-teal-600'
-                    : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="daily-start-meeting-btn"
+              aria-pressed={meetingOpen}
+              onClick={meetingOpen ? handleExitMeeting : handleStartMeeting}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
+                meetingOpen
+                  ? 'border border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                  : 'border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>
+                {meetingOpen
+                  ? t('Exit board meeting', 'Avsluta tavelmöte')
+                  : t('Start board meeting', 'Starta tavelmöte')}
+              </span>
+            </button>
+
+            <div
+              data-tour="daily-tiers"
+              className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-0.5"
+            >
+              {(
+                [
+                  { id: 'tier1', label: t('Tier 1 · Team Pulse', 'Nivå 1 · Teampuls') },
+                  { id: 'tier2', label: t('Tier 2 · Site Scorecard', 'Nivå 2 · Anläggning') },
+                  { id: 'tier3', label: t('Tier 3 · Obeya', 'Nivå 3 · Obeya') },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`daily-tier-tab-${tab.id}`}
+                  aria-pressed={dailyTier === tab.id}
+                  onClick={() => setDailyTier(tab.id)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer whitespace-nowrap ${
+                    dailyTier === tab.id
+                      ? 'bg-teal-700 text-white dark:bg-teal-600'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         }
       />
 
       <ScopeBar />
 
-      {!readOnly && (
-        <Card className="p-3.5">
+      {meetingOpen ? (
+        <BoardMeetingPanel
+          viewModel={meetingViewModel}
+          step={meetingStep}
+          pages={meetingPages}
+          canReviewWrite={canReviewWrite}
+          isModalOpen={Boolean(drawerCard)}
+          contextNotice={meetingContextNotice}
+          onSelectStep={handleSelectMeetingStep}
+          onChangePage={handleChangeMeetingPage}
+          onExit={handleExitMeeting}
+          onOpenPulseCard={openDrawer}
+          onTogglePulseCardDone={togglePulseCardDone}
+          onEscalatePulseCard={escalatePulseCard}
+          onToggleTaskStatus={toggleTaskStatus}
+          onConvertToPdcaDecision={(blockerId, targetType, targetId) =>
+            convertToPdcaDecision(blockerId, targetType, targetId)
+          }
+          onResolveBlocker={resolveBlocker}
+          onReopenBlocker={reopenBlocker}
+          onNavigateExternal={handleMeetingNavigateExternal}
+        />
+      ) : (
+        <>
+          {!readOnly && (
+            <Card className="p-3.5">
           <form onSubmit={handleAddCard} className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold text-[var(--muted)] whitespace-nowrap">
               {t('Quick Log:', 'Snabblogga:')}
@@ -1336,6 +1556,8 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
 
           {renderKanbanBoard(t('Pulse Cards in Scope', 'Pulskort i valt scope'))}
         </div>
+      )}
+        </>
       )}
 
       {/* Opened Card Detail Surface */}
