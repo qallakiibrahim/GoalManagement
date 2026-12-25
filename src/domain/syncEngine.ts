@@ -17,6 +17,9 @@ import {
   WorkspaceActivity,
 } from '../types/safeqms';
 import {
+  isGoalActiveInYear,
+  isInitiativeActiveInYear,
+  isKpiActiveInYear,
   resolveKpiSeriesYearContext,
   type KpiSeriesYearProvenance,
 } from './reportingPeriod';
@@ -120,6 +123,54 @@ export function computeKpiStatus(k?: KpiMetric): {
   return { label, gap, actual, target, month: n, unit: k.unit, direction, tolerance };
 }
 
+/**
+ * Evaluates a KPI's status strictly for a specific month index (0..11), never borrowing status from another month.
+ * Strictly distinguishes numeric 0 from null/undefined and reports missing_reason ('no_actual' | 'no_target').
+ */
+export function computeKpiMonthStatus(
+  k: KpiMetric | undefined,
+  monthIndex: number
+): {
+  label: 'On track' | 'At risk' | 'Off track' | 'Not measured';
+  gap: number | null;
+  actual?: number;
+  target?: number;
+  month: number;
+  missingReason?: 'no_actual' | 'no_target';
+  unit?: string;
+  direction?: string;
+  tolerance?: number;
+} {
+  if (!k || !Array.isArray(k.values) || monthIndex < 0 || monthIndex > 11) {
+    return { label: 'Not measured', gap: null, month: monthIndex, missingReason: 'no_actual' };
+  }
+  const rawActual = k.values[monthIndex];
+  if (rawActual === null || rawActual === undefined || !Number.isFinite(Number(rawActual))) {
+    return { label: 'Not measured', gap: null, month: monthIndex, missingReason: 'no_actual', unit: k.unit };
+  }
+  const actual = Number(rawActual);
+  const direction = k.direction || 'higher';
+  const tolerance = Math.max(0, Number(k.tolerance) || 0);
+  const rawTarget = k.targets?.[monthIndex];
+  if (rawTarget === null || rawTarget === undefined || !Number.isFinite(Number(rawTarget))) {
+    return {
+      label: 'Not measured',
+      gap: null,
+      actual,
+      month: monthIndex,
+      missingReason: 'no_target',
+      unit: k.unit,
+      direction,
+      tolerance,
+    };
+  }
+  const target = Number(rawTarget);
+  const gap =
+    direction === 'lower' ? target - actual : direction === 'range' ? -Math.abs(actual - target) : actual - target;
+  const label = gap >= 0 ? 'On track' : gap >= -tolerance ? 'At risk' : 'Off track';
+  return { label, gap, actual, target, month: monthIndex, unit: k.unit, direction, tolerance };
+}
+
 export function computeKpiStreak(k?: KpiMetric): number {
   if (!k || !Array.isArray(k.values)) return 0;
   let streak = 0;
@@ -211,6 +262,9 @@ export function xm4OrgParent(goals: StrategicGoal[], g: StrategicGoal): Strategi
 export function visibleToRole(g: StrategicGoal | undefined, r: SafeQmsRole): boolean {
   if (!g) return false;
   if (!isLimitedRole(r)) return true;
+  if (g.unitId) {
+    return r === 'Basic user' ? g.approval === 'Approved' : true;
+  }
   if (r === 'Department director' || r === 'Auditor') {
     return g.level === 'Organization' || g.level === ASSIGNED_SITE || g.level === ASSIGNED_DEPARTMENT;
   }
@@ -219,6 +273,12 @@ export function visibleToRole(g: StrategicGoal | undefined, r: SafeQmsRole): boo
 
 export function xm4ScopeIncludes(goals: StrategicGoal[], g: StrategicGoal, scope: string, r: SafeQmsRole): boolean {
   if (scope === 'Organization') return true;
+  if (scope.startsWith('unit:')) {
+    const targetUnitId = scope.slice(5);
+    if (!targetUnitId) return false;
+    if (g.unitId && g.unitId === targetUnitId) return true;
+    return xm4Ancestors(goals, g).some((p) => p.unitId === targetUnitId);
+  }
   if (g.level === scope) return true;
   const ancestors = xm4Ancestors(goals, g);
   if (ancestors.some((p) => p.level === scope)) return true;
@@ -228,9 +288,17 @@ export function xm4ScopeIncludes(goals: StrategicGoal[], g: StrategicGoal, scope
   return false;
 }
 
-export function roleVisibleGoals(goals: StrategicGoal[], scope: string, r: SafeQmsRole): StrategicGoal[] {
-  const gs = goals.filter((g) => visibleToRole(g, r));
+export function roleVisibleGoals(
+  goals: StrategicGoal[],
+  scope: string,
+  r: SafeQmsRole,
+  year?: string
+): StrategicGoal[] {
+  const gs = goals.filter((g) => visibleToRole(g, r) && (!year || isGoalActiveInYear(g, year)));
   if (scope === 'Organization') return gs;
+  if (scope.startsWith('unit:')) {
+    return gs.filter((g) => xm4ScopeIncludes(goals, g, scope, r));
+  }
   return gs.filter((g) => g.level === 'Organization' || xm4ScopeIncludes(goals, g, scope, r));
 }
 
@@ -351,6 +419,7 @@ export function xm3Data(snap: DomainSnapshot) {
   const annual = snap.goals.filter(
     (g) =>
       !isStrategicGoal(g) &&
+      isGoalActiveInYear(g, snap.year) &&
       visibleToRole(g, snap.activeRole) &&
       xm4ScopeIncludes(snap.goals, g, snap.scope, snap.activeRole)
   );
@@ -360,14 +429,17 @@ export function xm3Data(snap: DomainSnapshot) {
   const org = snap.goals.filter(
     (g) =>
       isStrategicGoal(g) &&
+      isGoalActiveInYear(g, snap.year) &&
       visibleToRole(g, snap.activeRole) &&
       (snap.scope === 'Organization' || representedRoots.has(g.id))
   );
   const initiatives = snap.initiatives.filter(
     (i) =>
       visibleInitiative(i, snap.goals, snap.activeRole) &&
+      isInitiativeActiveInYear(i, snap.goals, snap.year, snap.relations) &&
       (snap.scope === 'Organization' || annual.some((g) => initiativeLinkedToGoal(i, g.id, snap.relations)))
   );
+  const activeGoalsCombined = [...annual, ...org];
   const linkedKpiIds = new Set([
     ...annual.map((g) => g.kpi).filter(Boolean),
     ...org.map((g) => g.kpi).filter(Boolean),
@@ -376,7 +448,14 @@ export function xm3Data(snap: DomainSnapshot) {
       .map((r) => r.to),
   ]);
   const kpis = snap.kpis.filter(
-    (k) => (snap.scope === 'Organization' && !isLimitedRole(snap.activeRole)) || linkedKpiIds.has(k.id)
+    (k) =>
+      ((snap.scope === 'Organization' && !isLimitedRole(snap.activeRole)) || linkedKpiIds.has(k.id)) &&
+      isKpiActiveInYear({
+        kpi: k,
+        activeGoals: activeGoalsCombined,
+        allGoals: snap.goals,
+        selectedYear: snap.year,
+      })
   );
   const standardOwners = [
     'Executive Management',
@@ -841,12 +920,15 @@ export function cbCanAct(
 }
 
 export function managementSummary(snap: DomainSnapshot) {
-  const gs = roleVisibleGoals(snap.goals, snap.scope, snap.activeRole);
+  const gs = roleVisibleGoals(snap.goals, snap.scope, snap.activeRole, snap.year);
   const blockers = snap.blockers.filter(
     (b) => b.status !== 'Resolved' && blockerAllowedByRole(b, snap) && blockerMatchesScope(b.scope, snap.scope)
   );
   const atRiskInits = snap.initiatives.filter(
-    (i) => i.status === 'At risk' && visibleInitiative(i, snap.goals, snap.activeRole)
+    (i) =>
+      i.status === 'At risk' &&
+      visibleInitiative(i, snap.goals, snap.activeRole) &&
+      isInitiativeActiveInYear(i, snap.goals, snap.year, snap.relations)
   );
   const scopedReviews = snap.reviews.filter(
     (r) =>
@@ -990,6 +1072,8 @@ export interface ParsedCsvRecord {
   actual: number;
   target: number | null;
   row: number;
+  year?: string;
+  month?: string;
 }
 
 export function parseCsvText(
@@ -1012,7 +1096,10 @@ export function parseCsvText(
   }
   if (errors.length) return { errors, records };
 
-  const targetYear = expectedYear && /^\d{4}$/.test(expectedYear.trim()) ? expectedYear.trim() : '2027';
+  const targetYear =
+    expectedYear && /^\d{4}$/.test(expectedYear.trim())
+      ? expectedYear.trim()
+      : String(new Date().getFullYear());
 
   for (let i = 1; i < lines.length; i++) {
     try {
@@ -1025,9 +1112,7 @@ export function parseCsvText(
       if (idx < 0) throw new Error('Invalid month ' + monthRaw);
       if (/^\d{4}-/.test(monthRaw) && monthRaw.slice(0, 4) !== targetYear) {
         throw new Error(
-          expectedYear
-            ? `Year mismatch: row period ${monthRaw} does not match selected year ${targetYear}`
-            : 'KPI series covers 2027 only in current template'
+          `Year mismatch: row period ${monthRaw} does not match selected year ${targetYear}`
         );
       }
       const actualRaw = String(obj.actual ?? '').trim();
@@ -1041,6 +1126,8 @@ export function parseCsvText(
         actual: num(actualRaw),
         target: targetRaw !== '' ? num(targetRaw) : null,
         row: i + 1,
+        year: /^\d{4}-/.test(monthRaw) ? monthRaw.slice(0, 4) : targetYear,
+        month: monthRaw,
       });
     } catch (e: unknown) {
       errors.push(`Row ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);

@@ -41,7 +41,12 @@ import {
   permittedParents,
   roleCan,
 } from '../../domain/syncEngine';
-import { resolveKpiSeriesYearContext } from '../../domain/reportingPeriod';
+import {
+  buildAvailableYears,
+  getDefaultPlanDueDate,
+  resolveFourDigitYearOrCurrent,
+  resolveKpiSeriesYearContext,
+} from '../../domain/reportingPeriod';
 import { buildReadOnlyMatrixChecks } from '../../domain/sharedHierarchyBridge';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { WorkspaceStarterModal } from '../ui/WorkspaceStarterModal';
@@ -486,9 +491,11 @@ export const OnboardingWizardPage: React.FC = () => {
   const [orgWhat, setOrgWhat] = useState('');
   const [orgResources, setOrgResources] = useState('');
   const [orgDue, setOrgDue] = useState(() => {
-    const baseYear = Number(year || activeWorkspace?.year) || new Date().getFullYear();
-    return `${baseYear + 2}-12-31`;
+    const baseYear = Number(resolveFourDigitYearOrCurrent(year, activeWorkspace?.year));
+    return getDefaultPlanDueDate(String(baseYear + 2));
   });
+  const [editingOnboardingYear, setEditingOnboardingYear] = useState(false);
+  const [onboardingYearDraft, setOnboardingYearDraft] = useState('');
   const [orgEval, setOrgEval] = useState('');
   const [orgIsoRef, setOrgIsoRef] = useState('req-9001-6.2');
 
@@ -920,12 +927,13 @@ export const OnboardingWizardPage: React.FC = () => {
     const kObj = kpiById(kpis, orgKpi);
     setBusy(true);
     try {
+      const startYearNum = Number(resolveFourDigitYearOrCurrent(year, activeWorkspace?.year));
       const id = await saveGoal(undefined, {
         title: orgTitle.trim(),
         level: 'Organization',
         parent: '',
         owner: orgOwner.trim() || 'Executive Management',
-        year: `${year}–${Number(year) + 2}`,
+        year: `${startYearNum}–${startYearNum + 2}`,
         kpi: orgKpi,
         baseline: parseNum(orgBaseline, 0),
         target: parseNum(orgTarget, 0),
@@ -1826,17 +1834,76 @@ export const OnboardingWizardPage: React.FC = () => {
                         <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
                           {t('Planning year', 'Planeringsår')}
                         </label>
-                        <select
-                          value={year}
-                          onChange={(e) => setYear(e.target.value)}
-                          className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold tabular-nums"
-                        >
-                          {['2027', '2028', '2029'].map((y) => (
-                            <option key={y} value={y}>
-                              {y}
+                        {editingOnboardingYear ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={1900}
+                              max={2200}
+                              autoFocus
+                              value={onboardingYearDraft}
+                              onChange={(e) => setOnboardingYearDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const clean = onboardingYearDraft.trim();
+                                  if (/^\d{4}$/.test(clean) && Number(clean) >= 1900 && Number(clean) <= 2200) {
+                                    setYear(clean);
+                                  }
+                                  setEditingOnboardingYear(false);
+                                  setOnboardingYearDraft('');
+                                } else if (e.key === 'Escape') {
+                                  setEditingOnboardingYear(false);
+                                  setOnboardingYearDraft('');
+                                }
+                              }}
+                              className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-xs font-semibold tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const clean = onboardingYearDraft.trim();
+                                if (/^\d{4}$/.test(clean) && Number(clean) >= 1900 && Number(clean) <= 2200) {
+                                  setYear(clean);
+                                }
+                                setEditingOnboardingYear(false);
+                                setOnboardingYearDraft('');
+                              }}
+                              className="min-h-[38px] rounded-lg bg-teal-700 px-2.5 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              OK
+                            </button>
+                          </div>
+                        ) : (
+                          <select
+                            value={year}
+                            onChange={(e) => {
+                              if (e.target.value === '__custom_onboarding_year__') {
+                                setOnboardingYearDraft(year);
+                                setEditingOnboardingYear(true);
+                                return;
+                              }
+                              setYear(e.target.value);
+                            }}
+                            className="w-full min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-semibold tabular-nums"
+                          >
+                            {buildAvailableYears({
+                              selectedYear: year,
+                              workspaceYear: activeWorkspace?.year,
+                              goals,
+                              kpis,
+                              plans,
+                              safetyCross,
+                            }).map((y) => (
+                              <option key={y} value={y}>
+                                {y}
+                              </option>
+                            ))}
+                            <option value="__custom_onboarding_year__">
+                              {t('+ Choose year…', '+ Välj år…')}
                             </option>
-                          ))}
-                        </select>
+                          </select>
+                        )}
                       </div>
                     </div>
                     <div className="text-[11px] text-[var(--muted)] break-words">
@@ -2054,7 +2121,9 @@ export const OnboardingWizardPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setOrgTitle('Operational Excellence 2027–2029');
+                          const startYr = Number(resolveFourDigitYearOrCurrent(year, activeWorkspace?.year));
+                          const endYr = String(startYr + 2);
+                          setOrgTitle(`Operational Excellence ${startYr}–${endYr}`);
                           setOrgOwner('Executive Management');
                           setOrgBaseline('55');
                           setOrgTarget('75');
@@ -2070,7 +2139,7 @@ export const OnboardingWizardPage: React.FC = () => {
                               'Ledningsgrupp, platschefer och förbättringsteam'
                             )
                           );
-                          setOrgDue('2029-12-31');
+                          setOrgDue(getDefaultPlanDueDate(endYr));
                           setOrgEval(
                             t(
                               'Monthly KPI tracking in Bowling Chart and quarterly Management Review',
@@ -2369,7 +2438,10 @@ export const OnboardingWizardPage: React.FC = () => {
                           required
                           value={siteTitle}
                           onChange={(e) => setSiteTitle(e.target.value)}
-                          placeholder={t('e.g. Reach 68% OEE in Uppsala 2027', 't.ex. Nå 68% OEE i Uppsala 2027')}
+                          placeholder={t(
+                            `e.g. Reach 68% OEE in Uppsala ${resolveFourDigitYearOrCurrent(year, activeWorkspace?.year)}`,
+                            `t.ex. Nå 68% OEE i Uppsala ${resolveFourDigitYearOrCurrent(year, activeWorkspace?.year)}`
+                          )}
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                         />
                       </div>

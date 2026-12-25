@@ -12,6 +12,7 @@ import {
   visibleInitiative,
   visibleProject,
 } from '../../domain/syncEngine';
+import { formatGoalPeriodLabel, isInitiativeActiveInYear } from '../../domain/reportingPeriod';
 import { Card, SectionHeader, SqdcStrip, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerSection } from '../ui/BlockerPanel';
@@ -21,9 +22,11 @@ import { BackToBasicWorkLink } from './BasicWorkPage';
 export const ProjectsListPage: React.FC = () => {
   const {
     scope,
+    year,
     goals,
     initiatives,
     projects,
+    relations,
     activeRole,
     navigate,
     updateInitiativeFocus,
@@ -70,14 +73,27 @@ export const ProjectsListPage: React.FC = () => {
     }
   };
 
+  const allRoleInits = useMemo(
+    () => initiatives.filter((i) => visibleInitiative(i, goals, activeRole)),
+    [initiatives, goals, activeRole]
+  );
+
+  const outsideYearInits = useMemo(
+    () => allRoleInits.filter((i) => !isInitiativeActiveInYear(i, goals, year, relations)),
+    [allRoleInits, goals, year, relations]
+  );
+
   const visInits = useMemo(() => {
-    const base = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
+    const base = allRoleInits.filter((i) => isInitiativeActiveInYear(i, goals, year, relations));
     if (sqdcFilter === 'ALL') return base;
     if (sqdcFilter === 'BOTTLENECK') return base.filter((i) => i.isBottleneck);
     return base.filter((i) => Number(i.sqdc?.[sqdcFilter] || 0) > 0);
-  }, [initiatives, goals, activeRole, sqdcFilter]);
+  }, [allRoleInits, goals, year, relations, sqdcFilter]);
 
-  const visProjects = projects.filter((p) => visibleProject(p, initiatives, goals, activeRole));
+  const activeInitIdSet = useMemo(() => new Set(visInits.map((i) => i.id)), [visInits]);
+  const visProjects = projects.filter(
+    (p) => visibleProject(p, initiatives, goals, activeRole) && activeInitIdSet.has(p.initiative)
+  );
   const avgProg = visInits.length
     ? Math.round(visInits.reduce((a, i) => a + Number(i.progress || 0), 0) / visInits.length)
     : 0;
@@ -335,6 +351,39 @@ export const ProjectsListPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {outsideYearInits.length > 0 && (
+          <details
+            data-testid="initiatives-history"
+            className="border-t border-[var(--border)] bg-[var(--surface-subtle)]/40 px-4 py-2.5 text-xs"
+          >
+            <summary className="cursor-pointer font-semibold text-[var(--muted)] hover:text-[var(--ink)]">
+              {t(
+                `History & other years (${outsideYearInits.length} initiatives outside ${year})`,
+                `Historik & övriga år (${outsideYearInits.length} initiativ utanför ${year})`
+              )}
+            </summary>
+            <ul className="mt-2 space-y-1.5">
+              {outsideYearInits.map((i) => {
+                const g = goalById(goals, i.goal);
+                return (
+                  <li key={i.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate('initiative', i.id)}
+                      className="text-left hover:underline text-[var(--ink)] cursor-pointer"
+                    >
+                      <span className="font-mono text-[var(--muted)] mr-1.5">{i.id}</span>
+                      {i.title}
+                    </button>
+                    <span className="font-mono text-[11px] text-[var(--muted)]">
+                      {g ? `${g.id} (${formatGoalPeriodLabel(g) || '—'})` : '—'}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        )}
       </Card>
       </div>
 

@@ -16,6 +16,336 @@ export const DEFAULT_EXAMPLE_PERIOD: ReportingPeriod = {
   monthIndex: 1,
 };
 
+const MIN_DYNAMIC_YEAR = 1900;
+const MAX_DYNAMIC_YEAR = 2200;
+const MAX_EXPANDED_SPAN = 50;
+
+export function getCurrentCalendarYear(now?: Date): string {
+  return String((now ?? new Date()).getFullYear());
+}
+
+export function getCurrentYearMonth(now?: Date): string {
+  const d = now ?? new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function isReasonableFourDigitYear(raw: string): boolean {
+  if (!/^\d{4}$/.test(raw)) return false;
+  const n = Number(raw);
+  return n >= MIN_DYNAMIC_YEAR && n <= MAX_DYNAMIC_YEAR;
+}
+
+export function expandYearRange(startYear: number, endYear: number): string[] {
+  if (
+    !Number.isInteger(startYear) ||
+    !Number.isInteger(endYear) ||
+    startYear < MIN_DYNAMIC_YEAR ||
+    endYear > MAX_DYNAMIC_YEAR ||
+    endYear < startYear
+  ) {
+    return [];
+  }
+  const cappedEnd = Math.min(endYear, startYear + MAX_EXPANDED_SPAN);
+  const out: string[] = [];
+  for (let y = startYear; y <= cappedEnd; y++) {
+    out.push(String(y));
+  }
+  return out;
+}
+
+/**
+ * Extracts all 4-digit years represented by a year or multi-year period string
+ * (e.g. "2027" -> ["2027"], "2027–2030" -> ["2027", "2028", "2029", "2030"]).
+ */
+export function extractYearsFromPeriodString(raw?: string | null): string[] {
+  const s = (raw || '').trim();
+  if (!s) return [];
+  const rangeMatch = s.match(/(\d{4})\s*[–\-]\s*(\d{4})/);
+  if (rangeMatch) {
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    if (end >= start) return expandYearRange(start, end);
+    return [rangeMatch[1], rangeMatch[2]].filter(isReasonableFourDigitYear);
+  }
+  const matches = s.match(/\d{4}/g);
+  if (!matches) return [];
+  return Array.from(new Set(matches.filter(isReasonableFourDigitYear)));
+}
+
+export function isFutureYear(targetYear: string | null | undefined, now?: Date): boolean {
+  const clean = (targetYear || '').trim();
+  if (!isReasonableFourDigitYear(clean)) return false;
+  return Number(clean) > Number(getCurrentCalendarYear(now));
+}
+
+export function resolveFourDigitYearOrCurrent(
+  rawYear?: string | null,
+  fallbackYear?: string | null,
+  now?: Date
+): string {
+  const fromRaw = extractYearsFromPeriodString(rawYear);
+  if (fromRaw.length > 0) return fromRaw[0];
+  const fromFallback = extractYearsFromPeriodString(fallbackYear);
+  if (fromFallback.length > 0) return fromFallback[0];
+  return getCurrentCalendarYear(now);
+}
+
+/**
+ * Default plan end-date (`YYYY-12-31`) derived from the last year in the given
+ * year/period string (e.g. "2027–2029" -> "2029-12-31", "2035" -> "2035-12-31").
+ */
+export function getDefaultPlanDueDate(
+  periodOrYear?: string | null,
+  fallbackYear?: string | null,
+  now?: Date
+): string {
+  const extracted = extractYearsFromPeriodString(periodOrYear);
+  if (extracted.length > 0) {
+    return `${extracted[extracted.length - 1]}-12-31`;
+  }
+  const fallback = resolveFourDigitYearOrCurrent(fallbackYear, null, now);
+  return `${fallback}-12-31`;
+}
+
+/**
+ * Default Catchball deadline derived from the target year or current date:
+ * - For the current calendar year (or unspecified): today + 14 days (YYYY-MM-DD).
+ * - For any other explicit year (e.g. 2027 or 2035): `${year}-03-15`.
+ */
+export function getDefaultCatchballDueDate(
+  targetYear?: string | null,
+  now?: Date
+): string {
+  const ref = now ?? new Date();
+  const currentYear = String(ref.getFullYear());
+  const extracted = extractYearsFromPeriodString(targetYear);
+  const chosenYear = extracted[0] || currentYear;
+  if (chosenYear === currentYear) {
+    return new Date(ref.getTime() + 14 * 86400000).toISOString().slice(0, 10);
+  }
+  return `${chosenYear}-03-15`;
+}
+
+export interface BuildAvailableYearsParams {
+  now?: Date;
+  selectedYear?: string | null;
+  workspaceYear?: string | null;
+  goals?: ReadonlyArray<{ year?: string | null; endYear?: string | null; planDue?: string | null }>;
+  kpis?: ReadonlyArray<{
+    year?: string | null;
+    availableSeriesYears?: ReadonlyArray<string> | null;
+    values?: ReadonlyArray<number | null | undefined>;
+  }>;
+  plans?: ReadonlyArray<{ period?: string | null }>;
+  safetyCross?: ReadonlyArray<{ month?: string | null }>;
+  extraYears?: ReadonlyArray<string | null | undefined>;
+  futureHorizonYears?: number;
+}
+
+/**
+ * Builds the sorted, deduplicated dynamic list of selectable years across the goal module:
+ * - Current calendar year + short rolling planning horizon (`futureHorizonYears`, default 2)
+ * - Selected year and workspace year
+ * - Every year covered by goal periods (`year` + `endYear`, expanding multi-year ranges) and `planDue`
+ * - Every year with actual KPI history (`year`, `availableSeriesYears`) or Safety Cross entries
+ * - Any years inside strategy plans (`period`) and caller-provided custom planning years (e.g. 2035)
+ */
+export function buildAvailableYears(params: BuildAvailableYearsParams): string[] {
+  const yearSet = new Set<string>();
+  const currentNum = Number(getCurrentCalendarYear(params.now));
+  const horizon = Math.max(0, Math.min(20, Math.trunc(params.futureHorizonYears ?? 2)));
+  for (let offset = 0; offset <= horizon; offset++) {
+    yearSet.add(String(currentNum + offset));
+  }
+
+  const addRaw = (raw?: string | null) => {
+    for (const y of extractYearsFromPeriodString(raw)) yearSet.add(y);
+  };
+
+  addRaw(params.selectedYear);
+  addRaw(params.workspaceYear);
+  const wsYears = extractYearsFromPeriodString(params.workspaceYear);
+  if (wsYears.length === 1) {
+    const wsNum = Number(wsYears[0]);
+    for (let offset = 1; offset <= horizon; offset++) {
+      const next = String(wsNum + offset);
+      if (isReasonableFourDigitYear(next)) yearSet.add(next);
+    }
+  }
+
+  if (params.goals) {
+    for (const g of params.goals) {
+      const startYears = extractYearsFromPeriodString(g.year);
+      const endYears = extractYearsFromPeriodString(g.endYear);
+      for (const y of startYears) yearSet.add(y);
+      for (const y of endYears) yearSet.add(y);
+      if (startYears.length > 0 && endYears.length > 0) {
+        const startNum = Number(startYears[0]);
+        const endNum = Number(endYears[endYears.length - 1]);
+        if (endNum >= startNum) {
+          for (const y of expandYearRange(startNum, endNum)) yearSet.add(y);
+        }
+      }
+      if (g.planDue && /^\d{4}-\d{2}-\d{2}$/.test(g.planDue.trim())) {
+        const dueYr = g.planDue.trim().slice(0, 4);
+        if (isReasonableFourDigitYear(dueYr)) yearSet.add(dueYr);
+      }
+    }
+  }
+
+  if (params.kpis) {
+    for (const k of params.kpis) {
+      const hasValues =
+        Array.isArray(k.values) &&
+        k.values.some((v) => v !== null && v !== undefined && Number.isFinite(Number(v)));
+      if (k.year && (hasValues || isReasonableFourDigitYear(k.year.trim()))) {
+        addRaw(k.year);
+      }
+      if (Array.isArray(k.availableSeriesYears)) {
+        for (const sy of k.availableSeriesYears) addRaw(sy);
+      }
+    }
+  }
+
+  if (params.plans) {
+    for (const p of params.plans) addRaw(p.period);
+  }
+
+  if (params.safetyCross) {
+    for (const s of params.safetyCross) {
+      const m = (s.month || '').trim();
+      if (/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) {
+        const yr = m.slice(0, 4);
+        if (isReasonableFourDigitYear(yr)) yearSet.add(yr);
+      }
+    }
+  }
+
+  if (params.extraYears) {
+    for (const y of params.extraYears) addRaw(y);
+  }
+
+  return Array.from(yearSet).sort();
+}
+
+export type GoalYearRelation = 'active' | 'historical' | 'future' | 'unrecorded';
+
+/**
+ * Classifies a goal relative to the explicitly selected strategy year.
+ * - Multi-year / strategic goals (range in `year` like "2027–2029", or `endYear` > `year`):
+ *   active when `selectedYear` falls inclusively inside `[startYear, endYear]`.
+ * - Single-year annual goals: active ONLY when their explicit 4-digit year equals `selectedYear`.
+ * - Goals without any valid 4-digit year (undated legacy records): `'unrecorded'` (kept visible).
+ */
+export function classifyGoalYearRelation(
+  goal: { horizon?: string | null; year?: string | null; endYear?: string | null },
+  selectedYear?: string | null
+): GoalYearRelation {
+  const targetClean = (selectedYear || '').trim();
+  if (!isReasonableFourDigitYear(targetClean)) return 'active';
+  const targetNum = Number(targetClean);
+
+  const startYears = extractYearsFromPeriodString(goal.year);
+  const endYears = extractYearsFromPeriodString(goal.endYear);
+  const all = [...startYears, ...endYears].map(Number).filter(Number.isFinite);
+  if (all.length === 0) return 'unrecorded';
+
+  const isMultiYear =
+    goal.horizon === 'strategic' ||
+    startYears.length > 1 ||
+    (startYears.length > 0 && endYears.length > 0 && endYears[endYears.length - 1] !== startYears[0]);
+
+  if (isMultiYear) {
+    const minY = Math.min(...all);
+    const maxY = Math.max(...all);
+    if (targetNum < minY) return 'future';
+    if (targetNum > maxY) return 'historical';
+    return 'active';
+  }
+
+  const singleYear = startYears.length > 0 ? Number(startYears[0]) : Number(endYears[0]);
+  if (singleYear === targetNum) return 'active';
+  return singleYear < targetNum ? 'historical' : 'future';
+}
+
+/**
+ * Returns true when a goal belongs in the active view for `selectedYear`.
+ * Annual goals match only their exact year; multi-year strategic goals match within [startYear, endYear];
+ * undated legacy goals remain visible so no legacy data disappears silently.
+ */
+export function isGoalActiveInYear(
+  goal: { horizon?: string | null; year?: string | null; endYear?: string | null },
+  selectedYear?: string | null
+): boolean {
+  const rel = classifyGoalYearRelation(goal, selectedYear);
+  return rel === 'active' || rel === 'unrecorded';
+}
+
+/**
+ * Returns true when an initiative belongs in the active view for `selectedYear`.
+ * Checks both primary `initiative.goal` and matrix relations linking to goals:
+ * - If linked to at least one existing goal: active iff at least one linked goal is active in `selectedYear`.
+ * - If unlinked (no matching goal record): remains visible so orphaned initiatives are never hidden silently.
+ */
+export function isInitiativeActiveInYear(
+  initiative: { id: string; goal?: string | null },
+  allGoals: ReadonlyArray<{ id: string; horizon?: string | null; year?: string | null; endYear?: string | null }>,
+  selectedYear?: string | null,
+  relations?: ReadonlyArray<{ from: string; to: string }>
+): boolean {
+  const targetClean = (selectedYear || '').trim();
+  if (!isReasonableFourDigitYear(targetClean)) return true;
+
+  const goalByIdMap = new Map(allGoals.map((g) => [g.id, g]));
+  const linkedGoalIds = new Set<string>();
+  if (initiative.goal && goalByIdMap.has(initiative.goal)) {
+    linkedGoalIds.add(initiative.goal);
+  }
+  if (relations) {
+    for (const r of relations) {
+      if (r.from === initiative.id && goalByIdMap.has(r.to)) {
+        linkedGoalIds.add(r.to);
+      } else if (r.to === initiative.id && goalByIdMap.has(r.from)) {
+        linkedGoalIds.add(r.from);
+      }
+    }
+  }
+  if (linkedGoalIds.size === 0) return true;
+  for (const gId of linkedGoalIds) {
+    const g = goalByIdMap.get(gId);
+    if (g && isGoalActiveInYear(g, targetClean)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when a KPI belongs in the active view for `selectedYear`.
+ * - Active if linked to at least one goal active in `selectedYear`.
+ * - Otherwise, if KPI carries an explicit 4-digit year, active iff it matches `selectedYear`.
+ * - Otherwise (undated KPI), active only when not exclusively tied to out-of-year goals.
+ */
+export function isKpiActiveInYear(params: {
+  kpi: { id: string; year?: string | null };
+  activeGoals: ReadonlyArray<{ id: string; kpi?: string | null }>;
+  allGoals: ReadonlyArray<{ id: string; kpi?: string | null }>;
+  selectedYear?: string | null;
+}): boolean {
+  const { kpi, activeGoals, allGoals, selectedYear } = params;
+  const targetClean = (selectedYear || '').trim();
+  if (!isReasonableFourDigitYear(targetClean)) return true;
+
+  if (activeGoals.some((g) => g.kpi === kpi.id)) return true;
+
+  const kpiYearClean = (kpi.year || '').trim();
+  if (isReasonableFourDigitYear(kpiYearClean)) {
+    return kpiYearClean === targetClean;
+  }
+
+  const hasAnyLinkedGoal = allGoals.some((g) => g.kpi === kpi.id);
+  return !hasAnyLinkedGoal;
+}
+
+
 export const MONTH_NAMES_EN = [
   'January',
   'February',
@@ -907,15 +1237,24 @@ export function evaluateGoalKpiComparison(params: {
   const multiYearHorizon = isStrategicOrMultiYearGoal(goal);
   const goalSingleYear = !multiYearHorizon ? (goal.year || '').trim() : '';
   const explicitKpiYear = parseExplicitFourDigitYear(kpi.year);
-  const kpiSeriesYearMismatch = Boolean(
-    explicitKpiYear &&
-      ((planYear && explicitKpiYear !== planYear) ||
-        (goalSingleYear && explicitKpiYear !== goalSingleYear))
+  // KPI series belongs to a DIFFERENT year than the active selected strategy year (e.g. 2027 series viewed in 2029)
+  const kpiSeriesDiffersFromPlanYear = Boolean(
+    explicitKpiYear && planYear && explicitKpiYear !== planYear
   );
-  const periodMismatch = Boolean(
-    (!multiYearHorizon && planYear && goalSingleYear && goalSingleYear !== planYear) ||
-      kpiSeriesYearMismatch
+  // Annual goal belongs to a DIFFERENT year than the active selected strategy year (e.g. 2027 annual goal viewed in 2029)
+  const goalYearDiffersFromPlanYear = Boolean(
+    !multiYearHorizon && planYear && goalSingleYear && goalSingleYear !== planYear
   );
+  // Only when planYear matches goalSingleYear (or no planYear), check if KPI series differs from goalSingleYear
+  const kpiSeriesDiffersFromGoalOnly = Boolean(
+    !kpiSeriesDiffersFromPlanYear &&
+      !goalYearDiffersFromPlanYear &&
+      explicitKpiYear &&
+      goalSingleYear &&
+      explicitKpiYear !== goalSingleYear
+  );
+  const kpiSeriesYearMismatch = kpiSeriesDiffersFromPlanYear || kpiSeriesDiffersFromGoalOnly;
+  const periodMismatch = Boolean(goalYearDiffersFromPlanYear || kpiSeriesYearMismatch);
 
   if (unitMismatch) {
     return {
@@ -962,7 +1301,39 @@ export function evaluateGoalKpiComparison(params: {
   }
 
   if (periodMismatch) {
-    const mismatchLabelYear = explicitKpiYear && kpiSeriesYearMismatch ? explicitKpiYear : goalSingleYear;
+    // Case 1: Active planYear has an annual goal from a different year (e.g. 2027 goal viewed under 2029)
+    // AND KPI series belongs to the active planYear (2029) -> NEVER falsely say "no measured values for 2029"!
+    if (goalYearDiffersFromPlanYear && !kpiSeriesDiffersFromPlanYear) {
+      const hasExplicitPlanYearSeries = Boolean(explicitKpiYear && explicitKpiYear === planYear);
+      return {
+        comparable: false,
+        issue: 'period_mismatch',
+        unitMismatch: false,
+        multiYearHorizon: false,
+        periodMismatch: true,
+        sharedKpi,
+        sharedGoalCount,
+        goalPeriodLabel,
+        activePlanYear: planYear,
+        goalUnit,
+        kpiUnit,
+        statusLabelEn: `Historical (${goalSingleYear})`,
+        statusLabelSv: `Historiskt (${goalSingleYear})`,
+        detailEn: hasExplicitPlanYearSeries
+          ? `Historical ${goalSingleYear} annual goal — not comparable in ${planYear} (${planYear} KPI measurements are shown separately)`
+          : sharedKpi
+            ? `${goalSingleYear} annual goal (not evaluated as ${planYear}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
+            : `${goalSingleYear} annual goal — not evaluated as a ${planYear} annual goal`,
+        detailSv: hasExplicitPlanYearSeries
+          ? `Historiskt årsmål ${goalSingleYear} — ej jämförbart i ${planYear} (KPI-mätningar för ${planYear} visas separat)`
+          : sharedKpi
+            ? `Årsmål ${goalSingleYear} (bedöms ej som ${planYear}-årsmål) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
+            : `Årsmål ${goalSingleYear} — bedöms ej som ${planYear}-årsmål`,
+      };
+    }
+
+    // Case 2: KPI series explicitly belongs to a different year than active planYear / goalYear
+    const targetYear = planYear || goalSingleYear;
     return {
       comparable: false,
       issue: 'period_mismatch',
@@ -975,22 +1346,10 @@ export function evaluateGoalKpiComparison(params: {
       activePlanYear: planYear,
       goalUnit,
       kpiUnit,
-      statusLabelEn: kpiSeriesYearMismatch
-        ? `Not measured (${planYear || goalSingleYear})`
-        : `Historical (${goalSingleYear})`,
-      statusLabelSv: kpiSeriesYearMismatch
-        ? `Ej mätt (${planYear || goalSingleYear})`
-        : `Historiskt (${goalSingleYear})`,
-      detailEn: kpiSeriesYearMismatch
-        ? `KPI series belongs to ${explicitKpiYear} — no measured values for ${planYear || goalSingleYear}`
-        : sharedKpi
-          ? `${mismatchLabelYear} annual goal (not evaluated as ${planYear}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
-          : `${mismatchLabelYear} annual goal — not evaluated as a ${planYear} annual goal`,
-      detailSv: kpiSeriesYearMismatch
-        ? `KPI-serien tillhör ${explicitKpiYear} — inga uppmätta värden för ${planYear || goalSingleYear}`
-        : sharedKpi
-          ? `Årsmål ${mismatchLabelYear} (bedöms ej som ${planYear}-årsmål) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
-          : `Årsmål ${mismatchLabelYear} — bedöms ej som ${planYear}-årsmål`,
+      statusLabelEn: `Not measured (${targetYear})`,
+      statusLabelSv: `Ej mätt (${targetYear})`,
+      detailEn: `KPI series belongs to ${explicitKpiYear} — no measured values for ${targetYear}`,
+      detailSv: `KPI-serien tillhör ${explicitKpiYear} — inga uppmätta värden för ${targetYear}`,
     };
   }
 

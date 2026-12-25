@@ -426,6 +426,19 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                           <span className="font-mono font-bold tabular-nums text-[var(--muted)]">
                             {item.kpi.id}
                           </span>
+                          {item.kpi.isSharedAcrossScopes && (
+                            <span
+                              data-testid={`meeting-kpi-shared-${item.kpi.id}`}
+                              className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                            >
+                              {t('Shared KPI', 'Gemensam KPI')}
+                            </span>
+                          )}
+                          {!item.kpi.isSharedAcrossScopes && item.kpi.ownerUnitId && (
+                            <span className="font-mono text-[10px] text-[var(--muted)]">
+                              {item.kpi.ownerUnitId}
+                            </span>
+                          )}
                           <StatusBadge label={isNotCurrentYear ? 'Not measured' : item.status.label} />
                           <span
                             data-testid={`meeting-kpi-period-${item.kpi.id}`}

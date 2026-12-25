@@ -48,12 +48,21 @@ import type {
   KpiAnnualSeriesDoc,
   KpiLegacyCopyPreview,
   KpiSeriesResult,
+  KpiUnitScopeOption,
 } from '../domain/kpiAnnualSeries';
 
 export interface KpiAnnualSeriesCapability {
   enabled: boolean;
-  /** Clearly marked isolated synthetic sandbox label (null when disabled). */
+  /** Storage backend discriminator (`monthly` for standard Firestore storage, `sandbox` for isolated tests). */
+  storageMode?: 'sandbox' | 'monthly';
+  /** False during read-only rollback / pre-cutover: saved monthly values remain visible, writes blocked. */
+  writesEnabled?: boolean;
+  /** Optional status label shown in the KPI banner. */
   isolatedSandboxLabel: string | null;
+  /** Optional grant-bounded dynamic unit-ID scope options (eliminates hardcoded site labels in sandbox/unit-ID mode). */
+  allowedScopes?: KpiUnitScopeOption[];
+  /** Explicit access denial reason when the principal is revoked/unverified/cross-tenant. */
+  accessDeniedReason?: string | null;
   /** Authoritative write check using real membership/role/scope/shared-KPI guards (never UI preview escalation). */
   canWriteKpi: (kpiId: string) => {
     allowed: boolean;

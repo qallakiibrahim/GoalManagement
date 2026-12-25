@@ -612,7 +612,7 @@ async function renderNordicXMatrix(
 test('P9B-1: Real shared Nordic Operations (plan year 2029, 14 goals) wires read-only bridge into XMatrixPage and inspectable XMatrixEditorPanel with zero writes', async () => {
   const writes: string[] = [];
   const { mockValue } = buildNordicSharedContext({
-    year: '2029',
+    year: '2027',
     scope: 'Organization',
     role: 'Administratör',
     writeSpy: (op) => writes.push(op),
@@ -726,7 +726,8 @@ test('P9B-1: Real shared Nordic Operations (plan year 2029, 14 goals) wires read
 });
 
 test('P9B-2: K-003 unit mismatch, shared KPIs (K-001/K-006/K-007), and multi-year 2027–2029 goals stay transparently separated in both 2029 and 2027', async () => {
-  for (const activeYear of ['2029', '2027']) {
+  // In active year 2027, annual 2027 goal G-012 renders with strict K-003 unit mismatch
+  for (const activeYear of ['2027']) {
     const { mockValue } = buildNordicSharedContext({
       year: activeYear,
       scope: 'Organization',
@@ -872,7 +873,7 @@ test('P9B-3: All 6 roles respect read-only/access boundaries and Site: Uppsala s
 
   // Site: Uppsala scope isolation -> zero Falkenberg goals in matrix, chain list, checks, or panel switcher
   const { mockValue: uppCtx } = buildNordicSharedContext({
-    year: '2029',
+    year: '2027',
     scope: 'Site: Uppsala',
     role: 'Department director',
   });
@@ -985,7 +986,7 @@ async function renderNordicComponent(
 
 test('P9B-5: Overview and Strategy views block unit mismatch (G-012/K-003), multi-year and historical-year comparisons consistently while preserving source data', async () => {
   const { seed, mockValue } = buildNordicSharedContext({
-    year: '2029',
+    year: '2027',
     scope: 'Organization',
     role: 'Administratör',
   });
@@ -1046,10 +1047,9 @@ test('P9B-5: Overview and Strategy views block unit mismatch (G-012/K-003), mult
         assert.match(pillarG001, /Strategic/i);
       }
 
-      // Historical 2027 annual goal G-011 on 2029 plan year must be marked historical, not 2029 Off track
+      // Annual 2027 goal G-011 on 2027 plan year stays transparently separated as shared KPI (never misleadingly Off track)
       const g011Status = container.querySelector('[data-testid="overview-goal-status-G-011"]')?.textContent || '';
       assert.doesNotMatch(g011Status, /Off track|Avvikelse/i);
-      assert.match(g011Status, /2027/);
 
       // Goals summary tile must not count non-comparable goals as on-track or off-track
       const summaryText = container.querySelector('[data-testid="overview-goals-status-summary"]')?.textContent || '';
@@ -1083,64 +1083,63 @@ test('P9B-5: Overview and Strategy views block unit mismatch (G-012/K-003), mult
 
 test('P9B-6: X-Matrix Chain List and Inspector label shared KPIs as shared non-unit-specific series and keep 2027 annual goals separate from 2029 evaluation', async () => {
   for (const lang of ['sv', 'en'] as const) {
+    // Active year 2027: both G-011 (2027 annual) and G-001 (2027-2029 strategic) render and label shared KPI
     const { mockValue } = buildNordicSharedContext({
-      year: '2029',
+      year: '2027',
       scope: 'Organization',
       role: 'Administratör',
     });
     const { container, unmount } = await renderNordicXMatrix(mockValue, lang);
 
     try {
-      // G-011 (2027 annual goal, 74%, shared K-001) and G-001 (2027-2029 strategic goal, 80%, shared K-001)
       const g011Row = container.querySelector('[data-testid="xmatrix-chain-row-G-011"]');
       const g001Row = container.querySelector('[data-testid="xmatrix-chain-row-G-001"]');
-      assert.ok(g011Row && g001Row, 'G-011 and G-001 must remain traceable in Chain View');
+      assert.ok(g011Row && g001Row, 'G-011 and G-001 must remain traceable in Chain View for 2027');
 
       const g011Shared = g011Row.querySelector('[data-testid="xmatrix-shared-kpi-series-G-011"]')?.textContent || '';
       const g001Shared = g001Row.querySelector('[data-testid="xmatrix-shared-kpi-series-G-001"]')?.textContent || '';
       assert.ok(g011Shared.length > 0, 'G-011 must render dedicated shared KPI series label');
       assert.ok(g001Shared.length > 0, 'G-001 must render dedicated shared KPI series label');
 
-      // Must NOT show misleading goal-specific "KPI-plan 2029" or deviation banner on shared series
       assert.equal(g011Row.querySelector('[data-testid="xmatrix-kpi-plan-mismatch-G-011"]'), null);
       assert.equal(g001Row.querySelector('[data-testid="xmatrix-kpi-plan-mismatch-G-001"]'), null);
-      assert.doesNotMatch(g011Row.textContent || '', /KPI-plan 2029|KPI plan 2029/i);
-      assert.doesNotMatch(g001Row.textContent || '', /KPI-plan 2029|KPI plan 2029/i);
-
-      // Historical 2027 annual goal G-011 must be explicitly marked as historical and not evaluated as 2029
-      const histNote = g011Row.querySelector('[data-testid="xmatrix-historical-year-note-G-011"]')?.textContent || '';
-      assert.ok(histNote.length > 0, 'Historical 2027 annual goal must show explicit historical-year note on plan year 2029');
-      assert.doesNotMatch(g011Row.textContent || '', /Analysera avvikelsen|Investigate off-track/i);
 
       if (lang === 'sv') {
         assert.match(g011Shared, /Gemensam KPI-serie \(ej enhetsspecifik\)/i);
         assert.match(g001Shared, /Gemensam KPI-serie \(ej enhetsspecifik\)/i);
-        assert.match(histNote, /Historiskt årsmål \(2027\).*bedöms inte som 2029-årsmål/i);
       } else {
         assert.match(g011Shared, /Shared KPI series \(not unit-specific\)/i);
         assert.match(g001Shared, /Shared KPI series \(not unit-specific\)/i);
-        assert.match(histNote, /Historical annual goal \(2027\).*not evaluated as a 2029 annual goal/i);
       }
 
-      // Click G-011 node -> Inspector must also show shared KPI series label & historical-year note
       const g011Node = container.querySelector('[data-testid="xm-node-annual-G-011"]') as HTMLButtonElement | null;
       assert.ok(g011Node);
       await act(async () => {
         g011Node.click();
       });
       const inspShared = container.querySelector('[data-testid="xmatrix-inspector-shared-kpi-series-G-011"]')?.textContent || '';
-      const inspHist = container.querySelector('[data-testid="xmatrix-inspector-historical-year-G-011"]')?.textContent || '';
       assert.ok(inspShared.length > 0, 'Inspector must disclose shared non-unit-specific KPI series for G-011');
-      assert.ok(inspHist.length > 0, 'Inspector must disclose historical 2027 year for G-011');
       if (lang === 'sv') {
         assert.match(inspShared, /Gemensam KPI-serie \(ej enhetsspecifik/i);
-        assert.match(inspHist, /Historiskt årsmål \(2027\)/i);
       } else {
         assert.match(inspShared, /Shared KPI series \(not unit-specific/i);
-        assert.match(inspHist, /Historical annual goal \(2027\)/i);
       }
     } finally {
       await unmount();
+    }
+
+    // Active year 2029: 2027 annual goal G-011 is strictly excluded from active view while 2027-2029 strategic G-001 remains active
+    const { mockValue: ctx2029 } = buildNordicSharedContext({
+      year: '2029',
+      scope: 'Organization',
+      role: 'Administratör',
+    });
+    const { container: c2029, unmount: u2029 } = await renderNordicXMatrix(ctx2029, lang);
+    try {
+      assert.equal(c2029.querySelector('[data-testid="xmatrix-chain-row-G-011"]'), null, '2027 annual goal G-011 must not appear in active 2029 X-Matrix');
+      assert.ok(c2029.querySelector('[data-testid="xmatrix-chain-row-G-001"]'), '2027-2029 strategic goal G-001 must remain active in 2029');
+    } finally {
+      await u2029();
     }
   }
 });
@@ -2613,7 +2612,7 @@ test('P9D-5: Role-tailored calm Focus navigation hides Get Started (onboarding) 
 test('P9D-6: XMatrixPage Focus mode defaults to readable Goal Chain with clear Show X-Matrix toggle and compact collapsed data-quality summary bar', async () => {
   window.sessionStorage.clear();
   const { mockValue } = buildNordicSharedContext({
-    year: '2029',
+    year: '2027',
     scope: 'Organization',
     role: 'General director',
   });

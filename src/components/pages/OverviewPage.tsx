@@ -45,7 +45,10 @@ import { BlockerBox } from '../ui/BlockerPanel';
 
 import {
   evaluateGoalKpiComparison,
+  formatGoalPeriodLabel,
   formatMonthName,
+  isGoalActiveInYear,
+  isInitiativeActiveInYear,
   resolveKpiSeriesYearContext,
 } from '../../domain/reportingPeriod';
 
@@ -677,8 +680,12 @@ const LegacyOverviewPage: React.FC = () => {
 
   const isBasic = activeRole === 'Basic user';
   const isAuditor = activeRole === 'Auditor';
-  const visibleGoals = roleVisibleGoals(goals, scope, activeRole);
-  const orgGoals = goals.filter((g) => g.level === 'Organization' && visibleToRole(g, activeRole));
+  const visibleGoalsAllYears = roleVisibleGoals(goals, scope, activeRole);
+  const visibleGoals = visibleGoalsAllYears.filter((g) => isGoalActiveInYear(g, year));
+  const outsideYearGoals = visibleGoalsAllYears.filter((g) => !isGoalActiveInYear(g, year));
+  const orgGoals = goals.filter(
+    (g) => g.level === 'Organization' && visibleToRole(g, activeRole) && isGoalActiveInYear(g, year)
+  );
   const summary = managementSummary(domainSnapshot);
   const exceptions = pdcaExceptionQueue(domainSnapshot, scope, true);
 
@@ -731,7 +738,11 @@ const LegacyOverviewPage: React.FC = () => {
       cbCanAct(c, 'approval', activeRole, goals, initiatives)
   );
 
-  const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
+  const visibleInits = initiatives.filter(
+    (i) =>
+      visibleInitiative(i, goals, activeRole) &&
+      isInitiativeActiveInYear(i, goals, year, relations)
+  );
   const avgInitProgress = visibleInits.length
     ? Math.round(visibleInits.reduce((acc, i) => acc + Number(i.progress || 0), 0) / visibleInits.length)
     : 0;
@@ -1075,6 +1086,36 @@ const LegacyOverviewPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {outsideYearGoals.length > 0 && (
+            <details
+              data-testid="overview-history-goals"
+              className="border-t border-[var(--border)] bg-[var(--surface-subtle)]/40 px-4 py-2.5 text-xs"
+            >
+              <summary className="cursor-pointer font-semibold text-[var(--muted)] hover:text-[var(--ink)]">
+                {t(
+                  `History & other years (${outsideYearGoals.length} goals outside ${year})`,
+                  `Historik & övriga år (${outsideYearGoals.length} mål utanför ${year})`
+                )}
+              </summary>
+              <ul className="mt-2 space-y-1.5">
+                {outsideYearGoals.map((g) => (
+                  <li key={g.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate('goal', g.id)}
+                      className="text-left hover:underline text-[var(--ink)] cursor-pointer"
+                    >
+                      <span className="font-mono text-[var(--muted)] mr-1.5">{g.id}</span>
+                      {g.title}
+                    </button>
+                    <span className="font-mono text-[11px] text-[var(--muted)]">
+                      {formatGoalPeriodLabel(g) || '—'} · {tScope(g.level)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </Card>
 
         {/* Right column: Basic user Tasks OR Management Attention */}

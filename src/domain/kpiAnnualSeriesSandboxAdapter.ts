@@ -1,9 +1,11 @@
 // Isolated Synthetic Sandbox Adapter for Option A KPI Annual Series.
-// Zero imports of src/lib/firebase.ts or firebase-applet-config.json.
-// Used exclusively for clearly marked isolated synthetic workspaces (`synth-kpi-series-*`)
-// and browser-flow / reload verification without ever writing to live Firebase or Nordic Operations.
+// ZERO imports of src/lib/firebase.ts, firebase-applet-config.json, or any Firebase SDK.
+//
+// IMPORTANT HONESTY NOTE:
+// This adapter backs the isolated dev-only preview and unit/DOM tests via browser `localStorage`
+// or in-memory storage (`IsolatedKpiAnnualSeriesStore`). It is NOT a live Firebase/Firestore backend
+// and NEVER writes to live Firebase or Nordic Operations.
 
-import type { User } from 'firebase/auth';
 import type {
   AppRoute,
   GoalApproval,
@@ -17,10 +19,15 @@ import type {
 } from '../types/safeqms';
 import type {
   KpiAnnualSeriesCapability,
+  ToastMessage,
   WorkspaceContextValue,
 } from '../context/WorkspaceDataContext';
 import {
   authorizeKpiSeriesAccess,
+  authorizeWorkspaceRead,
+  buildAllowedUnitScopeOptions,
+  canPrincipalReadGoal,
+  canPrincipalReadKpi,
   findNextUnmeasuredMonthIndex,
   ISOLATED_KPI_SERIES_WORKSPACE_PREFIX,
   IsolatedKpiAnnualSeriesStore,
@@ -32,11 +39,12 @@ import { PACKAGE_PRESETS } from './moduleConfig';
 import { computeKpiStatus, type ParsedCsvRecord } from './syncEngine';
 
 export const SYNTH_KPI_SERIES_WORKSPACE_ID = `${ISOLATED_KPI_SERIES_WORKSPACE_PREFIX}sandbox-01`;
-export const SYNTH_KPI_SERIES_SANDBOX_LABEL = 'ISOLATED TEST SANDBOX · Option A Annual Series (No Live Firebase)';
+export const SYNTH_KPI_SERIES_SANDBOX_LABEL =
+  'ISOLATED DEV TEST SANDBOX · Local Test Adapter (NOT Firestore Backend · No Live Firebase)';
 
 export interface SyntheticSandboxFixture {
   workspace: WorkspaceDoc;
-  members: Array<WorkspaceMember & { revoked?: boolean }>;
+  members: WorkspaceMember[];
   plans: StrategyPlan[];
   goals: StrategicGoal[];
   legacyKpis: KpiMetric[];
@@ -45,9 +53,12 @@ export interface SyntheticSandboxFixture {
 
 /**
  * Creates a clearly marked synthetic isolated workspace (NOT Nordic Operations) with:
- * - Single-scope Production KPI (`K-SYN-PROD`) with untouched undated legacy values
- * - Single-scope Maintenance KPI (`K-SYN-MAINT`) with untouched undated legacy values
- * - Shared multi-scope KPI (`K-SYN-SHARED`) linked to both Production and Maintenance goals
+ * - Two sites with IDENTICAL department display labels ("Department: Production") but distinct stable unitIds:
+ *   - Site Alpha Production (`unit-site-alpha-prod`) -> `K-SYN-PROD`
+ *   - Site Beta Production (`unit-site-beta-prod`) -> `K-SYN-BETA-PROD`
+ * - Site Alpha Maintenance (`unit-site-alpha-maint`) -> `K-SYN-MAINT`
+ * - Shared multi-scope KPI (`K-SYN-SHARED`, `isSharedAcrossScopes: true`) linked to both Production and Maintenance
+ * - Revoked member (`uid-synth-revoked`, `revoked: true`) for negative access testing
  * - Preserved goal approval history & revision metadata
  */
 export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
@@ -56,9 +67,11 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
   const memberUids = [
     'uid-synth-admin',
     'uid-synth-prod-dir',
+    'uid-synth-beta-prod-dir',
     'uid-synth-maint-dir',
     'uid-synth-auditor',
     'uid-synth-basic',
+    'uid-synth-revoked',
   ];
 
   const base = { workspaceId: wsId, ownerUid, memberUids };
@@ -76,7 +89,7 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
     enabledModules: PACKAGE_PRESETS.enterprise,
   };
 
-  const members: Array<WorkspaceMember & { revoked?: boolean }> = [
+  const members: WorkspaceMember[] = [
     {
       ...base,
       uid: 'uid-synth-admin',
@@ -84,22 +97,38 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       safeqmsRole: 'Administratör',
       assignedSite: 'Site: Alpha',
       assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-alpha-prod', 'unit-site-beta-prod', 'unit-site-alpha-maint'],
+      revoked: false,
     },
     {
       ...base,
       uid: 'uid-synth-prod-dir',
-      displayName: 'Test Prod Director',
+      displayName: 'Site Alpha Prod Director',
       safeqmsRole: 'Department director',
       assignedSite: 'Site: Alpha',
       assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-alpha-prod'],
+      revoked: false,
+    },
+    {
+      ...base,
+      uid: 'uid-synth-beta-prod-dir',
+      displayName: 'Site Beta Prod Director',
+      safeqmsRole: 'Department director',
+      assignedSite: 'Site: Beta',
+      assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-beta-prod'],
+      revoked: false,
     },
     {
       ...base,
       uid: 'uid-synth-maint-dir',
-      displayName: 'Test Maint Director',
+      displayName: 'Site Alpha Maint Director',
       safeqmsRole: 'Department director',
       assignedSite: 'Site: Alpha',
       assignedDepartment: 'Department: Maintenance',
+      assignedUnitIds: ['unit-site-alpha-maint'],
+      revoked: false,
     },
     {
       ...base,
@@ -108,6 +137,8 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       safeqmsRole: 'Auditor',
       assignedSite: 'Site: Alpha',
       assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-alpha-prod'],
+      revoked: false,
     },
     {
       ...base,
@@ -116,6 +147,18 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       safeqmsRole: 'Basic user',
       assignedSite: 'Site: Alpha',
       assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-alpha-prod'],
+      revoked: false,
+    },
+    {
+      ...base,
+      uid: 'uid-synth-revoked',
+      displayName: 'Revoked Admin (Denied)',
+      safeqmsRole: 'Administratör',
+      assignedSite: 'Site: Alpha',
+      assignedDepartment: 'Department: Production',
+      assignedUnitIds: ['unit-site-alpha-prod'],
+      revoked: true,
     },
   ];
 
@@ -136,10 +179,11 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
     {
       ...base,
       id: 'G-SYN-PROD',
-      title: 'Reduce production defects (Isolated Test)',
+      title: 'Reduce production defects — Site Alpha (Isolated Test)',
       level: 'Department: Production',
+      unitId: 'unit-site-alpha-prod',
       parent: '',
-      owner: 'Test Prod Director',
+      owner: 'Site Alpha Prod Director',
       year: '2027',
       kpi: 'K-SYN-PROD',
       baseline: 18,
@@ -153,30 +197,49 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
         revision: 2,
         approvedAt: '2027-01-15T10:00:00.000Z',
         approvedBy: 'Test Admin',
-        title: 'Reduce production defects (Isolated Test)',
+        title: 'Reduce production defects — Site Alpha (Isolated Test)',
         target: 10,
         unit: 'st',
-        ownerName: 'Test Prod Director',
+        ownerName: 'Site Alpha Prod Director',
       },
       approvedHistory: [
         {
           revision: 1,
           approvedAt: '2027-01-05T10:00:00.000Z',
           approvedBy: 'Test Admin',
-          title: 'Reduce production defects (Isolated Test)',
+          title: 'Reduce production defects — Site Alpha (Isolated Test)',
           target: 12,
           unit: 'st',
-          ownerName: 'Test Prod Director',
+          ownerName: 'Site Alpha Prod Director',
         },
       ],
     },
     {
       ...base,
-      id: 'G-SYN-MAINT',
-      title: 'Maintain equipment availability (Isolated Test)',
-      level: 'Department: Maintenance',
+      id: 'G-SYN-BETA-PROD',
+      title: 'Reduce production defects — Site Beta (Same Dept Name, Different Unit ID)',
+      level: 'Department: Production',
+      unitId: 'unit-site-beta-prod',
       parent: '',
-      owner: 'Test Maint Director',
+      owner: 'Site Beta Prod Director',
+      year: '2027',
+      kpi: 'K-SYN-BETA-PROD',
+      baseline: 25,
+      target: 15,
+      unit: 'st',
+      status: 'Active',
+      approval: 'Approved',
+      performance: 'Not measured',
+      revision: 1,
+    },
+    {
+      ...base,
+      id: 'G-SYN-MAINT',
+      title: 'Maintain equipment availability — Site Alpha (Isolated Test)',
+      level: 'Department: Maintenance',
+      unitId: 'unit-site-alpha-maint',
+      parent: '',
+      owner: 'Site Alpha Maint Director',
       year: '2027',
       kpi: 'K-SYN-MAINT',
       baseline: 90,
@@ -192,8 +255,9 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       id: 'G-SYN-SHARED-P',
       title: 'Plant energy intensity — Production share',
       level: 'Department: Production',
+      unitId: 'unit-site-alpha-prod',
       parent: '',
-      owner: 'Test Prod Director',
+      owner: 'Site Alpha Prod Director',
       year: '2027',
       kpi: 'K-SYN-SHARED',
       baseline: 100,
@@ -209,8 +273,9 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       id: 'G-SYN-SHARED-M',
       title: 'Plant energy intensity — Maintenance share',
       level: 'Department: Maintenance',
+      unitId: 'unit-site-alpha-maint',
       parent: '',
-      owner: 'Test Maint Director',
+      owner: 'Site Alpha Maint Director',
       year: '2027',
       kpi: 'K-SYN-SHARED',
       baseline: 100,
@@ -228,7 +293,7 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
     {
       ...base,
       id: 'K-SYN-PROD',
-      name: 'Production Defect Count',
+      name: 'Production Defect Count (Site Alpha)',
       unit: 'st',
       direction: 'lower',
       tolerance: 2,
@@ -236,11 +301,27 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       targets: Array(12).fill(10),
       source: 'Legacy undated baseline',
       sourceUpdated: '',
+      ownerUnitId: 'unit-site-alpha-prod',
+      isSharedAcrossScopes: false,
+    },
+    {
+      ...base,
+      id: 'K-SYN-BETA-PROD',
+      name: 'Production Defect Count (Site Beta)',
+      unit: 'st',
+      direction: 'lower',
+      tolerance: 2,
+      values: [22, 20, null, null, null, null, null, null, null, null, null, null],
+      targets: Array(12).fill(15),
+      source: 'Legacy undated baseline (Site Beta)',
+      sourceUpdated: '',
+      ownerUnitId: 'unit-site-beta-prod',
+      isSharedAcrossScopes: false,
     },
     {
       ...base,
       id: 'K-SYN-MAINT',
-      name: 'Equipment Availability',
+      name: 'Equipment Availability (Site Alpha)',
       unit: '%',
       direction: 'higher',
       tolerance: 1,
@@ -248,6 +329,8 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       targets: Array(12).fill(96),
       source: 'Legacy undated baseline',
       sourceUpdated: '',
+      ownerUnitId: 'unit-site-alpha-maint',
+      isSharedAcrossScopes: false,
     },
     {
       ...base,
@@ -260,6 +343,7 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       targets: Array(12).fill(85),
       source: 'Legacy undated shared meter',
       sourceUpdated: '',
+      isSharedAcrossScopes: true,
     },
   ];
 
@@ -268,7 +352,7 @@ export function createSyntheticKpiSeriesFixture(): SyntheticSandboxFixture {
       ...base,
       id: 'APP-SYN-001',
       goal: 'G-SYN-PROD',
-      requester: 'Test Prod Director',
+      requester: 'Site Alpha Prod Director',
       approver: 'Test Admin',
       approvedBy: 'Test Admin',
       status: 'Approved',
@@ -289,13 +373,21 @@ export interface BuildSandboxContextParams {
   route?: AppRoute;
   routeId?: string;
   reportingMonth?: number;
+  dailyTier?: 'tier1' | 'tier2' | 'tier3';
+  safetyMonth?: string;
+  modal?: WorkspaceContextValue['modal'];
+  toasts?: ToastMessage[];
   onYearChange?: (nextYear: string) => void;
   onScopeChange?: (nextScope: string) => void;
   onNavigate?: (route: AppRoute, id?: string) => void;
+  onReportingMonthChange?: (monthIndex: number) => void;
+  onDailyTierChange?: (tier: 'tier1' | 'tier2' | 'tier3') => void;
+  onSafetyMonthChange?: (ym: string) => void;
   onMutated?: () => void;
   onToast?: (text: string, tone?: 'info' | 'success' | 'error') => void;
   onWorkspaceWriteAttempt?: (op: string) => void;
   showModalImpl?: WorkspaceContextValue['showModal'];
+  closeModalImpl?: WorkspaceContextValue['closeModal'];
 }
 
 /**
@@ -314,26 +406,66 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
     route = 'kpis',
     routeId = '',
     reportingMonth = 0,
+    dailyTier = 'tier1',
+    safetyMonth = `${year}-01`,
+    modal = { isOpen: false, type: 'alert', title: '', message: '' },
+    toasts = [],
     onYearChange,
     onScopeChange,
     onNavigate,
+    onReportingMonthChange,
+    onDailyTierChange,
+    onSafetyMonthChange,
     onMutated,
     onToast,
     showModalImpl,
+    closeModalImpl,
   } = params;
 
   const flagOn = store.isEnabled();
-  const visibleSeries = store.listAllVisibleSeries(auth, fixture.workspace);
-  const projectedKpis = projectKpisForSelectedYear({
-    legacyKpis: fixture.legacyKpis,
-    selectedYear: year,
-    goals: fixture.goals,
-    enabled: flagOn,
-    allSeries: visibleSeries,
-  });
+  const wsReadAuth = authorizeWorkspaceRead({ auth, workspace: fixture.workspace });
+  const accessDeniedReason = wsReadAuth.ok ? null : wsReadAuth.message;
 
-  const realRole: SafeQmsRole = auth.member?.safeqmsRole || 'Basic user';
-  const effectiveUiRole: SafeQmsRole = auth.uiPreviewRole || realRole;
+  const scopeBuild = buildAllowedUnitScopeOptions({
+    auth,
+    workspace: fixture.workspace,
+    members: fixture.members,
+    goals: fixture.goals,
+    kpis: fixture.legacyKpis,
+  });
+  const allowedScopes = scopeBuild.options;
+  const effectiveScope =
+    allowedScopes.length === 0
+      ? ''
+      : allowedScopes.some((s) => s.value === scope)
+        ? scope
+        : allowedScopes[0].value;
+
+  const readableGoals = wsReadAuth.ok
+    ? fixture.goals.filter((g) => canPrincipalReadGoal({ auth, workspace: fixture.workspace, goal: g }))
+    : [];
+  const readableLegacyKpis = wsReadAuth.ok
+    ? fixture.legacyKpis.filter((k) =>
+        canPrincipalReadKpi({ auth, workspace: fixture.workspace, kpi: k, goals: fixture.goals })
+      )
+    : [];
+  const readableApprovals = wsReadAuth.ok ? fixture.approvals : [];
+  const readablePlans = wsReadAuth.ok ? fixture.plans : [];
+
+  const visibleSeries = wsReadAuth.ok ? store.listAllVisibleSeries(auth, fixture.workspace) : [];
+  const projectedKpis = wsReadAuth.ok
+    ? projectKpisForSelectedYear({
+        legacyKpis: readableLegacyKpis,
+        selectedYear: year,
+        goals: fixture.goals,
+        enabled: flagOn,
+        allSeries: visibleSeries,
+      })
+    : [];
+
+  const isRevoked = auth.member?.revoked === true || !wsReadAuth.ok;
+  const realRole: SafeQmsRole = isRevoked ? 'Basic user' : auth.member?.safeqmsRole || 'Basic user';
+  const effectiveUiRole: SafeQmsRole = isRevoked ? 'Basic user' : auth.uiPreviewRole || realRole;
 
   const toast = (text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     onToast?.(text, tone);
@@ -344,6 +476,8 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
   const capability: KpiAnnualSeriesCapability = {
     enabled: flagOn,
     isolatedSandboxLabel: flagOn ? SYNTH_KPI_SERIES_SANDBOX_LABEL : null,
+    allowedScopes,
+    accessDeniedReason,
     canWriteKpi: (kpiId: string) => {
       const legacyKpi = fixture.legacyKpis.find((k) => k.id === kpiId) || null;
       const res = authorizeKpiSeriesAccess({
@@ -358,7 +492,8 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
         return {
           allowed: false,
           reason: res.message,
-          isSharedAcrossScopes: res.errorCode === 'shared_kpi_restricted',
+          isSharedAcrossScopes:
+            res.errorCode === 'shared_kpi_restricted' || res.errorCode === 'ambiguous_scope_metadata',
         };
       }
       return {
@@ -499,12 +634,13 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
         email: `${auth.uid}@sandbox.local`,
         emailVerified: auth.emailVerified,
         displayName: auth.member?.displayName || auth.uid,
-      } as unknown as User)
+      } as unknown as WorkspaceContextValue['user'])
     : null;
 
   return {
     kpiAnnualSeries: capability,
     reportingMonth,
+    setReportingMonth: onReportingMonthChange,
     authReady: true,
     user: mockUser,
     userProfile: auth.uid
@@ -544,10 +680,12 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
     routeId,
     routeGroup: 'performance',
     navigate: (nextRoute, nextId) => onNavigate?.(nextRoute, nextId),
-    scope,
+    scope: effectiveScope,
     year,
     setScope: async (nextScope) => {
-      onScopeChange?.(nextScope);
+      if (allowedScopes.some((opt) => opt.value === nextScope)) {
+        onScopeChange?.(nextScope);
+      }
     },
     setYear: async (nextYear) => {
       // View selection ONLY — zero workspace writes!
@@ -555,13 +693,13 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
     },
     actualRole: realRole,
     activeRole: effectiveUiRole,
-    isActualAdmin: realRole === 'Administratör',
+    isActualAdmin: !isRevoked && realRole === 'Administratör',
     setPreviewRole: noop,
     myFocusOwner: '',
     setMyFocusOwner: noop,
-    members: fixture.members,
-    plans: fixture.plans,
-    goals: fixture.goals.map((g) => {
+    members: wsReadAuth.ok ? fixture.members : [],
+    plans: readablePlans,
+    goals: readableGoals.map((g) => {
       const k = projectedKpis.find((x) => x.id === g.kpi);
       if (!k || k.annualSeriesMode === 'empty_new_year' || !flagOn) return g;
       return { ...g, performance: computeKpiStatus(k).label };
@@ -577,15 +715,15 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
     blockers: [],
     reviews: [],
     catchballs: [],
-    approvals: fixture.approvals,
+    approvals: readableApprovals,
     activities,
     isoStandards: [],
     isoCatalogSource: fixture.workspace.isoCatalogSource || '',
     domainSnapshot: {
-      scope,
+      scope: effectiveScope,
       year,
       activeRole: effectiveUiRole,
-      goals: fixture.goals,
+      goals: readableGoals,
       kpis: projectedKpis,
       initiatives: [],
       projects: [],
@@ -595,20 +733,20 @@ export function buildIsolatedKpiSeriesContext(params: BuildSandboxContextParams)
       blockers: [],
       reviews: [],
       catchballs: [],
-      approvals: fixture.approvals,
+      approvals: readableApprovals,
       isoStandards: [],
       isoCatalogSource: fixture.workspace.isoCatalogSource || '',
       activities,
     },
-    dailyTier: 'tier1',
-    setDailyTier: noop,
-    safetyMonth: `${year}-01`,
-    setSafetyMonth: noop,
-    toasts: [],
+    dailyTier,
+    setDailyTier: (nextTier) => onDailyTierChange?.(nextTier),
+    safetyMonth,
+    setSafetyMonth: (ym) => onSafetyMonthChange?.(ym),
+    toasts,
     toast,
-    modal: { isOpen: false, type: 'alert', title: '', message: '' },
+    modal,
     showModal: showModalImpl ?? (async () => null),
-    closeModal: noop,
+    closeModal: closeModalImpl ?? noop,
     saveGoal: noopNullAsync,
     submitGoal: noopAsync,
     decideApproval: noopAsync,

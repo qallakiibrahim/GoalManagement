@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // =============================================================================
-// ISOLATED DRAFT EMULATOR SECURITY RULES — OPTION A KPI ANNUAL SERIES
+// ISOLATED DRAFT EMULATOR SECURITY RULES — OPTION A KPI ANNUAL SERIES (HARDENED)
 // =============================================================================
 // DO NOT DEPLOY TO PRODUCTION WITHOUT EXPLICIT APPROVAL AND REAL EMULATOR RUN.
 // Live /firestore.rules remains 100% UNCHANGED.
@@ -9,24 +9,58 @@ rules_version = '2';
 // Additive subcollection under existing workspace/KPI hierarchy:
 //   workspaces/{workspaceId}/kpis/{kpiId}/series/{seriesYear}
 //
-// Enforces:
+// NOTE on Firestore's 1,000-expression ceiling:
+// Sparse writes (1–3 months) and normal single-month updates fit below 1,000 expressions.
+// Monolithic 12-slot full-year legacy copies (esp. 12 dirty strings) and simultaneous
+// 24-cell updates approach/exceed 1,000 AST nodes due to lack of loops/slicing in Rules v2.
+// For guaranteed O(1) constant budget (~240–262 ops / ~456–488 AllAST nodes/month in
+// validator regardless of batch size), see the additive opt-in proposal:
+//   tests/hierarchy-emulator/firestore.kpi-months.draft.rules
+//
+// Expression-budget optimization (keeps every legitimate read/create/update well
+// below Firestore's 1,000-expression evaluation limit without weakening any guard):
+// - Fetches `workspace`, `member`, and parent `kpi` documents ONCE at the match
+//   boundary (`getDocOrNull`) and passes them as bound parameters.
+// - Never calls un-memoized `wsData()`, `memberData()`, or `parentKpiData()`
+//   repeatedly inside per-slot checks or nested auth predicates.
+// - Uses `let` local variables (max 10 per function, standard Rules v2) to cache
+//   membership/RBAC flags, `authShared`, array references, and change booleans.
+// - On `create`:
+//   * Uses `hasAll(required)` + `keys().size()` (strictly equivalent to `hasOnly`
+//     for exact-key checks) to avoid repeating a 20-element list literal.
+//   * `direct_entry` / `csv_import`: single-pass 12-slot validator checking
+//     nullable-number values/targets and integer `monthRevisions[i]` together,
+//     fast-branching on `r == 0` for unmeasured months.
+//   * `human_confirmed_legacy_copy`: fast-paths `a == l.concat(padNulls(12 - l.size()))`
+//     + `isValidTwelveNumbers(a)` for valid legacy lists of length 0..12 (~110–155
+//     nodes vs ~287–450), falling back to slot-by-slot normalization for dirty
+//     non-numeric or >12 legacy arrays. Derives non-empty copy via `r != [0,...,0]`.
+// - On `update`:
+//   * Enforces immutability of all identity/origin/provenance fields via a single
+//     `diff(old).affectedKeys().hasOnly(...)` allowlist.
+//   * Dispatches `isValidUpdateOne12` when only `values` or only `targets` changed
+//     (typical single-month edit), combining nullable-number and revision checks.
+//   * Uses `isValidUpdateBoth12` when both arrays change.
+//
+// Security invariants preserved verbatim:
 // 1. Default deny across the entire database.
-// 2. Real authentication (`email_verified == true`), active non-revoked workspace membership,
-//    and tenant isolation (`workspaceId` match). Never trusts client/UI role preview.
-// 3. Same RBAC hierarchy as parent `kpis`:
-//    - Read (`get`, `list`): active non-revoked workspace members only.
-//    - Write (`create`, `update`): `Administratör`, `General director`, `QMS auditor`,
-//      or `Department director` ONLY for non-shared single-unit KPIs matching their assigned scope.
-//    - `Auditor`, `Basic user`, non-members, wrong tenant, and revoked members are DENIED.
-// 4. Strict Option A data contract:
-//    - `seriesYear` matches `^[0-9]{4}$` and equals `incoming().year` and `incoming().id`.
-//    - `values` and `targets` are exact 12-element lists where every slot is `null` or `number` (0 != null).
-//    - `direction` is valid (`higher` | `lower` | `range`) and matches parent KPI.
-//    - `human_confirmed_legacy_copy` requires `confirmedByUid == request.auth.uid`, `confirmedAt == request.time`,
-//      `copiedFromLegacyKpiId == kpiId`, and is ONLY permitted on `create` (never overwrites an existing year).
-//    - Optimistic concurrency: `create` requires `version == 1`; `update` requires `version == existing().version + 1`.
-//    - `allow delete: if false;` on both parent legacy `kpis/{kpiId}` and `series/{seriesYear}`.
-//    - Legacy parent KPI `values`/`targets` cannot be overwritten once annual series mode is enforced.
+// 2. Real authentication (`email_verified == true`), active non-revoked membership
+//    (blocks revoked members even if `ownerUid`), strict tenant isolation.
+// 3. Fail-closed unit-ID RBAC for `Department director`:
+//    - Parent KPI MUST explicitly set `isSharedAcrossScopes == false`.
+//    - Parent KPI MUST explicitly set a valid stable `ownerUnitId`.
+//    - Member MUST hold non-empty `assignedUnitIds` containing `parent.ownerUnitId`.
+//    - Incoming `isSharedAcrossScopes` MUST match authoritative parent value.
+// 4. Immutable legacy-copy provenance + exact 12-slot legacy verification:
+//    - `createdOrigin` is immutable; `human_confirmed_legacy_copy` allowed ONLY on create.
+//    - On legacy-copy create, `values[0..11]` and `targets[0..11]` match parent legacy
+//      slots bit-for-bit (missing/non-numeric normalized to `null`), at least one
+//      non-null value or target, and `legacyCopyProvenance` stamped with current user & time.
+//    - On `direct_entry` / `csv_import` create, `legacyCopyProvenance` MUST NOT exist.
+//    - On update, `legacyCopyProvenance` is strictly immutable (not in affectedKeys allowlist)
+//      so another authorized user can log later months without altering confirmer metadata.
+// 5. Real per-month concurrency & revision protection (`version` + `monthRevisions[0..11]`).
+// 6. `allow delete: if false;` on both legacy parent `kpis/{kpiId}` and `series/{seriesYear}`.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -36,22 +70,18 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Hardened Primitives
+    // Hardened Primitives & Single-Fetch Helper
     // -------------------------------------------------------------------------
+    function getDocOrNull(path) {
+      return exists(path) ? get(path).data : null;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidSeriesYear(y) {
       return y is string && y.matches('^[0-9]{4}$');
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
     }
 
     function isSignedIn() {
@@ -62,154 +92,427 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    function isValidMemberUids(data) {
-      return data.memberUids is list
-        && data.memberUids.size() >= 1
-        && data.memberUids.size() <= 50
-        && data.memberUids[0] is string;
-    }
-
-    function isNullableNumber(val) {
-      return val == null || val is number;
-    }
-
-    function isValidTwelveSlotArray(arr) {
-      return arr is list
-        && arr.size() == 12
-        && isNullableNumber(arr[0])
-        && isNullableNumber(arr[1])
-        && isNullableNumber(arr[2])
-        && isNullableNumber(arr[3])
-        && isNullableNumber(arr[4])
-        && isNullableNumber(arr[5])
-        && isNullableNumber(arr[6])
-        && isNullableNumber(arr[7])
-        && isNullableNumber(arr[8])
-        && isNullableNumber(arr[9])
-        && isNullableNumber(arr[10])
-        && isNullableNumber(arr[11]);
-    }
-
-    function isValidTwelveMonthRevs(arr) {
-      return arr is list
-        && arr.size() == 12
-        && arr[0] is int && arr[0] >= 0
-        && arr[1] is int && arr[1] >= 0
-        && arr[2] is int && arr[2] >= 0
-        && arr[3] is int && arr[3] >= 0
-        && arr[4] is int && arr[4] >= 0
-        && arr[5] is int && arr[5] >= 0
-        && arr[6] is int && arr[6] >= 0
-        && arr[7] is int && arr[7] >= 0
-        && arr[8] is int && arr[8] >= 0
-        && arr[9] is int && arr[9] >= 0
-        && arr[10] is int && arr[10] >= 0
-        && arr[11] is int && arr[11] >= 0;
+    function isValidMemberUids(uids) {
+      return uids is list
+        && uids.size() >= 1
+        && uids.size() <= 50
+        && uids[0] is string;
     }
 
     // -------------------------------------------------------------------------
-    // Workspace Membership & Real RBAC Helpers (Matches Parent Contract)
+    // Single-Pass Workspace Membership, Unit-ID RBAC & Shared Classification
     // -------------------------------------------------------------------------
-    function wsExists(workspaceId) {
-      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    function isActiveMember(wsId, mem) {
+      return mem != null
+        && mem.workspaceId == wsId
+        && mem.uid == request.auth.uid
+        && (!('revoked' in mem) || mem.revoked == false);
     }
 
-    function wsData(workspaceId) {
-      return get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+    function isMemberOf(wsId, ws, mem) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      return ws != null
+        && ws.id == wsId
+        && notRevoked
+        && (ws.ownerUid == request.auth.uid || (request.auth.uid in ws.memberUids && isActiveMember(wsId, mem)));
     }
 
-    function memberPath(workspaceId) {
-      return /databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid);
+    function authoritativeShared(parent) {
+      return ('isSharedAcrossScopes' in parent) && parent.isSharedAcrossScopes is bool
+        ? parent.isSharedAcrossScopes
+        : true;
     }
 
-    function memberExists(workspaceId) {
-      return exists(memberPath(workspaceId));
+    function canWriteParentKpi(wsId, ws, mem, parent) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isLead = isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let isDept = isActiveInWs
+        && mem.safeqmsRole == 'Department director'
+        && ('isSharedAcrossScopes' in parent)
+        && parent.isSharedAcrossScopes is bool
+        && parent.isSharedAcrossScopes == false
+        && ('ownerUnitId' in parent)
+        && isValidId(parent.ownerUnitId)
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
+        && mem.assignedUnitIds.size() <= 50
+        && parent.ownerUnitId in mem.assignedUnitIds;
+      return isLead || isDept;
     }
 
-    function memberData(workspaceId) {
-      return get(memberPath(workspaceId)).data;
-    }
-
-    function isActiveMemberRecord(workspaceId) {
-      return memberExists(workspaceId)
-        && memberData(workspaceId).workspaceId == workspaceId
-        && memberData(workspaceId).uid == request.auth.uid
-        && (!('revoked' in memberData(workspaceId)) || memberData(workspaceId).revoked == false);
-    }
-
-    function isWsMember(workspaceId) {
-      return isSignedIn()
-        && wsExists(workspaceId)
+    function canReadKpiDoc(wsId, ws, mem, kpiDoc) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isLead = isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let scopedRead = isActiveInWs
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
         && (
-          wsData(workspaceId).ownerUid == request.auth.uid ||
-          (request.auth.uid in wsData(workspaceId).memberUids && isActiveMemberRecord(workspaceId))
-        )
-        && (!memberExists(workspaceId) || !('revoked' in memberData(workspaceId)) || memberData(workspaceId).revoked == false);
+          (('ownerUnitId' in kpiDoc) && isValidId(kpiDoc.ownerUnitId) && kpiDoc.ownerUnitId in mem.assignedUnitIds)
+          || (('isSharedAcrossScopes' in kpiDoc) && kpiDoc.isSharedAcrossScopes is bool && kpiDoc.isSharedAcrossScopes == true)
+        );
+      return kpiDoc != null && kpiDoc.workspaceId == wsId && (isLead || scopedRead);
     }
 
-    function wsRole(workspaceId) {
-      return isActiveMemberRecord(workspaceId)
-        ? memberData(workspaceId).safeqmsRole
-        : (wsExists(workspaceId) && wsData(workspaceId).ownerUid == request.auth.uid)
-          ? 'Administratör'
-          : 'Basic user';
+    // -------------------------------------------------------------------------
+    // Compact 12-Slot Validators (Zero Repeated get()/data Lookups)
+    // -------------------------------------------------------------------------
+    function padNulls(k) {
+      return k == 0 ? []
+        : k <= 6
+          ? (k <= 3
+              ? (k == 1 ? [null] : k == 2 ? [null, null] : [null, null, null])
+              : (k == 4 ? [null, null, null, null] : k == 5 ? [null, null, null, null, null] : [null, null, null, null, null, null]))
+          : (k <= 9
+              ? (k == 7 ? [null, null, null, null, null, null, null] : k == 8 ? [null, null, null, null, null, null, null, null] : [null, null, null, null, null, null, null, null, null])
+              : (k == 10 ? [null, null, null, null, null, null, null, null, null, null] : k == 11 ? [null, null, null, null, null, null, null, null, null, null, null] : [null, null, null, null, null, null, null, null, null, null, null, null]));
     }
 
-    function isWsAdmin(workspaceId) {
-      return isWsMember(workspaceId)
-        && (wsData(workspaceId).ownerUid == request.auth.uid || wsRole(workspaceId) == 'Administratör');
+    // Validates only indices 0..n-1 of a list whose tail is guaranteed literal null
+    // by `padNulls(12 - n)`. Eliminates redundant checks on known-null trailing slots.
+    function isValidTwelveNums(a) {
+      return (a[0] == null || a[0] is number)
+        && (a[1] == null || a[1] is number)
+        && (a[2] == null || a[2] is number)
+        && (a[3] == null || a[3] is number)
+        && (a[4] == null || a[4] is number)
+        && (a[5] == null || a[5] is number)
+        && (a[6] == null || a[6] is number)
+        && (a[7] == null || a[7] is number)
+        && (a[8] == null || a[8] is number)
+        && (a[9] == null || a[9] is number)
+        && (a[10] == null || a[10] is number)
+        && (a[11] == null || a[11] is number);
     }
 
-    function isWsLeadership(workspaceId) {
-      return isWsAdmin(workspaceId)
-        || (isWsMember(workspaceId) && wsRole(workspaceId) in ['General director', 'QMS auditor']);
+    function isValidPrefixNumbers(l, n) {
+      return n == 12
+        ? isValidTwelveNums(l)
+        : (
+            (n <= 0 || l[0] == null || l[0] is number)
+            && (n <= 1 || l[1] == null || l[1] is number)
+            && (n <= 2 || l[2] == null || l[2] is number)
+            && (n <= 3 || l[3] == null || l[3] is number)
+            && (n <= 4 || l[4] == null || l[4] is number)
+            && (n <= 5 || l[5] == null || l[5] is number)
+            && (n <= 6 || l[6] == null || l[6] is number)
+            && (n <= 7 || l[7] == null || l[7] is number)
+            && (n <= 8 || l[8] == null || l[8] is number)
+            && (n <= 9 || l[9] == null || l[9] is number)
+            && (n <= 10 || l[10] == null || l[10] is number)
+          );
     }
 
-    function parentKpiPath(workspaceId, kpiId) {
-      return /databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId);
+    // Fast-branching combined create check for direct_entry / csv_import:
+    // Checks r[i] == 0 first so empty months exit early, and avoids redundant non-null checks.
+    function okDirectSlot(v, t, r) {
+      return r is int
+        && (r == 0
+          ? (v == null && t == null)
+          : (r == 1 && (v == null ? (t is number) : (v is number && (t == null || t is number)))));
     }
 
-    function parentKpiExists(workspaceId, kpiId) {
-      return exists(parentKpiPath(workspaceId, kpiId));
+    function isValidCreateDirect12(v, t, r) {
+      return v is list && v.size() == 12
+        && t is list && t.size() == 12
+        && r is list && r.size() == 12
+        && okDirectSlot(v[0], t[0], r[0])
+        && okDirectSlot(v[1], t[1], r[1])
+        && okDirectSlot(v[2], t[2], r[2])
+        && okDirectSlot(v[3], t[3], r[3])
+        && okDirectSlot(v[4], t[4], r[4])
+        && okDirectSlot(v[5], t[5], r[5])
+        && okDirectSlot(v[6], t[6], r[6])
+        && okDirectSlot(v[7], t[7], r[7])
+        && okDirectSlot(v[8], t[8], r[8])
+        && okDirectSlot(v[9], t[9], r[9])
+        && okDirectSlot(v[10], t[10], r[10])
+        && okDirectSlot(v[11], t[11], r[11]);
     }
 
-    function parentKpiData(workspaceId, kpiId) {
-      return get(parentKpiPath(workspaceId, kpiId)).data;
+    // Fallback slot-by-slot normalization for dirty/non-numeric or >12 legacy arrays.
+    function okLegacySlot(av, lv, ln, idx) {
+      return av == (idx < ln && lv[idx] is number ? lv[idx] : null);
     }
 
-    // Department director may write ONLY when parent KPI explicitly declares a single non-shared
-    // primaryScope matching their assignedDepartment or assignedSite (fail-closed for shared/org KPIs).
-    function isAuthorizedDepartmentKpiWriter(workspaceId, kpiId) {
-      return isWsMember(workspaceId)
-        && wsRole(workspaceId) == 'Department director'
-        && isActiveMemberRecord(workspaceId)
-        && parentKpiExists(workspaceId, kpiId)
-        && (!('isSharedAcrossScopes' in parentKpiData(workspaceId, kpiId)) || parentKpiData(workspaceId, kpiId).isSharedAcrossScopes == false)
-        && ('primaryScope' in parentKpiData(workspaceId, kpiId))
+    function matchesLegacySlots12(a, l, n) {
+      return okLegacySlot(a[0], l, n, 0)
+        && okLegacySlot(a[1], l, n, 1)
+        && okLegacySlot(a[2], l, n, 2)
+        && okLegacySlot(a[3], l, n, 3)
+        && okLegacySlot(a[4], l, n, 4)
+        && okLegacySlot(a[5], l, n, 5)
+        && okLegacySlot(a[6], l, n, 6)
+        && okLegacySlot(a[7], l, n, 7)
+        && okLegacySlot(a[8], l, n, 8)
+        && okLegacySlot(a[9], l, n, 9)
+        && okLegacySlot(a[10], l, n, 10)
+        && okLegacySlot(a[11], l, n, 11);
+    }
+
+    // Fast-path: legacy list of length 0..12 containing only valid nullable numbers
+    // validates in a single padded equality check + prefix type check.
+    // When n == 12, compare directly (`a == l`) to skip padNulls(0) + concat([]).
+    function matchesLegacyTwelve(a, rawLegacy) {
+      let l = rawLegacy is list ? rawLegacy : [];
+      let n = l.size();
+      return a is list && a.size() == 12
         && (
-          (('assignedDepartment' in memberData(workspaceId)) && memberData(workspaceId).assignedDepartment == parentKpiData(workspaceId, kpiId).primaryScope) ||
-          (('assignedSite' in memberData(workspaceId)) && memberData(workspaceId).assignedSite == parentKpiData(workspaceId, kpiId).primaryScope)
+          (n == 12 && a == l && isValidTwelveNums(l))
+          || (n < 12 && a == l.concat(padNulls(12 - n)) && isValidPrefixNumbers(l, n))
+          || matchesLegacySlots12(a, l, n)
         );
     }
 
-    function canWriteKpiSeries(workspaceId, kpiId) {
-      return isWsLeadership(workspaceId) || isAuthorizedDepartmentKpiWriter(workspaceId, kpiId);
+    function okCopyRevSlot(v, t, r) {
+      return r is int && (r == 0 ? (v == null && t == null) : (r == 1 && (v != null || t != null)));
+    }
+
+    function isValidCreateCopyRevsTail(r, fromIdx) {
+      return (fromIdx > 0 || (r[0] == 0 && r[0] is int))
+        && (fromIdx > 1 || (r[1] == 0 && r[1] is int))
+        && (fromIdx > 2 || (r[2] == 0 && r[2] is int))
+        && (fromIdx > 3 || (r[3] == 0 && r[3] is int))
+        && (fromIdx > 4 || (r[4] == 0 && r[4] is int))
+        && (fromIdx > 5 || (r[5] == 0 && r[5] is int))
+        && (fromIdx > 6 || (r[6] == 0 && r[6] is int))
+        && (fromIdx > 7 || (r[7] == 0 && r[7] is int))
+        && (fromIdx > 8 || (r[8] == 0 && r[8] is int))
+        && (fromIdx > 9 || (r[9] == 0 && r[9] is int))
+        && (fromIdx > 10 || (r[10] == 0 && r[10] is int))
+        && (fromIdx > 11 || (r[11] == 0 && r[11] is int));
+    }
+
+    function isValidCreateCopyRevs12(v, t, r, lvLen, ltLen) {
+      let m = lvLen >= ltLen ? lvLen : ltLen;
+      return r is list && r.size() == 12
+        && r != [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        && (m <= 3
+          ? (
+              (0 < m ? okCopyRevSlot(v[0], t[0], r[0]) : (r[0] == 0 && r[0] is int))
+              && (1 < m ? okCopyRevSlot(v[1], t[1], r[1]) : (r[1] == 0 && r[1] is int))
+              && (2 < m ? okCopyRevSlot(v[2], t[2], r[2]) : (r[2] == 0 && r[2] is int))
+              && r == [r[0], r[1], r[2], 0, 0, 0, 0, 0, 0, 0, 0, 0]
+              && r[3] is int && r[4] is int && r[5] is int && r[6] is int && r[7] is int
+              && r[8] is int && r[9] is int && r[10] is int && r[11] is int
+            )
+          : m == 12
+            ? (okCopyRevSlot(v[0], t[0], r[0]) && okCopyRevSlot(v[1], t[1], r[1]) && okCopyRevSlot(v[2], t[2], r[2])
+                && okCopyRevSlot(v[3], t[3], r[3]) && okCopyRevSlot(v[4], t[4], r[4]) && okCopyRevSlot(v[5], t[5], r[5])
+                && okCopyRevSlot(v[6], t[6], r[6]) && okCopyRevSlot(v[7], t[7], r[7]) && okCopyRevSlot(v[8], t[8], r[8])
+                && okCopyRevSlot(v[9], t[9], r[9]) && okCopyRevSlot(v[10], t[10], r[10]) && okCopyRevSlot(v[11], t[11], r[11]))
+            : (
+                (0 >= m || okCopyRevSlot(v[0], t[0], r[0]))
+                && (1 >= m || okCopyRevSlot(v[1], t[1], r[1]))
+                && (2 >= m || okCopyRevSlot(v[2], t[2], r[2]))
+                && (3 >= m || okCopyRevSlot(v[3], t[3], r[3]))
+                && (4 >= m || okCopyRevSlot(v[4], t[4], r[4]))
+                && (5 >= m || okCopyRevSlot(v[5], t[5], r[5]))
+                && (6 >= m || okCopyRevSlot(v[6], t[6], r[6]))
+                && (7 >= m || okCopyRevSlot(v[7], t[7], r[7]))
+                && (8 >= m || okCopyRevSlot(v[8], t[8], r[8]))
+                && (9 >= m || okCopyRevSlot(v[9], t[9], r[9]))
+                && (10 >= m || okCopyRevSlot(v[10], t[10], r[10]))
+                && (11 >= m || okCopyRevSlot(v[11], t[11], r[11]))
+                && isValidCreateCopyRevsTail(r, m)
+              ));
+    }
+
+    // Combined update checks (type check + per-month revision check in one pass).
+    function okUpdateOneSlot(ov, nv, orv, nrv) {
+      return nrv is int && (nv == ov ? nrv == orv : ((nv == null || nv is number) && nrv == orv + 1));
+    }
+
+    function isValidUpdateOne12(oa, na, orv, nrv) {
+      return na is list && na.size() == 12
+        && nrv is list && nrv.size() == 12
+        && okUpdateOneSlot(oa[0], na[0], orv[0], nrv[0])
+        && okUpdateOneSlot(oa[1], na[1], orv[1], nrv[1])
+        && okUpdateOneSlot(oa[2], na[2], orv[2], nrv[2])
+        && okUpdateOneSlot(oa[3], na[3], orv[3], nrv[3])
+        && okUpdateOneSlot(oa[4], na[4], orv[4], nrv[4])
+        && okUpdateOneSlot(oa[5], na[5], orv[5], nrv[5])
+        && okUpdateOneSlot(oa[6], na[6], orv[6], nrv[6])
+        && okUpdateOneSlot(oa[7], na[7], orv[7], nrv[7])
+        && okUpdateOneSlot(oa[8], na[8], orv[8], nrv[8])
+        && okUpdateOneSlot(oa[9], na[9], orv[9], nrv[9])
+        && okUpdateOneSlot(oa[10], na[10], orv[10], nrv[10])
+        && okUpdateOneSlot(oa[11], na[11], orv[11], nrv[11]);
+    }
+
+    function okUpdateBothSlot(ov, nv, ot, nt, orv, nrv) {
+      let vSame = nv == ov;
+      let tSame = nt == ot;
+      return nrv is int
+        && (vSame && tSame
+          ? nrv == orv
+          : ((vSame || nv == null || nv is number) && (tSame || nt == null || nt is number) && nrv == orv + 1));
+    }
+
+    function isValidUpdateBoth12(ov, nv, ot, nt, orv, nrv) {
+      return nv is list && nv.size() == 12
+        && nt is list && nt.size() == 12
+        && nrv is list && nrv.size() == 12
+        && okUpdateBothSlot(ov[0], nv[0], ot[0], nt[0], orv[0], nrv[0])
+        && okUpdateBothSlot(ov[1], nv[1], ot[1], nt[1], orv[1], nrv[1])
+        && okUpdateBothSlot(ov[2], nv[2], ot[2], nt[2], orv[2], nrv[2])
+        && okUpdateBothSlot(ov[3], nv[3], ot[3], nt[3], orv[3], nrv[3])
+        && okUpdateBothSlot(ov[4], nv[4], ot[4], nt[4], orv[4], nrv[4])
+        && okUpdateBothSlot(ov[5], nv[5], ot[5], nt[5], orv[5], nrv[5])
+        && okUpdateBothSlot(ov[6], nv[6], ot[6], nt[6], orv[6], nrv[6])
+        && okUpdateBothSlot(ov[7], nv[7], ot[7], nt[7], orv[7], nrv[7])
+        && okUpdateBothSlot(ov[8], nv[8], ot[8], nt[8], orv[8], nrv[8])
+        && okUpdateBothSlot(ov[9], nv[9], ot[9], nt[9], orv[9], nrv[9])
+        && okUpdateBothSlot(ov[10], nv[10], ot[10], nt[10], orv[10], nrv[10])
+        && okUpdateBothSlot(ov[11], nv[11], ot[11], nt[11], orv[11], nrv[11]);
+    }
+
+    function isValidLegacyCopyProvenance(prov, kpiId) {
+      return prov is map
+        && prov.size() == 3
+        && prov.keys().hasAll(['copiedFromLegacyKpiId', 'confirmedByUid', 'confirmedAt'])
+        && prov.copiedFromLegacyKpiId == kpiId
+        && isValidId(prov.confirmedByUid)
+        && prov.confirmedByUid == request.auth.uid
+        && prov.confirmedAt == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Top-Level Series Operation Validators (Single-Fetch Bound Docs)
+    // -------------------------------------------------------------------------
+    function canCreateLegacyCopyBody(kpiId, parent, v, t, r, inc) {
+      let lv = ('values' in parent && parent.values is list) ? parent.values : [];
+      let lt = ('targets' in parent && parent.targets is list) ? parent.targets : [];
+      return ('legacyCopyProvenance' in inc)
+        && isValidLegacyCopyProvenance(inc.legacyCopyProvenance, kpiId)
+        && matchesLegacyTwelve(v, lv)
+        && matchesLegacyTwelve(t, lt)
+        && isValidCreateCopyRevs12(v, t, r, lv.size(), lt.size());
+    }
+
+    function canCreateSeries(wsId, kpiId, seriesYear, ws, mem, parent, inc) {
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let isCopy = inc.sourceType == 'human_confirmed_legacy_copy';
+      let keys = inc.keys();
+      // Exact-key check: 19 required keys for direct/csv (legacyCopyProvenance forbidden),
+      // 20 keys for human_confirmed_legacy_copy (legacyCopyProvenance required).
+      let keysOk = keys.hasAll([
+          'id', 'year', 'workspaceId', 'kpiId', 'ownerUid', 'memberUids',
+          'direction', 'values', 'targets', 'createdOrigin', 'sourceType',
+          'sourceLabel', 'sourceUpdated', 'version', 'monthRevisions',
+          'isSharedAcrossScopes', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && keys.size() == (isCopy ? 20 : 19);
+      let metaOk = inc.id == seriesYear
+        && inc.year == seriesYear
+        && inc.workspaceId == wsId
+        && inc.kpiId == kpiId
+        && inc.ownerUid == parent.ownerUid
+        && isValidId(inc.ownerUid)
+        && isValidMemberUids(inc.memberUids)
+        && inc.direction in ['higher', 'lower', 'range']
+        && inc.direction == parent.direction
+        && inc.createdOrigin in ['direct_entry', 'csv_import', 'human_confirmed_legacy_copy']
+        && inc.sourceType == inc.createdOrigin
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.version is int && inc.version == 1
+        && inc.isSharedAcrossScopes is bool
+        && inc.isSharedAcrossScopes == authShared
+        && inc.createdAt == request.time
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let bodyOk = isCopy
+        ? canCreateLegacyCopyBody(kpiId, parent, inc.values, inc.targets, inc.monthRevisions, inc)
+        : (!('legacyCopyProvenance' in inc) && isValidCreateDirect12(inc.values, inc.targets, inc.monthRevisions));
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && keysOk
+        && metaOk
+        && bodyOk;
+    }
+
+    function canUpdateSeries(wsId, kpiId, seriesYear, ws, mem, parent, old, inc) {
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let valsChanged = inc.values != old.values;
+      let tgtsChanged = inc.targets != old.targets;
+      let lockedOk = inc.diff(old).affectedKeys().hasOnly([
+          'values', 'targets', 'sourceType', 'sourceLabel', 'sourceUpdated',
+          'version', 'monthRevisions', 'updatedAt', 'updatedByUid'
+        ])
+        && old.id == seriesYear
+        && old.year == seriesYear
+        && old.workspaceId == wsId
+        && old.kpiId == kpiId
+        && old.direction == parent.direction
+        && old.isSharedAcrossScopes == authShared;
+      let metaOk = inc.sourceType in ['direct_entry', 'csv_import']
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.version is int
+        && inc.version == old.version + 1
+        && inc.version <= 100000
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let slotsOk = (valsChanged || tgtsChanged)
+        && (valsChanged && tgtsChanged
+          ? isValidUpdateBoth12(old.values, inc.values, old.targets, inc.targets, old.monthRevisions, inc.monthRevisions)
+          : (valsChanged
+              ? isValidUpdateOne12(old.values, inc.values, old.monthRevisions, inc.monthRevisions)
+              : isValidUpdateOne12(old.targets, inc.targets, old.monthRevisions, inc.monthRevisions)));
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && lockedOk
+        && metaOk
+        && slotsOk;
     }
 
     // -------------------------------------------------------------------------
     // Workspace, Members, and Parent KPIs (Read-only Legacy Preservation)
     // -------------------------------------------------------------------------
     match /workspaces/{workspaceId} {
-      allow get: if isValidId(workspaceId) && isWsMember(workspaceId);
+      allow get: if isValidId(workspaceId)
+        && isSignedIn()
+        && isMemberOf(
+          workspaceId,
+          getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+          getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        );
       allow list, create, update, delete: if false;
 
       match /members/{memberId} {
-        allow get: if isValidId(workspaceId) && isValidId(memberId) && isWsMember(workspaceId);
+        allow get: if isValidId(workspaceId)
+          && isValidId(memberId)
+          && isSignedIn()
+          && isMemberOf(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+          );
         allow list, create, update, delete: if false;
       }
 
       match /kpis/{kpiId} {
-        allow get, list: if isValidId(workspaceId) && isValidId(kpiId) && isWsMember(workspaceId);
+        allow get, list: if isValidId(workspaceId)
+          && isValidId(kpiId)
+          && isSignedIn()
+          && canReadKpiDoc(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+            resource.data
+          );
         // Legacy KPI values/targets are protected from silent overwrite and deletion under Option A draft rules.
         allow create, update, delete: if false;
 
@@ -217,102 +520,46 @@ service cloud.firestore {
         // Additive Option A Subcollection: KPI Annual Series
         // Path: workspaces/{workspaceId}/kpis/{kpiId}/series/{seriesYear}
         // ---------------------------------------------------------------------
-        function isValidKpiAnnualSeries(data, seriesYear) {
-          return data.keys().hasAll([
-              'id', 'year', 'workspaceId', 'kpiId', 'ownerUid', 'memberUids',
-              'direction', 'values', 'targets', 'sourceType', 'sourceLabel',
-              'sourceUpdated', 'version', 'monthRevisions', 'isSharedAcrossScopes',
-              'createdAt', 'updatedAt', 'updatedByUid'
-            ])
-            && data.keys().hasOnly([
-              'id', 'year', 'workspaceId', 'kpiId', 'ownerUid', 'memberUids',
-              'direction', 'values', 'targets', 'sourceType', 'sourceLabel',
-              'sourceUpdated', 'confirmedByUid', 'confirmedAt', 'copiedFromLegacyKpiId',
-              'version', 'monthRevisions', 'isSharedAcrossScopes',
-              'createdAt', 'updatedAt', 'updatedByUid'
-            ])
-            && isValidSeriesYear(seriesYear)
-            && data.id == seriesYear
-            && data.year == seriesYear
-            && data.workspaceId == workspaceId
-            && data.kpiId == kpiId
-            && isValidId(data.ownerUid)
-            && isValidMemberUids(data)
-            && data.direction in ['higher', 'lower', 'range']
-            && data.direction == parentKpiData(workspaceId, kpiId).direction
-            && isValidTwelveSlotArray(data.values)
-            && isValidTwelveSlotArray(data.targets)
-            && data.sourceType in ['direct_entry', 'csv_import', 'human_confirmed_legacy_copy']
-            && isStr(data.sourceLabel, 1, 200)
-            && isStr(data.sourceUpdated, 10, 40)
-            && data.version is int && data.version >= 1 && data.version <= 100000
-            && isValidTwelveMonthRevs(data.monthRevisions)
-            && data.isSharedAcrossScopes is bool
-            && data.updatedByUid == request.auth.uid
-            && (
-              data.sourceType != 'human_confirmed_legacy_copy' || (
-                ('confirmedByUid' in data) && data.confirmedByUid == request.auth.uid &&
-                ('confirmedAt' in data) &&
-                ('copiedFromLegacyKpiId' in data) && data.copiedFromLegacyKpiId == kpiId
-              )
-            );
-        }
-
         match /series/{seriesYear} {
           allow get, list: if isValidId(workspaceId)
             && isValidId(kpiId)
             && isValidSeriesYear(seriesYear)
-            && isWsMember(workspaceId)
-            && parentKpiExists(workspaceId, kpiId)
-            && parentKpiData(workspaceId, kpiId).workspaceId == workspaceId;
+            && isSignedIn()
+            && canReadKpiDoc(
+              workspaceId,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+            );
 
           allow create: if isValidId(workspaceId)
             && isValidId(kpiId)
             && isValidSeriesYear(seriesYear)
-            && parentKpiExists(workspaceId, kpiId)
-            && parentKpiData(workspaceId, kpiId).workspaceId == workspaceId
-            && canWriteKpiSeries(workspaceId, kpiId)
-            && isValidKpiAnnualSeries(incoming(), seriesYear)
-            && incoming().ownerUid == parentKpiData(workspaceId, kpiId).ownerUid
-            && incoming().version == 1
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-            && (
-              incoming().sourceType != 'human_confirmed_legacy_copy'
-              || incoming().confirmedAt == request.time
+            && isSignedIn()
+            && canCreateSeries(
+              workspaceId,
+              kpiId,
+              seriesYear,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId)),
+              request.resource.data
             );
 
           allow update: if isValidId(workspaceId)
             && isValidId(kpiId)
             && isValidSeriesYear(seriesYear)
-            && parentKpiExists(workspaceId, kpiId)
-            && parentKpiData(workspaceId, kpiId).workspaceId == workspaceId
-            && canWriteKpiSeries(workspaceId, kpiId)
-            && isValidKpiAnnualSeries(incoming(), seriesYear)
-            // Immutable provenance & identity fields
-            && incoming().id == existing().id
-            && incoming().year == existing().year
-            && incoming().workspaceId == existing().workspaceId
-            && incoming().kpiId == existing().kpiId
-            && incoming().ownerUid == existing().ownerUid
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            // Prevent overwriting an existing year via legacy-copy path
-            && (
-              existing().sourceType == 'human_confirmed_legacy_copy'
-                ? (
-                    incoming().confirmedByUid == existing().confirmedByUid &&
-                    incoming().confirmedAt == existing().confirmedAt &&
-                    incoming().copiedFromLegacyKpiId == existing().copiedFromLegacyKpiId
-                  )
-                : incoming().sourceType != 'human_confirmed_legacy_copy'
-            )
-            // Optimistic concurrency transaction increment
-            && incoming().version == existing().version + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'values', 'targets', 'sourceType', 'sourceLabel', 'sourceUpdated',
-              'version', 'monthRevisions', 'updatedAt', 'updatedByUid'
-            ]);
+            && isSignedIn()
+            && canUpdateSeries(
+              workspaceId,
+              kpiId,
+              seriesYear,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId)),
+              resource.data,
+              request.resource.data
+            );
 
           allow delete: if false;
         }

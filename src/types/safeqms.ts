@@ -152,6 +152,9 @@ export interface WorkspaceMember extends BaseWorkspaceDoc {
   safeqmsRole: SafeQmsRole;
   assignedSite?: string;
   assignedDepartment?: string;
+  /** Stable organizational unit IDs for fail-closed unit-scoped RBAC (never display-label matching). */
+  assignedUnitIds?: string[];
+  revoked?: boolean;
 }
 
 export interface StrategyPlan extends BaseWorkspaceDoc {
@@ -225,6 +228,8 @@ export interface StrategicGoal extends BaseWorkspaceDoc {
   id: string;
   title: string;
   level: string;
+  /** Optional stable organizational unit ID (disambiguates identical department names across sites). */
+  unitId?: string;
   parent?: string;
   horizon?: GoalHorizon;
   alignedStrategyGoalId?: string;
@@ -271,6 +276,12 @@ export interface KpiLegacyReference {
   sourceUpdated?: string;
 }
 
+export interface KpiLegacyCopyProvenance {
+  copiedFromLegacyKpiId: string;
+  confirmedByUid: string;
+  confirmedAt: string;
+}
+
 export interface KpiMetric extends BaseWorkspaceDoc {
   id: string;
   name: string;
@@ -287,14 +298,23 @@ export interface KpiMetric extends BaseWorkspaceDoc {
   year?: string;
   source?: string;
   sourceUpdated?: string;
+  /** Optional stable owning unit ID for fail-closed single-unit RBAC (never matched via display labels). */
+  ownerUnitId?: string;
   /** Optional read-only projection state when isolated per-year series (Option A) is active. */
   annualSeriesMode?: KpiAnnualSeriesMode;
   annualSeriesSourceType?: KpiAnnualSeriesSourceType;
+  annualSeriesCreatedOrigin?: KpiAnnualSeriesSourceType;
   annualSeriesVersion?: number;
   availableSeriesYears?: string[];
+  /** Immutable provenance if the projected year series originated from a human-verified legacy copy. */
+  legacyCopyProvenance?: KpiLegacyCopyProvenance | null;
   /** Untouched read-only snapshot of legacy parent KPI values/targets when projecting an explicit year series. */
   legacyReference?: KpiLegacyReference | null;
-  /** True when multiple goals or multiple scopes reference this KPI ID (never presented as unit-specific). */
+  /**
+   * Explicit non-shared/shared classification.
+   * Fail-closed: only explicit `false` permits single-unit Department director writes;
+   * `true` or missing/undefined blocks single-unit writes.
+   */
   isSharedAcrossScopes?: boolean;
   sharedScopeNames?: string[];
 }

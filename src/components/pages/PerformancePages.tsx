@@ -16,7 +16,12 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerSection } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
-import { resolveKpiSeriesYearContext } from '../../domain/reportingPeriod';
+import {
+  isGoalActiveInYear,
+  isKpiActiveInYear,
+  resolveKpiSeriesYearContext,
+} from '../../domain/reportingPeriod';
+import { computeKpiChartYAxis } from '../../domain/kpiChartAxisV2';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -163,9 +168,13 @@ export const KpisPage: React.FC = () => {
       </Card>
     ) : null;
 
-  const scopedGoals = useMemo(() => {
+  const scopedGoalsAllYears = useMemo(() => {
     const visibleGoals = goals.filter((g) => visibleToRole(g, activeRole));
     if (scope === 'Organization') return visibleGoals;
+    if (scope.startsWith('unit:')) {
+      const targetUnitId = scope.slice(5);
+      return visibleGoals.filter((g) => g.unitId === targetUnitId);
+    }
     return visibleGoals.filter(
       (g) =>
         g.level === scope ||
@@ -173,21 +182,49 @@ export const KpisPage: React.FC = () => {
     );
   }, [goals, scope, activeRole]);
 
-  const allowedKpis = useMemo(() => {
+  const scopedGoals = useMemo(
+    () => scopedGoalsAllYears.filter((g) => isGoalActiveInYear(g, year)),
+    [scopedGoalsAllYears, year]
+  );
+
+  const { activeYearKpis, outsideYearKpis, allowedKpis } = useMemo(() => {
+    let base = kpis;
     if (scope === 'Organization') {
       if (activeRole === 'Department director' || activeRole === 'Basic user' || activeRole === 'Auditor') {
-        const roleKpiIds = new Set(scopedGoals.map((g) => g.kpi).filter(Boolean));
+        const roleKpiIds = new Set(scopedGoalsAllYears.map((g) => g.kpi).filter(Boolean));
         const list = kpis.filter((k) => roleKpiIds.has(k.id));
-        return list.length ? list : kpis;
+        base = list.length ? list : kpis;
       }
-      return kpis;
+    } else {
+      const scopedKpiIds = new Set(scopedGoalsAllYears.map((g) => g.kpi).filter(Boolean));
+      if (scope.startsWith('unit:')) {
+        const targetUnitId = scope.slice(5);
+        for (const k of kpis) {
+          if (k.ownerUnitId === targetUnitId) scopedKpiIds.add(k.id);
+        }
+      }
+      base = kpis.filter((k) => scopedKpiIds.has(k.id));
     }
-    const scopedKpiIds = new Set(scopedGoals.map((g) => g.kpi).filter(Boolean));
-    return kpis.filter((k) => scopedKpiIds.has(k.id));
-  }, [kpis, scopedGoals, scope, activeRole]);
+
+    const active = base.filter((k) =>
+      isKpiActiveInYear({
+        kpi: k,
+        activeGoals: scopedGoals,
+        allGoals: scopedGoalsAllYears,
+        selectedYear: year,
+      })
+    );
+    const activeIds = new Set(active.map((k) => k.id));
+    const outside = base.filter((k) => !activeIds.has(k.id));
+    return { activeYearKpis: active, outsideYearKpis: outside, allowedKpis: base };
+  }, [kpis, scopedGoals, scopedGoalsAllYears, scope, activeRole, year]);
 
   const activeKpi =
-    kpiById(allowedKpis, routeId) || kpiById(allowedKpis, selectedId) || allowedKpis[0];
+    kpiById(allowedKpis, routeId) ||
+    kpiById(activeYearKpis, selectedId) ||
+    kpiById(outsideYearKpis, selectedId) ||
+    activeYearKpis[0] ||
+    outsideYearKpis[0];
 
   const linkedGoalsForActive = useMemo(() => {
     if (!activeKpi) return [];
@@ -297,16 +334,10 @@ export const KpisPage: React.FC = () => {
     await updateKpiMonth(activeKpi.id, monthIndex, result.actual, result.target);
   };
 
-  // Responsive SVG Line Chart geometry
-  const numericVals = [
-    ...activeKpi.values.filter((v): v is number => v !== null && v !== undefined),
-    ...activeKpi.targets.filter((v): v is number => v !== null && v !== undefined),
-  ];
-  const rawMin = numericVals.length ? Math.min(...numericVals) : 0;
-  const rawMax = numericVals.length ? Math.max(...numericVals) : 100;
-  const pad = Math.max(2, (rawMax - rawMin) * 0.15);
-  const yMin = rawMin - pad;
-  const yMax = rawMax + pad;
+  // Responsive SVG Line Chart geometry (floors non-negative count series at 0 with clean integer ticks,
+  // while preserving genuine negative values unclipped)
+  const yAxis = computeKpiChartYAxis(activeKpi.values, activeKpi.targets, activeKpi.unit);
+  const { yMin, yMax } = yAxis;
 
   const w = 720;
   const h = 230;
@@ -347,11 +378,30 @@ export const KpisPage: React.FC = () => {
               }}
               className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)]"
             >
-              {allowedKpis.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.id} · {k.name}
-                </option>
-              ))}
+              {outsideYearKpis.length > 0 && activeYearKpis.length > 0 ? (
+                <>
+                  <optgroup label={t(`Active (${year})`, `Aktiva (${year})`)}>
+                    {activeYearKpis.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.id} · {k.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={t('History / other years', 'Historik / övriga år')}>
+                    {outsideYearKpis.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.id} · {k.name} ({k.year || t('other', 'annat')})
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                allowedKpis.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.id} · {k.name}
+                  </option>
+                ))
+              )}
             </select>
             {canCreateKpi && (
               <button
@@ -391,10 +441,13 @@ export const KpisPage: React.FC = () => {
       {renderNewKpiForm()}
 
       <ScopeBar
-        showYear={false}
+        showYear={true}
         rightContent={
           <span className="text-xs text-[var(--muted)]">
-            {allowedKpis.length} {allowedKpis.length === 1 ? 'KPI' : t('KPIs', 'KPI:er')} {t('in', 'i')} {tScope(scope)}
+            {activeYearKpis.length} {activeYearKpis.length === 1 ? 'KPI' : t('KPIs', 'KPI:er')} {t('in', 'i')} {tScope(scope)} ({year})
+            {outsideYearKpis.length > 0
+              ? ` · ${outsideYearKpis.length} ${t('in history', 'i historik')}`
+              : ''}
             {linkedGoalsForActive.length > 0
               ? ` · ${t('Linked', 'Kopplade mål')}: ${linkedGoalsForActive.map((g) => g.id).join(', ')}`
               : ''}
@@ -437,6 +490,12 @@ export const KpisPage: React.FC = () => {
                       `Explicit annual series for ${year} (source: ${activeKpi.annualSeriesSourceType || 'direct_entry'}, rev ${activeKpi.annualSeriesVersion || 1}).`,
                       `Explicit årsserie för ${year} (källa: ${activeKpi.annualSeriesSourceType || 'direct_entry'}, rev ${activeKpi.annualSeriesVersion || 1}).`
                     )}
+                {activeKpi.legacyCopyProvenance && (
+                  <span data-testid="kpi-legacy-copy-provenance" className="ml-2 font-mono">
+                    · {t('Copy confirmed by:', 'Kopia bekräftad av:')}{' '}
+                    {activeKpi.legacyCopyProvenance.confirmedByUid}
+                  </span>
+                )}
                 {activeKpi.availableSeriesYears && activeKpi.availableSeriesYears.length > 0 && (
                   <span className="ml-2 font-mono">
                     {t('Saved years:', 'Sparade år:')} {activeKpi.availableSeriesYears.join(', ')}
@@ -763,14 +822,20 @@ export const KpisPage: React.FC = () => {
 
         <div className="w-full overflow-x-auto">
           <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-56 min-w-[540px]">
-            {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
-              const val = yMin + (yMax - yMin) * tick;
+            {yAxis.ticks.map((val, idx) => {
               const y = yPos(val);
               return (
-                <g key={tick}>
+                <g key={idx}>
                   <line x1={ml} x2={w - mr} y1={y} y2={y} stroke="var(--svg-grid)" strokeWidth="1" />
-                  <text x={ml - 8} y={y + 4} textAnchor="end" fontSize="10" fill="var(--svg-text)">
-                    {val.toFixed(0)}
+                  <text
+                    data-testid="kpi-chart-ytick"
+                    x={ml - 8}
+                    y={y + 4}
+                    textAnchor="end"
+                    fontSize="10"
+                    fill="var(--svg-text)"
+                  >
+                    {yAxis.formatTick(val)}
                   </text>
                 </g>
               );
@@ -946,8 +1011,8 @@ export const CsvImportPage: React.FC = () => {
   const exampleKpiId = kpis[0]?.id || 'KPI-ID';
 
   const parsed = useMemo(
-    () => parseCsvText(csvText, kpis, kpiAnnualSeries?.enabled ? year : undefined),
-    [csvText, kpis, kpiAnnualSeries?.enabled, year]
+    () => parseCsvText(csvText, kpis, year),
+    [csvText, kpis, year]
   );
   const blockedCsvReasons = useMemo(() => {
     const reasons: string[] = [];

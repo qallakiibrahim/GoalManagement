@@ -79,41 +79,275 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
     }
 
-    function isWsMember(workspaceId) {
-      return isBootstrappedAdmin() || (
-        isSignedIn() && wsExists(workspaceId) && (
-          wsData(workspaceId).ownerUid == request.auth.uid ||
-          request.auth.uid in wsData(workspaceId).memberUids
-        )
-      );
-    }
-
     function memberExists(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
     }
 
-    function wsRole(workspaceId) {
-      return isBootstrappedAdmin() ? 'Administratör'
-        : memberExists(workspaceId) ? get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.safeqmsRole
-        : (wsExists(workspaceId) && wsData(workspaceId).ownerUid == request.auth.uid) ? 'Administratör'
-        : 'Basic user';
+    function memberDataOrNull(workspaceId) {
+      return memberExists(workspaceId)
+        ? get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data
+        : null;
+    }
+
+    function isWsNotRevoked(workspaceId) {
+      let mem = memberDataOrNull(workspaceId);
+      return mem == null || !('revoked' in mem) || mem.revoked == false;
     }
 
     function isWsAdmin(workspaceId) {
-      return isAdmin() || (isWsMember(workspaceId) && (wsData(workspaceId).ownerUid == request.auth.uid || wsRole(workspaceId) == 'Administratör'));
+      let uid = request.auth.uid;
+      let mem = memberDataOrNull(workspaceId);
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let ws = getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId));
+      let isBoot = isBootstrappedAdmin();
+      let isOwner = ws != null && ws.ownerUid == uid;
+      let isMem = ws != null && (isOwner || uid in ws.memberUids);
+      let role = isBoot ? 'Administratör' : (mem != null ? mem.safeqmsRole : (isOwner ? 'Administratör' : 'Basic user'));
+      return notRevoked && (
+        isBoot || (isSignedIn() && (isOwner || (isMem && role == 'Administratör') || exists(/databases/$(database)/documents/admins/$(uid))))
+      );
     }
 
     function isWsLeadership(workspaceId) {
-      return isWsAdmin(workspaceId) || (isWsMember(workspaceId) && wsRole(workspaceId) in ['General director', 'QMS auditor']);
+      let uid = request.auth.uid;
+      let mem = memberDataOrNull(workspaceId);
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let ws = getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId));
+      let isBoot = isBootstrappedAdmin();
+      let isOwner = ws != null && ws.ownerUid == uid;
+      let isMem = ws != null && (isOwner || uid in ws.memberUids);
+      let role = isBoot ? 'Administratör' : (mem != null ? mem.safeqmsRole : (isOwner ? 'Administratör' : 'Basic user'));
+      return notRevoked && (
+        isBoot || (isSignedIn() && (isOwner || (isMem && role in ['Administratör', 'General director', 'QMS auditor']) || exists(/databases/$(database)/documents/admins/$(uid))))
+      );
     }
 
     function isWsManagerOrDirector(workspaceId) {
-      return isWsLeadership(workspaceId) || (isWsMember(workspaceId) && wsRole(workspaceId) == 'Department director');
+      let uid = request.auth.uid;
+      let mem = memberDataOrNull(workspaceId);
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let ws = getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId));
+      let isBoot = isBootstrappedAdmin();
+      let isOwner = ws != null && ws.ownerUid == uid;
+      let isMem = ws != null && (isOwner || uid in ws.memberUids);
+      let role = isBoot ? 'Administratör' : (mem != null ? mem.safeqmsRole : (isOwner ? 'Administratör' : 'Basic user'));
+      return notRevoked && (
+        isBoot || (isSignedIn() && (isOwner || (isMem && role in ['Administratör', 'General director', 'QMS auditor', 'Department director']) || exists(/databases/$(database)/documents/admins/$(uid))))
+      );
     }
 
     function isWsNonAuditor(workspaceId) {
-      return isWsMember(workspaceId) && wsRole(workspaceId) != 'Auditor';
+      let uid = request.auth.uid;
+      let mem = memberDataOrNull(workspaceId);
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let ws = getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId));
+      let isBoot = isBootstrappedAdmin();
+      let isOwner = ws != null && ws.ownerUid == uid;
+      let isMem = isBoot || (ws != null && (isOwner || uid in ws.memberUids));
+      let role = isBoot ? 'Administratör' : (mem != null ? mem.safeqmsRole : (isOwner ? 'Administratör' : 'Basic user'));
+      return notRevoked && isMem && role != 'Auditor';
     }
+
+    // -------------------------------------------------------------------------
+    // O(1) Monthly KPI Storage Helpers (Verified additive subcollection rules)
+    // -------------------------------------------------------------------------
+    function getDocOrNull(path) {
+      return exists(path) ? get(path).data : null;
+    }
+
+    function isValidSeriesYear(y) {
+      return y is string && y.matches('^[0-9]{4}$');
+    }
+
+    function isValidMonthKey(k) {
+      return k in ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+    }
+
+    function monthKeyToIndex(k) {
+      return {
+        '01': 0, '02': 1, '03': 2, '04': 3,
+        '05': 4, '06': 5, '07': 6, '08': 7,
+        '09': 8, '10': 9, '11': 10, '12': 11
+      }[k];
+    }
+
+    function isNullableNumber(val) {
+      return val == null || val is number;
+    }
+
+    function legacySlotOrNull(rawLegacy, idx) {
+      return (rawLegacy is list && idx < rawLegacy.size() && rawLegacy[idx] is number)
+        ? rawLegacy[idx]
+        : null;
+    }
+
+    function authoritativeShared(parent) {
+      return ('isSharedAcrossScopes' in parent) && parent.isSharedAcrossScopes is bool
+        ? parent.isSharedAcrossScopes
+        : true;
+    }
+
+    function canWriteParentKpi(wsId, ws, mem, parent) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isBootAdmin = notRevoked && isBootstrappedAdmin();
+      let isLead = isBootAdmin || isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let isDept = isActiveInWs
+        && mem.safeqmsRole == 'Department director'
+        && ('isSharedAcrossScopes' in parent)
+        && parent.isSharedAcrossScopes is bool
+        && parent.isSharedAcrossScopes == false
+        && ('ownerUnitId' in parent)
+        && isValidId(parent.ownerUnitId)
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
+        && mem.assignedUnitIds.size() <= 50
+        && parent.ownerUnitId in mem.assignedUnitIds;
+      return isLead || isDept;
+    }
+
+    function canReadKpiDoc(wsId, ws, mem, kpiDoc) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isBootAdmin = notRevoked && isBootstrappedAdmin();
+      let isLead = isBootAdmin || isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let scopedRead = isActiveInWs
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
+        && (
+          (('ownerUnitId' in kpiDoc) && isValidId(kpiDoc.ownerUnitId) && kpiDoc.ownerUnitId in mem.assignedUnitIds)
+          || (('isSharedAcrossScopes' in kpiDoc) && kpiDoc.isSharedAcrossScopes is bool && kpiDoc.isSharedAcrossScopes == true)
+        );
+      return kpiDoc != null && kpiDoc.workspaceId == wsId && (isLead || scopedRead);
+    }
+
+    function kpiListPrincipal(wsId, ws, mem) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isBootAdmin = notRevoked && isBootstrappedAdmin();
+      let isLead = isBootAdmin || isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let hasUnits = isActiveInWs
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1;
+      return isLead ? 'lead' : (hasUnits ? 'scoped' : 'none');
+    }
+
+    function canListKpiByUnit(wsId, ws, mem) {
+      return kpiListPrincipal(wsId, ws, mem) == 'scoped'
+        && resource.data.ownerUnitId in mem.assignedUnitIds;
+    }
+
+    function isValidLegacyCopyProvenance(prov, kpiId) {
+      return prov is map
+        && prov.size() == 3
+        && prov.keys().hasAll(['copiedFromLegacyKpiId', 'confirmedByUid', 'confirmedAt'])
+        && prov.copiedFromLegacyKpiId == kpiId
+        && isValidId(prov.confirmedByUid)
+        && prov.confirmedByUid == request.auth.uid
+        && prov.confirmedAt == request.time;
+    }
+
+    function canCreateMonth(wsId, kpiId, seriesYear, monthKey, ws, mem, parent) {
+      let idx = monthKeyToIndex(monthKey);
+      let inc = request.resource.data;
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let isCopy = inc.sourceType == 'human_confirmed_legacy_copy';
+      let keys = inc.keys();
+      let keysOk = keys.hasAll([
+          'id', 'year', 'monthIndex', 'monthKey', 'workspaceId', 'kpiId',
+          'ownerUid', 'memberUids', 'direction', 'actual', 'target',
+          'createdOrigin', 'sourceType', 'sourceLabel', 'sourceUpdated',
+          'monthRevision', 'isSharedAcrossScopes', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && keys.size() == (isCopy ? 21 : 20);
+      let metaOk = inc.id == monthKey
+        && inc.year == seriesYear
+        && inc.monthKey == monthKey
+        && inc.monthIndex is int && inc.monthIndex == idx
+        && inc.workspaceId == wsId
+        && inc.kpiId == kpiId
+        && inc.ownerUid == parent.ownerUid
+        && isValidId(inc.ownerUid)
+        && isValidMemberUids(inc)
+        && inc.direction in ['higher', 'lower', 'range']
+        && inc.direction == parent.direction
+        && inc.createdOrigin in ['direct_entry', 'csv_import', 'human_confirmed_legacy_copy']
+        && inc.sourceType == inc.createdOrigin
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.monthRevision is int && inc.monthRevision == 1
+        && inc.isSharedAcrossScopes is bool && inc.isSharedAcrossScopes == authShared
+        && inc.createdAt == request.time
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let valueOk = isCopy
+        ? (
+            ('legacyCopyProvenance' in inc)
+            && isValidLegacyCopyProvenance(inc.legacyCopyProvenance, kpiId)
+            && inc.actual == legacySlotOrNull(('values' in parent) ? parent.values : [], idx)
+            && inc.target == legacySlotOrNull(('targets' in parent) ? parent.targets : [], idx)
+            && (inc.actual != null || inc.target != null)
+          )
+        : (
+            !('legacyCopyProvenance' in inc)
+            && isNullableNumber(inc.actual)
+            && isNullableNumber(inc.target)
+            && (inc.actual != null || inc.target != null)
+          );
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && keysOk
+        && metaOk
+        && valueOk;
+    }
+
+    function canUpdateMonth(wsId, kpiId, seriesYear, monthKey, ws, mem, parent) {
+      let old = resource.data;
+      let inc = request.resource.data;
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let lockedOk = inc.diff(old).affectedKeys().hasOnly([
+          'actual', 'target', 'sourceType', 'sourceLabel', 'sourceUpdated',
+          'monthRevision', 'updatedAt', 'updatedByUid'
+        ])
+        && old.id == monthKey
+        && old.year == seriesYear
+        && old.monthKey == monthKey
+        && old.workspaceId == wsId
+        && old.kpiId == kpiId
+        && old.direction == parent.direction
+        && old.isSharedAcrossScopes == authShared;
+      let metaOk = inc.sourceType in ['direct_entry', 'csv_import']
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.monthRevision is int
+        && inc.monthRevision == old.monthRevision + 1
+        && inc.monthRevision <= 100000
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let valuesOk = (inc.actual != old.actual || inc.target != old.target)
+        && isNullableNumber(inc.actual)
+        && isNullableNumber(inc.target);
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && lockedOk
+        && metaOk
+        && valuesOk;
+    }
+
 
     // -------------------------------------------------------------------------
     // Connection Health Check
@@ -219,7 +453,7 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       function isValidMember(data, memberId) {
         return data.keys().hasAll(['uid', 'workspaceId', 'ownerUid', 'memberUids', 'displayName', 'safeqmsRole', 'createdAt', 'updatedAt'])
-          && data.keys().hasOnly(['uid', 'workspaceId', 'ownerUid', 'memberUids', 'displayName', 'safeqmsRole', 'assignedSite', 'assignedDepartment', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['uid', 'workspaceId', 'ownerUid', 'memberUids', 'displayName', 'safeqmsRole', 'assignedSite', 'assignedDepartment', 'assignedUnitIds', 'revoked', 'createdAt', 'updatedAt'])
           && data.uid == memberId
           && data.workspaceId == workspaceId
           && isValidId(data.uid)
@@ -228,12 +462,14 @@ service cloud.firestore {
           && isStr(data.displayName, 1, 120)
           && data.safeqmsRole in ['Administratör', 'General director', 'Department director', 'QMS auditor', 'Auditor', 'Basic user']
           && isOptStr(data, 'assignedSite', 120)
-          && isOptStr(data, 'assignedDepartment', 120);
+          && isOptStr(data, 'assignedDepartment', 120)
+          && (!('assignedUnitIds' in data) || (data.assignedUnitIds is list && data.assignedUnitIds.size() <= 50 && (data.assignedUnitIds.size() == 0 || data.assignedUnitIds[0] is string)))
+          && (!('revoked' in data) || data.revoked is bool);
       }
 
       match /members/{memberId} {
-        allow get: if isValidId(workspaceId) && isValidId(memberId) && isSignedIn() && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
+        allow get: if isValidId(workspaceId) && isValidId(memberId) && isSignedIn() && isWsNotRevoked(workspaceId) && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && isWsNotRevoked(workspaceId) && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
         allow create: if isValidId(workspaceId) && isValidId(memberId)
           && isSignedIn()
           && isValidMember(incoming(), memberId)
@@ -250,8 +486,8 @@ service cloud.firestore {
           && isImmutableUpdate(incoming(), existing())
           && incoming().uid == existing().uid
           && (
-            (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'safeqmsRole', 'assignedSite', 'assignedDepartment', 'memberUids', 'updatedAt'])) ||
-            (isOwner(memberId) && incoming().safeqmsRole == existing().safeqmsRole && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+            (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'safeqmsRole', 'assignedSite', 'assignedDepartment', 'assignedUnitIds', 'revoked', 'memberUids', 'updatedAt'])) ||
+            (isOwner(memberId) && isWsNotRevoked(workspaceId) && incoming().safeqmsRole == existing().safeqmsRole && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
           );
         allow delete: if isValidId(workspaceId) && isValidId(memberId) && isWsAdmin(workspaceId) && memberId != wsData(workspaceId).ownerUid;
       }
@@ -299,10 +535,16 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       // Strategic Goals
       // -----------------------------------------------------------------------
+      function goalString(value, maxLen) {
+        return value is string && value.size() <= maxLen;
+      }
+      function goalRefs(value) {
+        return value is list && value.size() <= 30;
+      }
       function isValidGoal(data, goalId) {
         return data.keys().hasAll(['id', 'workspaceId', 'ownerUid', 'memberUids', 'title', 'level', 'owner', 'year', 'status', 'approval', 'performance', 'revision', 'createdAt', 'updatedAt'])
           && data.keys().hasOnly([
-            'id', 'workspaceId', 'ownerUid', 'memberUids', 'title', 'level', 'parent', 'owner', 'year',
+            'id', 'workspaceId', 'ownerUid', 'memberUids', 'title', 'level', 'unitId', 'parent', 'owner', 'year',
             'kpi', 'baseline', 'target', 'unit', 'status', 'approval', 'performance', 'iso', 'description',
             'planWhat', 'resources', 'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
             'revision', 'createdAt', 'updatedAt'
@@ -314,27 +556,125 @@ service cloud.firestore {
           && isValidMemberUids(data)
           && isStr(data.title, 1, 200)
           && isStr(data.level, 1, 120)
-          && isOptStr(data, 'parent', 128)
+          && isValidId(data.get('unitId','legacy'))
+          && goalString(data.get('parent',''), 128)
           && isStr(data.owner, 1, 120)
           && isStr(data.year, 1, 40)
-          && isOptStr(data, 'kpi', 128)
-          && isOptNum(data, 'baseline')
-          && isOptNum(data, 'target')
-          && isOptStr(data, 'unit', 40)
+          && goalString(data.get('kpi',''), 128)
+          && (data.get('baseline',0) is number)
+          && (data.get('target',0) is number)
+          && goalString(data.get('unit',''), 40)
           && data.status in ['Planned', 'Active', 'Completed', 'Cancelled']
           && data.approval in ['Draft', 'Pending', 'Approved']
           && data.performance in ['On track', 'At risk', 'Off track', 'Not measured']
-          && isOptStr(data, 'iso', 240)
-          && isOptStr(data, 'description', 2000)
-          && isOptStr(data, 'planWhat', 1000)
-          && isOptStr(data, 'resources', 1000)
-          && isOptStr(data, 'planDue', 40)
-          && isOptStr(data, 'evaluation', 1000)
-          && (!('isoRefs' in data) || (data.isoRefs is list && data.isoRefs.size() <= 30))
-          && isOptStr(data, 'riskRefs', 240)
-          && isOptStr(data, 'processRefs', 240)
-          && isOptStr(data, 'evidenceRefs', 240)
+          && goalString(data.get('iso',''), 240)
+          && goalString(data.get('description',''), 2000)
+          && goalString(data.get('planWhat',''), 1000)
+          && goalString(data.get('resources',''), 1000)
+          && goalString(data.get('planDue',''), 40)
+          && goalString(data.get('evaluation',''), 1000)
+          && goalRefs(data.get('isoRefs', []))
+          && goalString(data.get('riskRefs',''), 240)
+          && goalString(data.get('processRefs',''), 240)
+          && goalString(data.get('evidenceRefs',''), 240)
           && data.revision is number && data.revision >= 1 && data.revision <= 999;
+      }
+      function validGoalChangedFields(data, changed) {
+        return (!changed.hasAny(['memberUids']) || isValidMemberUids(data))
+          && (!changed.hasAny(['title']) || isStr(data.title,1,200))
+          && (!changed.hasAny(['level']) || isStr(data.level,1,120))
+          && (!changed.hasAny(['unitId']) || isValidId(data.get('unitId','legacy')))
+          && (!changed.hasAny(['parent']) || goalString(data.get('parent',''),128))
+          && (!changed.hasAny(['owner']) || isStr(data.owner,1,120))
+          && (!changed.hasAny(['year']) || isStr(data.year,1,40))
+          && (!changed.hasAny(['kpi']) || goalString(data.get('kpi',''),128))
+          && (!changed.hasAny(['baseline']) || data.get('baseline',0) is number)
+          && (!changed.hasAny(['target']) || data.get('target',0) is number)
+          && (!changed.hasAny(['unit']) || goalString(data.get('unit',''),40))
+          && (!changed.hasAny(['status']) || data.status in ['Planned','Active','Completed','Cancelled'])
+          && (!changed.hasAny(['approval']) || data.approval in ['Draft','Pending','Approved'])
+          && (!changed.hasAny(['performance']) || data.performance in ['On track','At risk','Off track','Not measured'])
+          && (!changed.hasAny(['iso']) || goalString(data.get('iso',''),240))
+          && (!changed.hasAny(['description']) || goalString(data.get('description',''),2000))
+          && (!changed.hasAny(['planWhat']) || goalString(data.get('planWhat',''),1000))
+          && (!changed.hasAny(['resources']) || goalString(data.get('resources',''),1000))
+          && (!changed.hasAny(['planDue']) || goalString(data.get('planDue',''),40))
+          && (!changed.hasAny(['evaluation']) || goalString(data.get('evaluation',''),1000))
+          && (!changed.hasAny(['isoRefs']) || goalRefs(data.get('isoRefs',[])))
+          && (!changed.hasAny(['riskRefs']) || goalString(data.get('riskRefs',''),240))
+          && (!changed.hasAny(['processRefs']) || goalString(data.get('processRefs',''),240))
+          && (!changed.hasAny(['evidenceRefs']) || goalString(data.get('evidenceRefs',''),240))
+          && (!changed.hasAny(['revision']) || (data.revision is number && data.revision >= 1 && data.revision <= 999));
+      }
+
+      function goalScopeWriteRole(wsId, goalData) {
+        let uid = request.auth.uid;
+        let mem = getDocOrNull(/databases/$(database)/documents/workspaces/$(wsId)/members/$(uid));
+        let ws = getDocOrNull(/databases/$(database)/documents/workspaces/$(wsId));
+        let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+        let isOwner = ws != null && ws.ownerUid == uid;
+        let isMember = ws != null && (isOwner || uid in ws.memberUids);
+        let role = mem != null ? mem.safeqmsRole : 'Basic user';
+        return !notRevoked ? 'none' :
+          (isBootstrappedAdmin() || isOwner || (isMember && role == 'Administratör') || exists(/databases/$(database)/documents/admins/$(uid))) ? 'Administratör' :
+          !isMember ? 'none' :
+          role != 'Department director' ? role :
+          (ws.id == wsId && mem.workspaceId == wsId && mem.uid == uid
+            && ('assignedUnitIds' in mem) && mem.assignedUnitIds is list
+            && mem.assignedUnitIds.size() >= 1 && mem.assignedUnitIds.size() <= 50
+            && goalData.level != 'Organization' && ('unitId' in goalData)
+            && isValidId(goalData.unitId) && goalData.unitId in mem.assignedUnitIds)
+            ? role : 'none';
+      }
+
+      function canUpdateGoal(wsId, goalId) {
+        let inc = incoming();
+        let prev = existing();
+        let affected = inc.diff(prev).affectedKeys();
+        let role = goalScopeWriteRole(wsId, prev);
+        let isAdm = role == 'Administratör';
+        let isLead = role in ['Administratör', 'General director', 'QMS auditor'];
+        let isDir = role == 'Department director';
+        return role != 'none' && role != 'Auditor' && (
+          (affected.hasOnly(['performance', 'updatedAt'])
+            && inc.performance in ['On track', 'At risk', 'Off track', 'Not measured'])
+          || ((isLead || isDir) && affected.hasOnly(['target', 'approval', 'revision', 'updatedAt'])
+            && inc.target is number && inc.approval == 'Draft'
+            && inc.revision is number && inc.revision == prev.revision + 1
+            && inc.revision <= 999)
+          || ((isLead || isDir) && affected.hasOnly(['title','target','approval','revision','updatedAt'])
+            && isStr(inc.title,1,200) && inc.target is number
+            && inc.approval == 'Draft' && inc.revision is number
+            && inc.revision == prev.revision + 1 && inc.revision <= 999)
+          || (
+            ((isAdm && affected.hasOnly([
+              'title', 'level', 'unitId', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
+              'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
+              'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
+              'revision', 'memberUids', 'updatedAt'
+            ])) || (isLead && affected.hasOnly([
+              'title', 'level', 'unitId', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
+              'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
+              'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
+              'revision', 'updatedAt'
+            ])) || (isDir && (prev.approval != 'Approved' ||
+              (inc.approval == 'Draft' && inc.revision == prev.revision + 1) ||
+              (inc.approval == 'Pending' && affected.hasOnly(['approval','updatedAt'])))
+              && inc.approval in ['Draft','Pending']
+              && affected.hasOnly([
+                'title', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
+                'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
+                'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
+                'revision', 'updatedAt'
+              ])))
+            && validGoalChangedFields(inc, affected)
+          )
+        );
+      }
+
+      function canCreateGoal(wsId, data) {
+        let role = goalScopeWriteRole(wsId, data);
+        return role in ['Administratör','General director','QMS auditor'] || (role == 'Department director' && data.approval in ['Draft','Pending']);
       }
 
       match /goals/{goalId} {
@@ -345,41 +685,12 @@ service cloud.firestore {
           && isValidGoal(incoming(), goalId)
           && isImmutableCreate(incoming())
           && wsExists(workspaceId)
-          && isWsManagerOrDirector(workspaceId)
-          && (isWsLeadership(workspaceId) || incoming().approval in ['Draft', 'Pending']);
+          && canCreateGoal(workspaceId, incoming());
         allow update: if isValidId(workspaceId) && isValidId(goalId)
           && isSignedIn()
-          && isValidGoal(incoming(), goalId)
           && isImmutableUpdate(incoming(), existing())
           && incoming().id == existing().id
-          && (
-            (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'level', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
-              'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
-              'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
-              'revision', 'memberUids', 'updatedAt'
-            ])) ||
-            (isWsLeadership(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'level', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
-              'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
-              'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
-              'revision', 'updatedAt'
-            ])) ||
-            (isWsManagerOrDirector(workspaceId)
-              && (
-                existing().approval != 'Approved' ||
-                (incoming().approval == 'Draft' && incoming().revision == existing().revision + 1) ||
-                (incoming().approval == 'Pending' && incoming().diff(existing()).affectedKeys().hasOnly(['approval', 'updatedAt']))
-              )
-              && incoming().approval in ['Draft', 'Pending']
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'title', 'parent', 'owner', 'year', 'kpi', 'baseline', 'target', 'unit',
-                'status', 'approval', 'performance', 'iso', 'description', 'planWhat', 'resources',
-                'planDue', 'evaluation', 'isoRefs', 'riskRefs', 'processRefs', 'evidenceRefs',
-                'revision', 'updatedAt'
-              ])) ||
-            (isWsNonAuditor(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['performance', 'updatedAt']))
-          );
+          && canUpdateGoal(workspaceId, goalId);
         allow delete: if isValidId(workspaceId) && isValidId(goalId) && isWsAdmin(workspaceId);
       }
 
@@ -388,7 +699,11 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       function isValidKpi(data, kpiId) {
         return data.keys().hasAll(['id', 'workspaceId', 'ownerUid', 'memberUids', 'name', 'unit', 'direction', 'tolerance', 'values', 'targets', 'createdAt', 'updatedAt'])
-          && data.keys().hasOnly(['id', 'workspaceId', 'ownerUid', 'memberUids', 'name', 'unit', 'direction', 'tolerance', 'values', 'targets', 'source', 'sourceUpdated', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'id', 'workspaceId', 'ownerUid', 'memberUids', 'name', 'unit', 'direction', 'tolerance',
+            'values', 'targets', 'source', 'sourceUpdated', 'ownerUnitId', 'isSharedAcrossScopes',
+            'sharedScopeNames', 'createdAt', 'updatedAt'
+          ])
           && data.id == kpiId
           && data.workspaceId == workspaceId
           && isValidId(data.id)
@@ -401,28 +716,160 @@ service cloud.firestore {
           && data.values is list && data.values.size() <= 12
           && data.targets is list && data.targets.size() <= 12
           && isOptStr(data, 'source', 200)
-          && isOptStr(data, 'sourceUpdated', 40);
+          && isOptStr(data, 'sourceUpdated', 40)
+          && (!('ownerUnitId' in data) || isValidId(data.ownerUnitId))
+          && (!('isSharedAcrossScopes' in data) || data.isSharedAcrossScopes is bool)
+          && (!('sharedScopeNames' in data) || (data.sharedScopeNames is list && data.sharedScopeNames.size() <= 30 && (data.sharedScopeNames.size() == 0 || data.sharedScopeNames[0] is string)));
+      }
+
+      // Once classification is established on a KPI document, it is immutable so
+      // existing monthly docs cannot be locked by a conflicting reclassification.
+      function isKpiClassificationLockedOk(inc, prev) {
+        return (!('isSharedAcrossScopes' in prev) || (('isSharedAcrossScopes' in inc) && inc.isSharedAcrossScopes == prev.isSharedAcrossScopes))
+          && (!('ownerUnitId' in prev) || (('ownerUnitId' in inc) && inc.ownerUnitId == prev.ownerUnitId))
+          && (!('isSharedAcrossScopes' in inc) || inc.isSharedAcrossScopes != false || ('ownerUnitId' in inc));
       }
 
       match /kpis/{kpiId} {
-        allow get: if isValidId(workspaceId) && isValidId(kpiId) && isSignedIn() && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
+        allow get: if isValidId(workspaceId)
+          && isValidId(kpiId)
+          && isSignedIn()
+          && canReadKpiDoc(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+            resource.data
+          );
+        allow list: if isValidId(workspaceId)
+          && isSignedIn()
+          && kpiListPrincipal(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+          ) == 'lead';
+        allow list: if isValidId(workspaceId)
+          && isSignedIn()
+          && kpiListPrincipal(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+          ) == 'scoped'
+          && resource.data.isSharedAcrossScopes == true;
+        allow list: if isValidId(workspaceId)
+          && isSignedIn()
+          && canListKpiByUnit(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+          );
         allow create: if isValidId(workspaceId) && isValidId(kpiId)
           && isSignedIn()
           && isValidKpi(incoming(), kpiId)
           && isImmutableCreate(incoming())
           && wsExists(workspaceId)
-          && isWsLeadership(workspaceId);
+          && isWsLeadership(workspaceId)
+          && (!('isSharedAcrossScopes' in incoming()) || incoming().isSharedAcrossScopes != false || ('ownerUnitId' in incoming()));
+        // Legacy `values` and `targets` are strictly immutable after cutover so old clients
+        // can never overwrite historical KPI values. Classification fields lock once set.
         allow update: if isValidId(workspaceId) && isValidId(kpiId)
           && isSignedIn()
           && isValidKpi(incoming(), kpiId)
           && isImmutableUpdate(incoming(), existing())
           && incoming().id == existing().id
+          && incoming().values == existing().values
+          && incoming().targets == existing().targets
+          && isKpiClassificationLockedOk(incoming(), existing())
           && (
-            (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'unit', 'direction', 'tolerance', 'values', 'targets', 'source', 'sourceUpdated', 'memberUids', 'updatedAt'])) ||
-            (isWsManagerOrDirector(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['values', 'targets', 'source', 'sourceUpdated', 'updatedAt']))
+            (isWsAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'unit', 'direction', 'tolerance', 'source', 'sourceUpdated',
+              'ownerUnitId', 'isSharedAcrossScopes', 'sharedScopeNames', 'memberUids', 'updatedAt'
+            ])) ||
+            (isWsLeadership(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'source', 'sourceUpdated', 'ownerUnitId', 'isSharedAcrossScopes', 'sharedScopeNames', 'updatedAt'
+            ]))
           );
         allow delete: if false;
+
+        match /series/{seriesYear} {
+          // Monolithic annual series docs are permanently read-only; all writes use /months/{01..12}.
+          allow get: if isValidId(workspaceId)
+            && isValidId(kpiId)
+            && isValidSeriesYear(seriesYear)
+            && isSignedIn()
+            && canReadKpiDoc(
+              workspaceId,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+            );
+          allow list: if isValidId(workspaceId)
+            && isValidId(kpiId)
+            && isSignedIn()
+            && canReadKpiDoc(
+              workspaceId,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+            );
+          allow create, update, delete: if false;
+
+          match /months/{monthKey} {
+            allow get: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canReadKpiDoc(
+                workspaceId,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow list: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isSignedIn()
+              && canReadKpiDoc(
+                workspaceId,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow create: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canCreateMonth(
+                workspaceId,
+                kpiId,
+                seriesYear,
+                monthKey,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow update: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canUpdateMonth(
+                workspaceId,
+                kpiId,
+                seriesYear,
+                monthKey,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow delete: if false;
+          }
+        }
       }
 
       // -----------------------------------------------------------------------

@@ -39,10 +39,14 @@ import { AttachmentAuthContext, PulseCardAttachmentAdapter } from '../../domain/
 import { createSharedAttachmentsClient, SharedAttachmentsClient } from '../../domain/sharedAttachmentsClient';
 import { PulseCardEventAuthContext, PulseCardEventHistoryAdapter } from '../../domain/pulseCardEvents';
 import {
+  buildAvailableYears,
   formatPeriodLabel,
+  getCurrentCalendarYear,
+  isGoalActiveInYear,
   resolveKpiSeriesYearContext,
   summarizeWorkspaceKpiProvenance,
 } from '../../domain/reportingPeriod';
+import { buildNavigationScopeOptions } from '../../domain/scopeNavigation';
 import { BackToBasicWorkLink } from './BasicWorkPage';
 
 const SAFETY_CROSS_SLOTS: Array<number | null> = [
@@ -148,6 +152,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     reviews,
     pulseCards,
     safetyCross,
+    hierarchyData,
     domainSnapshot,
     dailyTier,
     setDailyTier,
@@ -167,6 +172,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     convertToPdcaDecision,
     resolveBlocker,
     reopenBlocker,
+    kpiAnnualSeries,
   } = useWorkspace();
 
   const readOnly = activeRole === 'Auditor';
@@ -444,30 +450,81 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     [pulseCards]
   );
 
-  const activePlanYear = year || activeWorkspace?.year || String(new Date().getFullYear());
+  const activePlanYear = year || activeWorkspace?.year || getCurrentCalendarYear();
   const safetyMonthOptions = useMemo(() => {
     const selectedSafetyYear = /^\d{4}-/.test(safetyMonth) ? safetyMonth.slice(0, 4) : '';
-    return buildSafetyMonthOptions([activePlanYear, selectedSafetyYear], lang);
-  }, [activePlanYear, safetyMonth, lang]);
+    const availableYears = buildAvailableYears({
+      selectedYear: activePlanYear,
+      workspaceYear: activeWorkspace?.year,
+      goals,
+      kpis,
+      plans,
+      safetyCross,
+      extraYears: selectedSafetyYear ? [selectedSafetyYear] : [],
+    });
+    return buildSafetyMonthOptions(availableYears, lang);
+  }, [activePlanYear, activeWorkspace?.year, goals, kpis, plans, safetyCross, safetyMonth, lang]);
 
   // Live KPI strip filtered strictly for active scope & role (never fall back to unrelated KPIs)
   const scopedKpis = useMemo(() => {
     if (scope === 'Organization' && !isLimitedRole(activeRole)) return kpis;
+    const isUnitScoped = scope.startsWith('unit:');
+    const targetUnitId = isUnitScoped ? scope.slice(5) : null;
+
     const linkedIds = new Set(
       goals
-        .filter(
-          (g) =>
-            visibleToRole(g, activeRole) &&
-            (g.level === scope || (scope === ASSIGNED_SITE && g.level.startsWith('Department:')))
-        )
+        .filter((g) => {
+          if (!visibleToRole(g, activeRole)) return false;
+          if (!isGoalActiveInYear(g, activePlanYear)) return false;
+          if (isUnitScoped) {
+            return Boolean(targetUnitId && g.unitId === targetUnitId);
+          }
+          return g.level === scope || (scope === ASSIGNED_SITE && g.level.startsWith('Department:'));
+        })
         .map((g) => g.kpi)
         .filter(Boolean)
     );
+    if (isUnitScoped && targetUnitId) {
+      for (const k of kpis) {
+        if (k.ownerUnitId === targetUnitId) linkedIds.add(k.id);
+        if (
+          k.isSharedAcrossScopes === true &&
+          goals.some((g) => visibleToRole(g, activeRole) && g.kpi === k.id && g.unitId === targetUnitId)
+        ) {
+          linkedIds.add(k.id);
+        }
+      }
+    }
     for (const c of scopedCards) {
       if (c.kpi) linkedIds.add(c.kpi);
     }
     return kpis.filter((k) => linkedIds.has(k.id));
-  }, [kpis, goals, scopedCards, scope, activeRole]);
+  }, [kpis, goals, scopedCards, scope, activeRole, activePlanYear]);
+
+  // Quick Add KPI options strictly bounded to the active scope and allowed unitIds (never leak foreign sites)
+  const quickAddKpis = useMemo(() => {
+    const allowedScopes = kpiAnnualSeries?.enabled ? kpiAnnualSeries.allowedScopes : undefined;
+    if (!Array.isArray(allowedScopes)) return scopedKpis;
+    if (allowedScopes.some((opt) => opt.value === 'Organization') && scope === 'Organization') {
+      return scopedKpis;
+    }
+    const allowedUnitIds = new Set(
+      allowedScopes.filter((opt) => opt.value.startsWith('unit:')).map((opt) => opt.value.slice(5))
+    );
+    return scopedKpis.filter((k) => {
+      if (k.ownerUnitId && allowedUnitIds.has(k.ownerUnitId)) return true;
+      if (k.isSharedAcrossScopes === true) {
+        return goals.some((g) => g.kpi === k.id && Boolean(g.unitId && allowedUnitIds.has(g.unitId)));
+      }
+      return false;
+    });
+  }, [scopedKpis, kpiAnnualSeries?.enabled, kpiAnnualSeries?.allowedScopes, scope, goals]);
+
+  useEffect(() => {
+    if (newKpi && !quickAddKpis.some((k) => k.id === newKpi)) {
+      setNewKpi('');
+    }
+  }, [newKpi, quickAddKpis]);
 
   const kpiProvenanceSummary = useMemo(
     () =>
@@ -488,14 +545,24 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
       const g = init ? goals.find((x) => x.id === init.goal) : undefined;
       if (activeRole === 'Basic user') return t.owner === 'Team Leader';
       if (scope === 'Organization') return true;
+      if (scope.startsWith('unit:')) return !g || g.unitId === scope.slice(5);
       return !g || blockerMatchesScope(g.level, scope);
     });
   }, [tasks, projects, initiatives, goals, activeRole, scope]);
 
-  // Tier 2 Site/Department Scorecard tiles
-  const tier2Scopes = isLimitedRole(activeRole)
-    ? [ASSIGNED_SITE, ASSIGNED_DEPARTMENT]
-    : ALL_SCOPES.filter((s) => s !== 'Organization');
+  // Tier 2 Site/Department Scorecard tiles (full org navigation for leadership; strictly grant-bounded for limited roles)
+  const tier2Scopes = useMemo(() => {
+    const navOptions = buildNavigationScopeOptions({
+      activeRole,
+      hierarchyUnits: hierarchyData?.units,
+      goals,
+      kpis,
+      plans,
+      kpiAnnualSeries,
+      tScope,
+    });
+    return navOptions.filter((opt) => opt.value !== 'Organization').map((opt) => opt.value);
+  }, [activeRole, hierarchyData?.units, goals, kpis, plans, kpiAnnualSeries, tScope]);
 
   const obeyaExceptions = pdcaExceptionQueue(domainSnapshot, scope, true);
   const manualExceptionCount = obeyaExceptions.filter((b) => !b.isAuto).length;
@@ -506,7 +573,9 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     let openPulse = 0;
     let redDays = 0;
     for (const sc of tier2Scopes) {
-      const scGoals = goals.filter((g) => g.level === sc);
+      const scGoals = sc.startsWith('unit:')
+        ? goals.filter((g) => g.unitId === sc.slice(5))
+        : goals.filter((g) => g.level === sc);
       riskKpis += scGoals.filter((g) => {
         const linkedKpi = kpiById(kpis, g.kpi);
         if (!linkedKpi) return false;
@@ -921,7 +990,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
                 className="md:col-span-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
               >
                 <option value="">{t('No KPI link', 'Ingen KPI-koppling')}</option>
-                {kpis.map((k) => (
+                {quickAddKpis.map((k) => (
                   <option key={k.id} value={k.id}>
                     {k.id} · {k.name}
                   </option>
@@ -1419,7 +1488,22 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
                         className="text-left rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 hover:border-teal-500 transition-colors cursor-pointer space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[11px] font-bold text-[var(--muted)]">{k.id}</span>
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="font-mono text-[11px] font-bold text-[var(--muted)]">{k.id}</span>
+                            {k.isSharedAcrossScopes && (
+                              <span
+                                data-testid={`daily-kpi-shared-${k.id}`}
+                                className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                              >
+                                {t('Shared KPI', 'Gemensam KPI')}
+                              </span>
+                            )}
+                            {!k.isSharedAcrossScopes && k.ownerUnitId && (
+                              <span className="font-mono text-[10px] text-[var(--muted)] truncate">
+                                {k.ownerUnitId}
+                              </span>
+                            )}
+                          </div>
                           <StatusBadge label={isNotCurrentYear ? 'Not measured' : st.label} />
                         </div>
                         <div className="text-xs font-bold text-[var(--ink)]">{k.name}</div>

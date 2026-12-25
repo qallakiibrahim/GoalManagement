@@ -331,10 +331,12 @@ test('1. Sentinel KpisPage + ScopeBar + CsvImportPage: uses workspace year 2031,
 
   const m1 = mount(ctx, <KpisPage />, 'sv');
   try {
-    const text = m1.container.textContent || '';
-    assert.match(text, /2031 Bowling Chart/, 'Bowling chart heading must use workspace year 2031');
-    assert.doesNotMatch(text, /2027/, 'KpisPage must not leak hardcoded 2027');
-    assert.match(text, /0 kWh/, 'Numeric 0 actual must render verbatim as 0 kWh');
+    const clone = m1.container.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('select').forEach((sel) => sel.remove());
+    const bodyText = clone.textContent || '';
+    assert.match(bodyText, /2031 Bowling Chart/, 'Bowling chart heading must use workspace year 2031');
+    assert.doesNotMatch(bodyText, /2027/, 'KpisPage must not leak hardcoded 2027');
+    assert.match(bodyText, /0 kWh/, 'Numeric 0 actual must render verbatim as 0 kWh');
   } finally {
     m1.unmount();
   }
@@ -345,7 +347,9 @@ test('1. Sentinel KpisPage + ScopeBar + CsvImportPage: uses workspace year 2031,
     assert.ok(yearSelect, 'ScopeBar year select should render');
     assert.equal(yearSelect.value, '2031', 'ScopeBar must include and select workspace year 2031');
     const yearValues = Array.from(yearSelect.options).map((o) => o.value);
-    assert.ok(!yearValues.includes('2027'), 'ScopeBar on 2031 workspace must not hardcode 2027');
+    const currentYear = String(new Date().getFullYear());
+    assert.ok(yearValues.includes(currentYear), 'ScopeBar must include current calendar year');
+    assert.ok(!yearValues.includes('2029'), 'ScopeBar on 2031 workspace must not hardcode 2027–2029 range');
     assert.ok(yearValues.includes('2031') && yearValues.includes('2032') && yearValues.includes('2033'));
   } finally {
     mScopeBar.unmount();
@@ -617,8 +621,11 @@ test('2. Follow-up Finding (1) Daily Board KPI period truthfulness: Horizon 2029
     );
     assert.ok(safetySelect, 'Safety Cross month selector must exist');
     const optionValues = Array.from(safetySelect.options).map((o) => o.value);
+    const currentYear = String(new Date().getFullYear());
     assert.ok(optionValues.includes('2031-03'), 'Safety Cross options must include workspace year 2031');
-    assert.ok(optionValues.every((v) => !v.startsWith('2027-')), 'Safety Cross options must not hardcode 2027');
+    assert.ok(optionValues.includes(`${currentYear}-03`), 'Safety Cross options must include current calendar year');
+    assert.ok(optionValues.includes('2029-03'), 'Safety Cross options must include year from existing 2029 goal');
+    assert.ok(optionValues.every((v) => !v.startsWith('2034-')), 'Safety Cross options must not fabricate unrelated years');
 
     const emptyPulse = mMaint.container.querySelector('[data-testid="daily-kpi-pulse-empty"]');
     assert.ok(emptyPulse, 'Live KPI Pulse must show empty state when unit scope has no linked KPIs');
@@ -1133,9 +1140,15 @@ test('7. Blank customer workspace has zero leaked seed/demo data on MyFocusPage,
     mFocus.unmount();
   }
 
+  const textWithoutSelectOptions = (root: HTMLElement): string => {
+    const clone = root.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('select').forEach((sel) => sel.remove());
+    return clone.textContent || '';
+  };
+
   const mOverview = mount(blankCtx, <OverviewPage />, 'sv');
   try {
-    const txt = mOverview.container.textContent || '';
+    const txt = textWithoutSelectOptions(mOverview.container);
     assert.doesNotMatch(
       txt,
       /Nordic|2027|Production Manager|Site Manager|K-001|€15,000/,
@@ -1147,7 +1160,7 @@ test('7. Blank customer workspace has zero leaked seed/demo data on MyFocusPage,
 
   const mDaily = mount(blankCtx, <DailyBoardPage />, 'sv');
   try {
-    const txt = mDaily.container.textContent || '';
+    const txt = textWithoutSelectOptions(mDaily.container);
     assert.ok(mDaily.container.querySelector('[data-testid="daily-kpi-pulse-empty"]'), 'Blank DailyBoard shows honest empty KPI pulse');
     assert.doesNotMatch(txt, /Nordic|2027|K-001|€15,000/, 'Blank DailyBoardPage must leak zero seed/demo strings');
   } finally {

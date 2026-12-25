@@ -2269,7 +2269,7 @@ function executeMigrationTransform(
           id: k.id,
           definitionId: defId,
           unitId: unitId || '',
-          year: linkedGoal?.endYear ? `${linkedGoal.year}–${linkedGoal.endYear}` : linkedGoal?.year || '2027',
+          year: linkedGoal?.endYear ? `${linkedGoal.year}–${linkedGoal.endYear}` : linkedGoal?.year || '',
           values,
           targets,
           sourceLegacyKpiId: k.id,

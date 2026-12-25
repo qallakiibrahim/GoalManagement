@@ -352,6 +352,207 @@ Följande är **EJ utfört** och kräver separat uttryckligt godkännande av Ibr
 3. Godkänn aktivering av feature-flagga för specifik staging-/produktionsarbetsyta (t.ex. Nordic Operations) samt separat Firestore-subcollection-adapter i `WorkspaceContext.tsx`.
 4. **Rollback-plan vid skarp drift:** Stäng av feature-flaggan → klienten faller omedelbart tillbaka till helt oförändrade legacy `kpis/{kpiId}`-dokument, medan redan registrerade `series/{year}`-dokument ligger kvar i Firestore (tillfälligt osynliga, noll dataförlust) och återkommer direkt vid återaktivering.
 
+---
 
+## 10. Jarvis oberoende granskning 14.43 — Åtgärdade NO-GO-punkter (isolerat, ej live, 2026-12-25)
 
+Samtliga 4 NO-GO-punkter från Jarvis granskning 14.43 är åtgärdade i den isolerade arbetsversionen utan skarpa Firebase-skrivningar, utan ändring i skarp `/firestore.rules`, utan FAS 9E-aktivering och utan push/deploy/publish.
+
+### Åtgärd (1): Fail-closed enhets-ID-RBAC (regler + klient 100 % konsistenta)
+- **`tests/hierarchy-emulator/firestore.kpi-series.draft.rules` (`isAuthorizedDepartmentKpiWriter`, `authoritativeParentIsShared`):**
+  - Saknat eller icke-booleskt `isSharedAcrossScopes` på föräldra-KPI faller numera **fail-closed till `true`** (delad/begränsad) och nekas för `Department director`. Endast explicit verifierat `isSharedAcrossScopes == false` tillåts för enhetsbunden skrivning.
+  - Etikettjämförelse (`assignedDepartment` / `assignedSite` mot `primaryScope`) är helt borttagen. Kräver numera explicit stabilt `parentKpi.ownerUnitId` (validerat ID) som ingår i medlemmens explicita icke-tomma `assignedUnitIds`-lista + tenant-match (`workspaceId`) + aktiv ej återkallad medlem (`revoked != true`).
+  - Inkommande `isSharedAcrossScopes` på `series/{year}` måste matcha serverns `authoritativeParentIsShared(workspaceId, kpiId)` — förfalskad klientflagga nekas även för Admin.
+- **`src/domain/kpiAnnualSeries.ts` (`analyzeKpiScopeSharing`, `authorizeKpiSeriesAccess`):** Exakt samma fail-closed logik för `ownerUnitId`, `assignedUnitIds`, saknad `isSharedAcrossScopes`, förfalskad klientflagga (`claimedIsSharedAcrossScopes`) och `revoked`.
+- **Negativa tester (`KPI-SER-08` & `EMU-KPI-01`):** Två likanamngivna avdelningar (`Department: Production`) på olika siter (`unit-site-alpha-prod` vs `unit-site-beta-prod`), saknad `isSharedAcrossScopes`, saknad `ownerUnitId`, tom `assignedUnitIds`, falsk klientflagga och `revoked`-medlem.
+
+### Åtgärd (2): Verifierad 12-platsers legacy-kopia + immutable `legacyCopyProvenance` över två användare
+- **`createdOrigin` + separat `legacyCopyProvenance: { copiedFromLegacyKpiId, confirmedByUid, confirmedAt }`:**
+  - På `create` med `sourceType == 'human_confirmed_legacy_copy'` verifierar både utkastreglerna (`matchesTwelveLegacySlots`) och `validateSeriesTransition` att alla 12 inkommande `values` och `targets` matchar föräldra-KPI:ns 12 legacy-platser bit-för-bit (med minst ett uppmätt värde eller mål), att `confirmedByUid == request.auth.uid` och `confirmedAt == request.time`.
+  - På `create` med `direct_entry` / `csv_import` är `legacyCopyProvenance` förbjudet.
+  - På `update` måste `sourceType` vara `'direct_entry'` eller `'csv_import'`, medan `createdOrigin` och `legacyCopyProvenance` är **strikt immutable**. Det gör att Användare B (annan behörig användare) senare kan registrera nya månader utan att ändra eller förfalska Användare A:s ursprungliga bekräftelsemetadata.
+- **Tester (`KPI-SER-09` & `EMU-KPI-02`):** Förfalskad kopia (ändrat värde/mål/bekräftare), smugglad proveniens, försök att ändra proveniens vid update, samt fullt tvåanvändarflöde (Användare A kopierar → Användare B registrerar April).
+
+### Åtgärd (3): Riktigt månadskonfliktskydd (`monthRevisions[0..11]`) + read-validate-write-transaktion
+- **Utkastregler & `validateSeriesTransition`:**
+  - På `create`: `version == 1` och för varje månad `i` (`0..11`) gäller `monthRevisions[i] == (values[i] == null && targets[i] == null ? 0 : 1)`.
+  - På `update`: `version == existing().version + 1`, minst en månad ändrad, varje ändrad månad `i` måste ha `incoming().monthRevisions[i] == existing().monthRevisions[i] + 1`, och varje oförändrad månad `i` måste ha `incoming().monthRevisions[i] == existing().monthRevisions[i]`. En stale klient som försöker skriva en annan månad med äldre värde i en redan uppdaterad månad nekas direkt.
+- **Adapter-transaktion (`IsolatedKpiAnnualSeriesStore.runSeriesTransaction`):** Kör atomisk läs → beräkna → validera (`authorizeKpiSeriesAccess` + `validateSeriesTransition`) → CAS-skrivning.
+- **Tester (`KPI-SER-10` & `EMU-KPI-03`):** Stale writes (samma månad och försök att skriva över annan skribents månad trots uppräknad `version`) samt två samtidiga skribenter (samma månad konflikt vs olika månader säker sammanslagning, inkl. Firestore `runTransaction` i `EMU-KPI-03`).
+
+### Åtgärd (4): Öppningsbar dev-only syntetisk webbläsarförhandsvisning (ej produktion, ej Firestore-backend)
+- **Exakt sökväg (dev-only):** `/kpi-series-test-preview.html` (inläsning via `/tests/kpi-series-preview/previewMain.tsx`).
+  - **AI Studio dev-URL:** `https://ais-dev-5zlghey5arf3lioaro7ajd-91211108491.europe-west2.run.app/kpi-series-test-preview.html` (lokalt `http://127.0.0.1:3000/kpi-series-test-preview.html`).
+  - **Hård isolering:** Importeras aldrig av `index.html`, `src/main.tsx` eller `src/App.tsx`; finns inte i vanliga appmenyn eller i produktionsbygget (`vite build` bygger endast `index.html`); hårt blockerad när `import.meta.env.PROD === true`; **noll** Firebase-importer och **noll** skarpa skrivningar.
+  - **Tydligt förbehåll (testadapter ≠ Firestore-backend):** Förhandsvisningen drivs av den lokala testadaptern (`IsolatedKpiAnnualSeriesStore` över webbläsarens `localStorage` på den syntetiska arbetsytan `synth-kpi-series-sandbox-01`, ej Nordic Operations). Den är **INTE** en live Firebase/Firestore-backend.
+- **Manuell klickchecklista för Jarvis på `/kpi-series-test-preview.html`:**
+  1. Bekräfta gul toppbanner (`DEV-ONLY SYNTHETIC PREVIEW`, `Local Test Adapter — INTE live Firebase/Firestore-backend`) och att `K-SYN-PROD/series/2029` startar tomt (`Ej mätt`) med skrivskyddad legacy-referens (`Jan: 14 st`, `År ej dokumenterat`).
+  2. Som **Site Alpha Prod Director** (`unit-site-alpha-prod`): skriv in `0` för Jan 2029 (eller klicka månadscell i Bowling Chart för modal) → bekräfta `0 st` / `Jan 2029`.
+  3. Växla Strategiår `2029 → 2027` → bekräfta `Workspace-skrivningar vid årsväxling: 0` och att `2027` är tomt; testa valfri **Förhandsgranska & bekräfta kopia** (kryssruta + knapp) eller mata in `12` i Jan 2027.
+  4. Klicka **Ladda om sida (F5)** → växla tillbaka till `2029` → bekräfta att `0 st` i Jan 2029 och `2027`-serien finns kvar oförändrade efter verklig reload.
+  5. Växla Identitet till **Site Beta Prod Director** (`Department: Production`, `unit-site-beta-prod`) → bekräfta skrivskydd på `K-SYN-PROD` (Site Alpha) men skrivbarhet på `K-SYN-BETA-PROD` (Site Beta). Växla till `K-SYN-SHARED` → bekräfta delad-KPI-lås. Växla till **Test Auditor** och **Revoked Admin** → bekräfta skrivskydd / nekad läsning.
+  6. Öppna fliken **CSV Import** under `2029`: testa `K-SYN-PROD,2027-02,4,5` (avvisas `Year mismatch`), `K-SYN-SHARED,2029-02,80,85` som avdelningschef (blockeras) och `K-SYN-PROD,2029-02,0,4` (importeras rent).
+  7. Öppna flikarna **Mål & KPI**, **Mitt fokus**, **Översikt** och **Daglig styrning & Tavelmöte** (testa *Starta tavelmöte*) för `2027` vs `2029`.
+  8. Klicka **Flagga: AV (Rollback till legacy)** → bekräfta återgång till orörda legacy-värden medan `Sparade series-docs (localStorage)` förblir oförändrat; klicka **Flagga: PÅ** → bekräfta att alla sparade årsvärden återkommer.
+
+### Portabelt emulator-testpaket & kvarstående extern blockerare (Java)
+- **Kontrollerat i denna container (utan installation utanför sandbox):** `command -v java` saknar binär (`/usr/lib/jvm` saknas; `firebase` CLI `15.39.0` finns). Verklig Firebase Firestore Emulator kan därför fortsatt **inte** startas inne i AI Studios sandbox-container.
+- **Portabelt testpaket färdigställt för annan Java-värd:** Se `tests/hierarchy-emulator/README-KPI-SERIES.md` med exakta filvägar och skript:
+  - Statisk säkerhetslint (körd och godkänd i denna container): `npx eslint --config eslint.config.mjs tests/hierarchy-emulator/firestore.kpi-series.draft.rules` → **0 fel, 0 varningar (`ESLINT_RULES_OK`)**.
+  - Körning på Java-värd (`EMU-KPI-01`–`EMU-KPI-03`): `npm --prefix tests/hierarchy-emulator run test:kpi-series-rules` (använder offline-projektet `demo-safeqms-kpi-series`, port `127.0.0.1:8089`, noll live Firebase).
+
+### Faktiska verifieringsresultat efter granskning 14.43 (2026-12-25)
+- **Full regression (15 körbara testfiler inkl. alla 186 tidigare + 3 nya `KPI-SER-08/09/10` + lokal bildpilot):** **189 / 189 PASS** (`# tests 189`, `# pass 189`, `# fail 0`, `# skipped 0`, `# cancelled 0`).
+- **Statisk säkerhetslint av utkastregler (`@firebase/eslint-plugin-security-rules`):** **PASS** (0 fel, 0 varningar).
+- **Dev-preview HTTP-kontroll:** `/kpi-series-test-preview.html` och `/tests/kpi-series-preview/previewMain.tsx` svarar `HTTP 200 OK` i dev-servern; ingår ej i `dist/` vid `vite build`.
+- **Skarp `/firestore.rules`:** 100 % orörd.
+- **Produktionsbygge (`vite build` / `compile_applet`):** **PASS** (0 fel; `kpi-series-test-preview.html` ingår ej i `dist/`).
+- **Typkontroll (`tsc --noEmit` / `lint_applet`):** **0 fel** i `src/`, `tests/kpi-series-preview/previewMain.tsx` och samtliga 15 körbara testfiler (endast de 4 förbefintliga `@firebase/rules-unit-testing`-felen i de två emulator-endast-filerna `hierarchy.integration.test.tsx` och `hierarchy.realviews.test.tsx`).
+
+---
+
+## 11. Åtgärder efter Jarvis webbläsarverifiering 15.00 (2026-12-25)
+
+Samtliga 5 fynd/leveranser är åtgärdade i arbetsversionen utan att röra skarp `/firestore.rules`, Nordic Operations, live Firebase, auto-kopiering eller FAS 9E.
+
+### (a) Enhets-ID-isolering vid läsning, dynamiska scopes (inget hårdkodat `Uppsala`) & total `revoked`-spärr
+- **`src/domain/kpiAnnualSeries.ts`:** `KPI_UNIT_SCOPE_PREFIX` (`unit:`), `KpiUnitScopeOption`, `authorizeWorkspaceRead`, `canPrincipalReadGoal`, `canPrincipalReadKpi`, `matchesUnitOrLegacyScope`, `buildAllowedUnitScopeOptions` samt skärpt `authorizeKpiSeriesAccess(action: 'read')`.
+- **`src/domain/kpiAnnualSeriesSandboxAdapter.ts`:** `revoked` eller obehörig användare får **0 mål, 0 legacy-KPI:er, 0 godkännanden, 0 planer**, `allowedScopes: []` och explicit `accessDeniedReason` (inga legacy-värden `[14, 13, 12]` läcker). Enhetsbundna roller ser **enbart** KPI:er med beviljat `ownerUnitId` eller uttryckligt delade (`isSharedAcrossScopes == true`) kopplade till deras `unitId` — `Site Alpha Production` och `Site Beta Production` är strikt åtskilda på alla läs- och skrivvyer. `Organization`-scope visas enbart för org-vida roller.
+- **`src/components/ui/ScopeBar.tsx`, `DailyBoardPage.tsx`, `BoardMeetingPanel.tsx`, `boardMeetingViewModel.ts`, `GoalsKpisHubPage.tsx`, `PerformancePages.tsx`, `syncEngine.ts`:** Stöder `unit:<unitId>`-filtrering genomgående, använder dynamiska `kpiAnnualSeries.allowedScopes` (inget hårdkodat `Uppsala`/`Falkenberg` i enhetsläget), visar `Gemensam KPI`/`Shared KPI`-bricka och `ownerUnitId`-etikett på KPI-kort.
+- **`tests/kpi-series-preview/previewMain.tsx`:** Tar scope-val direkt från `ctx.kpiAnnualSeries.allowedScopes` och visar explicit **`Åtkomst nekad / Access denied`** (`data-testid="preview-access-denied"`) utan någon KPI-/legacy-data för `Revoked Admin`.
+- **`tests/hierarchy-emulator/firestore.kpi-series.draft.rules`:** Lade till `canReadKpiDocData` och `canReadParentKpi` så att `allow get, list` på både `kpis/{kpiId}` och `series/{seriesYear}` nekar `revoked`, fel tenant och kors-site-läsning (t.ex. `Site Alpha Prod Director` nekad läsning av `K-BETA-PROD` och dess serier).
+
+### (b) Ärlig periodmismatch-text (2027-mål i 2029) & Jan-vs-Feb-status i Snabbinmatning
+- **`src/domain/reportingPeriod.ts` (`evaluateGoalKpiComparison`):** Separerade `kpiSeriesDiffersFromPlanYear` från `goalYearDiffersFromPlanYear`. Ett `2027`-årsmål visat i strategiår `2029` när KPI:n har verkliga `2029`-mätningar säger numera *"Historiskt årsmål 2027 — ej jämförbart i 2029 (KPI-mätningar för 2029 visas separat)"* i stället för *"inga uppmätta värden för 2029"*.
+- **`src/components/pages/GoalsKpisHubPage.tsx` + `src/domain/syncEngine.ts` (`computeKpiMonthStatus`):** Snabbinmatning utvärderar nu status för **vald månad** (`Status (Jan)`), inte senaste bedömda månad. För `Jan 2029` (`actual: 0`, `target: null`) visas `Ej mätt` + `Mål saknas (Jan 2029)` och diskret `Senast bedömd: Feb 2029` — aldrig `I fas` lånat från februari.
+
+### (c) Y-axel för icke-negativa antalsserier (`PerformancePages.tsx`)
+- **`src/domain/kpiChartAxis.ts` (`computeKpiChartYAxis`):** Bottnar Y-axeln på `0` med rena heltalsticks (t.ex. `[0, 1, 2, 3, 4]` för `0..4 st`, aldrig `-2` eller decimaler) för tomma, noll- och positiva heltalsserier i antalsenheter (`st`, `pcs`, `antal`, `count`, `defects`, `incidents`). Äkta negativa värden (`< 0`) klipps **aldrig** bort utan behålls fullt synliga under `0`.
+- Kopplad i Bowling Chart SVG i `src/components/pages/PerformancePages.tsx` med `data-testid="kpi-chart-ytick"`.
+
+### (d) Riktig Firestore-årsserieadapter i ordinarie appkod (bakom 5-vägs fail-closed-flagga, AV som default)
+- **`src/domain/kpiAnnualSeriesFirestoreAdapter.ts`:** `FirestoreKpiAnnualSeriesAdapter` implementerar `workspaces/{workspaceId}/kpis/{kpiId}/series/{year}` med riktig `runTransaction` + `serverTimestamp()`, oförändrade legacy-föräldradokument, verifierad legacy-kopia, atomisk CSV-batch och `monthRevisions[0..11]`-konfliktskydd.
+- **5-vägs fail-closed-gate (`isKpiAnnualSeriesFirestoreAdapterAllowed`):** Aktiveras **endast** när samtliga 5 villkor är sanna: (1) ej produktionsbygge (`!PROD`), (2) opt-in-flagga `VITE_ENABLE_KPI_ANNUAL_SERIES_FIRESTORE_EMULATOR === 'true'` / `SAFEQMS_ENABLE_KPI_ANNUAL_SERIES_FIRESTORE_EMULATOR === '1'` (AV som default), (3) ansluten till lokal loopback-emulator (`localhost` / `127.0.0.1` / `[::1]`), (4) offline `demo-*`-projekt-ID, (5) syntetiskt arbetsyte-ID som börjar med `synth-kpi-series-`.
+- **`src/context/WorkspaceContext.tsx`:** Kopplad utan någon aktivering mot live Firebase eller Nordic Operations. **Rollback:** slå av flaggan → appen läser direkt orörda legacy-KPI:er igen medan eventuella sparade `series/{year}`-dokument bevaras oskadda i Firestore.
+- **Integrationsplan för ev. senare skarp drift (kräver separat godkännande av Ibbe):** (1) Kör `npm --prefix tests/hierarchy-emulator run test:kpi-series-all` grönt på Java 21-värd; (2) granska och slå ihop `firestore.kpi-series.draft.rules` i skarp `/firestore.rules` först efter godkännande; (3) utvidga gate från `demo-*` + `synth-kpi-series-*` via separat explicit produktionsflagga per arbetsyta.
+
+### (e) Självbärande portabelt emulator-testpaket (pin-låsta beroenden, ingen global Firebase CLI)
+- **`tests/hierarchy-emulator/package.json`:** Exakt pin-låsta `devDependencies`: `firebase-tools@16.0.1`, `@firebase/rules-unit-testing@5.0.2`, `firebase@12.19.0`, `tsx@4.23.15`, `jsdom@26.1.0`, `eslint@10.15.0`, `@firebase/eslint-plugin-security-rules@0.0.2`. Alla skript använder lokal `npx --no-install firebase` (ingen global CLI krävs).
+- **Komplett fillista:** se `tests/hierarchy-emulator/README-KPI-SERIES.md`.
+- **Körkommandon på Java 21-värd (från reporoten):**
+  ```bash
+  npm --prefix tests/hierarchy-emulator install
+  npm --prefix tests/hierarchy-emulator run test:kpi-series-all
+  ```
+
+### Ärlig verifieringsstatus (Emulator vs Statisk lint vs Lokal/jsdom-simulering)
+- **Kört och verifierat i AI Studio-containern (ingen Java tillgänglig):**
+  - Statisk säkerhetslint av `tests/hierarchy-emulator/firestore.kpi-series.draft.rules` (`@firebase/eslint-plugin-security-rules`): **PASS** (0 fel, 0 varningar).
+  - Full lokal/jsdom-regressionssvit (15 testfiler inkl. nya `KPI-SER-11`–`KPI-SER-14` och lokal bildpilot): **193 / 193 PASS** (`fail 0`, `skipped 0`, `cancelled 0`).
+  - Produktionsbygge (`vite build` / `compile_applet`): **PASS**; typkontroll (`tsc --noEmit` / `lint_applet`): **0 fel**.
+  - Skarp `/firestore.rules`: **100 % orörd** (`match /series/{seriesYear}` = 0); `/kpi-series-test-preview.html` svarar `HTTP 200` i dev-servern och ingår **ej** i `dist/`.
+- **EJ kört i verklig Firestore Emulator inne i AI Studio (extern Java-blockerare):**
+  - `EMU-KPI-01`–`EMU-KPI-03` (`kpiAnnualSeries.rules.test.mjs`) och `EMU-INT-01`–`EMU-INT-04` (`kpiAnnualSeries.firestore.integration.test.mjs`) kräver Java 17/21 och är redo att köras rakt av på Jarvis Java 21-värd utan global Firebase CLI.
+
+---
+
+## 12. P0-optimering av Firestore-utkastregler efter verkligt emulatortest (1000-uttrycksgräns)
+
+### Rotorsak (rapporterat av Jarvis på Java 21 / Firestore Emulator v1.22.0 / SDK 12.19.0 / rules-unit-testing 5.0.2)
+- `EMU-KPI-01`, `EMU-KPI-02`, `EMU-KPI-03`: **0/3 godkända** på tidigare version av `tests/hierarchy-emulator/firestore.kpi-series.draft.rules` med `PERMISSION_DENIED: maximum of 1000 expressions to evaluate has been reached` vid `create` (tidigare L408) och `update` (tidigare L435).
+- **Exakt rotorsak:** I Firestore Security Rules v2 memoiseras inte funktionsanrop. Tidigare regler anropade `wsData()`, `wsExists()`, `memberData()`, `memberExists()`, `isActiveMemberRecord()`, `isWsMember()`, `wsRole()` och `parentKpiData()` upprepade gånger — bland annat `parentKpiData(...).values/targets` **24 gånger** inne i `matchesTwelveLegacySlots` samt upprepade `incoming()`/`existing()` och separata 12-slots-passager.
+
+### Exakta ändringar i `tests/hierarchy-emulator/firestore.kpi-series.draft.rules` (inga tester ändrade, skarp `/firestore.rules` orörd)
+1. **Engångshämtning och parameterbindning:** `getDocOrNull(path)` hämtar `workspace`, `member` och föräldra-`kpi` **en gång** vid `match`-gränsen och skickar in dem som bundna parametrar till `canCreateSeries`, `canUpdateSeries`, `canReadKpiDoc` och `isMemberOf`.
+2. **Enkelpassagerad RBAC med `let`-memoisering (max 7 `let` per funktion, gräns 10):** `canWriteParentKpi` och `canReadKpiDoc` beräknar `notRevoked`, `active`, `isOwner`, `isActiveInWs`, `isLead` och `isDept` exakt en gång. Totalt 30 funktioner, högsta antal `let` = 7.
+3. **Eliminerade redundanta 12-slots-passager:**
+   - `create` (`direct_entry` / `csv_import`): `isValidCreateDirect12` + `okDirectSlot` validerar `values[i]`, `targets[i]` och `monthRevisions[i]` (inkl. `is int`) i **ett enda** 12-slots-pass med tidigt uthopp för tomma månader (`r == 0`).
+   - `create` (`human_confirmed_legacy_copy`): `matchesLegacyTwelve` använder snabbväg `a == l.concat(padNulls(12 - n))` + `isValidPrefixNumbers(l, n)` (faller tillbaka till `matchesLegacySlots12` för smutsiga icke-numeriska eller >12 legacy-listor). `isValidCreateCopyRevs12` har generell kortlista-snabbväg för `m <= 3` (1–3 månader) samt 12-månadersgren och använder `r != [0,...,0]` i stället för `hasAnyNonNullTwelve`.
+   - `create` nyckelkontroll: `keys.hasAll(required19) && keys.size() == (isCopy ? 20 : 19)` (matematiskt ekvivalent med `hasOnly`, eliminerar upprepad 20-elementlista).
+   - `update`: `diff(old).affectedKeys().hasOnly([...9 muterbara fält...])` låser automatiskt samtliga oföränderliga fält (inkl. `createdOrigin`, `legacyCopyProvenance`, `ownerUid`, `memberUids`, `direction`, `isSharedAcrossScopes`, `id`, `year`, `workspaceId`, `kpiId`, `createdAt`) och anropar `isValidUpdateOne12` när endast en array ändrats (`values`-only / `targets`-only) eller `isValidUpdateBoth12` när båda ändrats.
+4. **Samtliga säkerhetskrav bevarade:** default deny, `email_verified == true`, `revoked`-spärr även för `ownerUid`, tenant- och stabil `ownerUnitId`-isolering, fail-closed saknad `isSharedAcrossScopes`, exakt 12-slots legacy-kopieverifiering, oföränderlig `legacyCopyProvenance`, per-månads `monthRevisions[0..11]`-konfliktskydd, `allow delete: if false` på både `kpis` och `series`.
+
+### Konservativ AST-uttrycksanalys i container (ingen Java tillgänglig i AI Studio)
+Mätt med egen AST-evaluerare över de faktiska funktionskropparna (`OpsOnly` = operatorer/anrop/index/member/list/ternary; `AllAST` = samtliga AST-noder inkl. identifierare och literaler, plus 45/25 i path-overhead):
+- `CREATE Dept sparse (Jan=0, tgt=5)`: **406 ops / 800 AllAST**
+- `CREATE Dept ALL-12 non-null`: **472 ops / 932 AllAST**
+- `CREATE Admin shared=true`: **342 ops / 686 AllAST**
+- `CREATE Legacy Copy (1 / 2 / 3 items)`: **460 / 471 / 490 ops** (**896 / 921 / 962 AllAST**)
+- `UPDATE 1-month value-only`: **352 ops / 703 AllAST**
+- `UPDATE User B on Admin legacy copy`: **352 ops / 703 AllAST**
+- `READ Dept own KPI`: **97 ops / 175 AllAST**
+- `READ Revoked Owner (denied)`: **66 ops / 118 AllAST**
+- **Ärlig flagga för extrema full-12-kantfall:** Om en verklig emulator även räknar `ident`/`lit` strikt 1:1 ligger extrema kantfall som `CREATE Legacy Copy (12 smutsiga strängar)` (~677 ops / 1424 AllAST), `CREATE Legacy Copy (12 numeriska)` (~588 ops / 1171 AllAST) eller `UPDATE ALL-12 values + ALL-12 targets` (~533 ops / 1100 AllAST) över eller nära 1000. **Minimalt strukturalternativ om verklig emulator någon gång kräver full-12-marginal:** lagra per-månadsdokument under `series/{year}/months/{01..12}` (`{ actual, target, rev, updatedAt, updatedByUid }`) så att varje månadsregistrering valideras i **O(1)** (~150 uttryck oavsett antal månader) med oförändrad RBAC/proveniens.
+
+### Verifieringsstatus (efter P0-optimering)
+- **Verifierat i AI Studio-containern:**
+  - `npx eslint --config eslint.config.mjs tests/hierarchy-emulator/firestore.kpi-series.draft.rules`: **PASS** (`ESLINT_RULES_OK`, 0 fel, 0 varningar).
+  - AST-logik/säkerhetsverifiering mot optimerade funktioner (inkl. `m <= 3`, `m = 5`, `m = 11`, `m = 12`, smutsiga strängar, förfalskad kopia, stale revision, revoked owner, kors-site): **27/27 PASS** (+ 3/3 extra `m = 1/2/3`-kontroller PASS).
+  - Full regressionssvit (15 testfiler): **193 / 193 PASS** (`fail 0`, `skipped 0`, `cancelled 0`).
+  - Produktionsbygge (`compile_applet`): **PASS**.
+  - Typkontroll (`tsc --noEmit` med emulator-deps länkade): **0 fel (`TSC_ZERO_ERRORS`)**.
+  - Obs: fristående `lint_applet` utan installerat `tests/hierarchy-emulator/node_modules` rapporterar enbart de 4 förbefintliga `TS2307`/`TS7006`-träffarna på `@firebase/rules-unit-testing` i `hierarchy.integration.test.tsx` och `hierarchy.realviews.test.tsx` (0 fel i `src/`).
+  - Skarp `/firestore.rules`: **100 % orörd** (`match /series/{seriesYear}` = 0).
+- **Återstår på Java 21-värd (Jarvis):**
+  - Verklig omkörning av emulator-regel- och integrationstester:
+    ```bash
+    npm --prefix tests/hierarchy-emulator run test:kpi-series-all
+    ```
+
+---
+
+## 13. Riktad adapterrättning & additivt O(1)-månadslagringsförslag (bakom avstängd flagga)
+
+### Avgränsning (följs 100 %)
+- **Endast berörda filer:** KPI-lagringens adapter och separata Firestore-utkastregler (samt fristående emulatortest och denna rapport).
+- **Orörda delar:** UI, `src/components/*`, `src/context/*`, `src/domain/kpiAnnualSeries.ts`, X-matris, Catchball, Daily Board, A3/PDCA, lokal bildlagring, roller, historik, Nordic Operations, skarp `/firestore.rules`, publicering, migrering samt samtliga befintliga tester (`kpiAnnualSeries.rules.test.mjs`, `kpiAnnualSeries.firestore.integration.test.mjs`).
+- **Paus före arkitekturändring:** Den nya månadslagringen är helt fristående och **ej** inkopplad i appen eller schemat. Inga ändringar görs i live-app förrän efter Jarvis emulatorkörning och uttryckligt godkännande.
+
+### Rättningar i befintlig isolerad årsserie-adapter & utkastregel
+1. **`src/domain/kpiAnnualSeriesFirestoreAdapter.ts`:**
+   - `upsertMonth` och `commitCsvBatch` skickar nu **minimala `tx.update(...)`-payloads** med endast ändrade fält (`values` bara om ändrad, `targets` bara om ändrad, plus `sourceType`, `sourceLabel`, `sourceUpdated`, `version`, `monthRevisions`, `updatedAt`, `updatedByUid`). Oföränderliga fält (`createdAt`, `legacyCopyProvenance`, `ownerUid`, `memberUids`, m.fl.) skickas aldrig om, i 1:1-paritet med `diff(old).affectedKeys().hasOnly(...)`.
+   - `confirmCopyLegacyToYear` härleder `isSharedAcrossScopes` fail-closed direkt från transaktionens `parentData.isSharedAcrossScopes` (`typeof ... === 'boolean' ? ... : true`).
+   - Borttagna oanvända `rawPrevData`-deklarationer i `upsertMonth` och `commitCsvBatch`.
+2. **`tests/hierarchy-emulator/firestore.kpi-series.draft.rules`:**
+   - `matchesLegacyTwelve` jämför `n == 12 && a == l && isValidTwelveNums(l)` direkt (hoppar över `padNulls(0)` + `concat([])`).
+   - Dokumenterat i filhuvudet att monolitisk 12-slotsstruktur fortfarande har en matematisk 1000-uttrycksgräns i Rules v2 (saknar loopar/slicing) för extrema full-12-operationer:
+     - `CREATE Dept sparse 1-mo`: **381 ops / 727 AllAST**
+     - `CREATE Legacy Copy short-3`: **504 ops / 942 AllAST**
+     - `UPDATE 1-month`: **327 ops / 636 AllAST**
+     - `CREATE Legacy Copy 12-numeric`: **578 ops / 1089 AllAST** *(över 1000 om emulator räknar alla AST-noder)*
+     - `CREATE Legacy Copy 12-dirty`: **679 ops / 1366 AllAST** *(över 1000)*
+
+### Additivt förslag (fristående, AV som default): per-månadslagring i O(1)
+- **Additiv sökväg:** `workspaces/{workspaceId}/kpis/{kpiId}/series/{seriesYear}/months/{monthKey}` (`monthKey` strikt `'01'..'12'`). Befintliga `kpis/{kpiId}` och `series/{seriesYear}` ändras aldrig.
+- **Nya fristående filer (ej importerade i appen):**
+  1. `tests/hierarchy-emulator/firestore.kpi-months.draft.rules` — O(1) per-månadsregler med **samtliga säkerhetskrav oförändrade** (default deny, `email_verified`, `revoked`-spärr även för `ownerUid`, tenant- och `ownerUnitId`-RBAC, fail-closed saknad `isSharedAcrossScopes`, exakt enskild legacy-slotverifiering via `monthKeyToIndex` + `legacySlotOrNull`, oföränderlig `createdOrigin` + `legacyCopyProvenance`, strikt `monthRevision` `+1`, `0 !== null`, `allow delete: if false`).
+  2. `src/domain/kpiMonthlyStorageFirestoreAdapter.ts` — Hårdstängd bakom egen 5-vägs fail-closed-flagga (`VITE_ENABLE_KPI_MONTHLY_STORAGE_EMULATOR === 'true'` / `SAFEQMS_ENABLE_KPI_MONTHLY_STORAGE_EMULATOR === '1'`, ej prod, loopback-emulator, `demo-*`, `synth-kpi-series-*`). Noll import av `src/lib/firebase.ts` eller `firebase-applet-config.json`. Projicerar tillbaka till befintlig `KpiAnnualSeriesDoc`. Innehåller även sammanslagning av dubbletter `(kpiId, monthIndex)` i `commitCsvBatch` så en transaktion aldrig dubbelskriver samma månadsdokument.
+  3. `tests/hierarchy-emulator/kpiMonthlyStorage.rules.test.mjs` — `EMU-MON-01` (unit-ID RBAC, fail-closed, revoked, auditor read-only, delete denied, `0 !== null`), `EMU-MON-02` (full 12-månaders smutsig legacy-kopiebatch + förfalskad kopia nekas + oföränderlig proveniens vid tvåanvändaruppdatering), `EMU-MON-03` (full 12-månaders samtidig `actual`+`target`-batch + stale `monthRevision` + `runTransaction`).
+- **Uppmätt AST-budget för `firestore.kpi-months.draft.rules` (validator, exkl. match-vakt):**
+  - Max antal `let` per funktion: **7** (gräns 10).
+  - Högsta uppmätta fall (smutsig legacy-kopia, slot 0): **262 ops / 488 AllAST** (~550–600 inkl. match-vakter — >40 % marginal under 1000 oavsett om transaktionen skriver 1 eller 12 månader).
+  - Normal `UPDATE` (Användare B bevarar Användare A:s proveniens): **184 ops / 326 AllAST**.
+  - Normal `READ` (revisor): **72 ops / 128 AllAST**.
+
+### Verifieringsstatus (Container vs Verklig Java 21-emulator)
+- **Verifierat i AI Studio-containern:**
+  - ESLint (`@firebase/eslint-plugin-security-rules`) på **båda** utkastreglerna (`firestore.kpi-series.draft.rules` + `firestore.kpi-months.draft.rules`): **PASS** (`ESLINT_FINAL_OK`, 0 fel, 0 varningar).
+  - AST-uttrycks- och logikverifiering: `firestore.kpi-months.draft.rules` **22/22 PASS** (max AST **488**), `firestore.kpi-series.draft.rules` **6/6 PASS** (inkl. ny `n == 12`-snabbväg + förfalskad 12-slot nekas).
+  - 5-vägs fail-closed-gate-röktest (`isKpiMonthlyStorageAdapterAllowed` + `monthIndexToKey`): **PASS** (`MONTHLY_GATE_SMOKE_OK`).
+  - Full regressionssvit (15 filer): **193 / 193 PASS** (`fail 0`, `skipped 0`, `cancelled 0`).
+  - Produktionsbygge (`compile_applet`): **PASS**.
+  - Typkontroll (`tsc --noEmit` med emulator-deps länkade): **0 fel (`TSC_ZERO_ERRORS`)**.
+  - Fristående `lint_applet` utan `tests/hierarchy-emulator/node_modules`: endast de 4 förbefintliga `TS2307`/`TS7006`-träffarna på `@firebase/rules-unit-testing` i `hierarchy.integration.test.tsx` och `hierarchy.realviews.test.tsx` (0 fel i `src/`).
+  - Skarp `/firestore.rules`: **100 % orörd** (`match /series/{seriesYear}` = 0, `match /months/{monthKey}` = 0).
+- **Återstår på Java 21-värd (Jarvis — ingen Java tillgänglig i AI Studio):**
+  ```bash
+  # Befintliga årsserie-regel- och integrationstester:
+  npm --prefix tests/hierarchy-emulator run test:kpi-series-all
+
+  # Nytt fristående O(1) månadslagringsförslag:
+  npx --prefix tests/hierarchy-emulator firebase emulators:exec \
+    --config tests/hierarchy-emulator/firebase.kpi-series.emulator.json \
+    --project demo-safeqms-kpi-series --only firestore \
+    "node --test tests/hierarchy-emulator/kpiMonthlyStorage.rules.test.mjs"
+  ```
 

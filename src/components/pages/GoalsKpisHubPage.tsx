@@ -19,6 +19,7 @@ import {
   useWorkspace,
 } from '../../context/WorkspaceDataContext';
 import {
+  computeKpiMonthStatus,
   computeKpiStatus,
   isLimitedRole,
   roleCan,
@@ -45,6 +46,8 @@ import {
   formatGoalPeriodLabel,
   formatMonthName,
   getKpiPeriodSummary,
+  isGoalActiveInYear,
+  isKpiActiveInYear,
   resolveKpiSeriesYearContext,
   resolveSeriesAnnualTargetContext,
   summarizeWorkspaceKpiProvenance,
@@ -1132,8 +1135,26 @@ const FullGoalsKpisHubPage: React.FC = () => {
   const canWriteCsv = roleCan(activeRole, 'kpiWrite', { id: 'K-002' }, { goals, initiatives });
 
   const scopedGoals = useMemo(() => {
+    const visible = goals.filter((g) => visibleToRole(g, activeRole) && isGoalActiveInYear(g, year));
+    if (scope === 'Organization') return visible;
+    if (scope.startsWith('unit:')) {
+      const targetUnitId = scope.slice(5);
+      return visible.filter((g) => g.unitId === targetUnitId);
+    }
+    return visible.filter(
+      (g) =>
+        g.level === scope ||
+        (scope.startsWith('Site:') && xm4Ancestors(goals, g).some((a) => a.level === scope))
+    );
+  }, [goals, scope, activeRole, year]);
+
+  const scopedGoalsAllYears = useMemo(() => {
     const visible = goals.filter((g) => visibleToRole(g, activeRole));
     if (scope === 'Organization') return visible;
+    if (scope.startsWith('unit:')) {
+      const targetUnitId = scope.slice(5);
+      return visible.filter((g) => g.unitId === targetUnitId);
+    }
     return visible.filter(
       (g) =>
         g.level === scope ||
@@ -1141,13 +1162,19 @@ const FullGoalsKpisHubPage: React.FC = () => {
     );
   }, [goals, scope, activeRole]);
 
-  const scopedKpis = useMemo(() => {
+  const { scopedKpis, outsideYearKpis } = useMemo(() => {
     let list = kpis;
     if (scope !== 'Organization') {
-      const ids = new Set(scopedGoals.map((g) => g.kpi).filter(Boolean));
+      const ids = new Set(scopedGoalsAllYears.map((g) => g.kpi).filter(Boolean));
+      if (scope.startsWith('unit:')) {
+        const targetUnitId = scope.slice(5);
+        for (const k of kpis) {
+          if (k.ownerUnitId === targetUnitId) ids.add(k.id);
+        }
+      }
       list = kpis.filter((k) => ids.has(k.id));
     } else if (activeRole === 'Department director' || activeRole === 'Basic user' || activeRole === 'Auditor') {
-      const ids = new Set(scopedGoals.map((g) => g.kpi).filter(Boolean));
+      const ids = new Set(scopedGoalsAllYears.map((g) => g.kpi).filter(Boolean));
       const filtered = kpis.filter((k) => ids.has(k.id));
       list = filtered.length ? filtered : kpis;
     }
@@ -1161,8 +1188,25 @@ const FullGoalsKpisHubPage: React.FC = () => {
           (k.source || '').toLowerCase().includes(q)
       );
     }
-    return list;
-  }, [kpis, scopedGoals, scope, activeRole, searchQuery]);
+
+    const active: KpiMetric[] = [];
+    const outside: KpiMetric[] = [];
+    for (const k of list) {
+      if (
+        isKpiActiveInYear({
+          kpi: k,
+          activeGoals: scopedGoals,
+          allGoals: scopedGoalsAllYears,
+          selectedYear: year,
+        })
+      ) {
+        active.push(k);
+      } else {
+        outside.push(k);
+      }
+    }
+    return { scopedKpis: active, outsideYearKpis: outside };
+  }, [kpis, scopedGoals, scopedGoalsAllYears, scope, activeRole, searchQuery, year]);
 
   const stats = useMemo(() => {
     let onTrack = 0;
@@ -1181,9 +1225,9 @@ const FullGoalsKpisHubPage: React.FC = () => {
         missingSelectedMonth++;
         continue;
       }
-      const st = computeKpiStatus(k);
-      if (st.label === 'On track') onTrack++;
-      else if (st.label === 'At risk' || st.label === 'Off track') attention++;
+      const monthSt = computeKpiMonthStatus(k, selectedMonth);
+      if (monthSt.label === 'On track') onTrack++;
+      else if (monthSt.label === 'At risk' || monthSt.label === 'Off track') attention++;
       const mVal = k.values[selectedMonth];
       if (mVal === null || mVal === undefined) missingSelectedMonth++;
     }
@@ -1317,7 +1361,7 @@ const FullGoalsKpisHubPage: React.FC = () => {
       {view === 'quick' && (
         <div className="space-y-5">
           <ScopeBar
-            showYear={false}
+            showYear={true}
             rightContent={
               <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
                 <span>
@@ -1405,15 +1449,25 @@ const FullGoalsKpisHubPage: React.FC = () => {
           {scopedKpis.length === 0 ? (
             <Card className="p-8 text-center space-y-3">
               <p className="text-sm font-semibold text-[var(--ink)]">
-                {t('No KPIs found in this scope.', 'Inga KPI:er hittades för vald omfattning.')}
+                {outsideYearKpis.length > 0
+                  ? t(
+                      `No active KPIs for ${year} in this scope.`,
+                      `Inga aktiva KPI:er för ${year} i vald omfattning.`
+                    )
+                  : t('No KPIs found in this scope.', 'Inga KPI:er hittades för vald omfattning.')}
               </p>
               <p className="text-xs text-[var(--muted)]">
-                {t(
-                  'Create a Goal + KPI package in one step to start tracking monthly results.',
-                  'Skapa ett Mål + KPI-paket i ett enda steg för att börja följa månadsresultat.'
-                )}
+                {outsideYearKpis.length > 0
+                  ? t(
+                      `Other-year KPIs are shown read-only below under History.`,
+                      `KPI:er från övriga år visas skrivskyddade nedan under Historik.`
+                    )
+                  : t(
+                      'Create a Goal + KPI package in one step to start tracking monthly results.',
+                      'Skapa ett Mål + KPI-paket i ett enda steg för att börja följa månadsresultat.'
+                    )}
               </p>
-              {canCreateGoal && (
+              {canCreateGoal && outsideYearKpis.length === 0 && (
                 <button
                   type="button"
                   onClick={openQuickCreate}
@@ -1437,13 +1491,16 @@ const FullGoalsKpisHubPage: React.FC = () => {
                       <th className="px-4 py-2.5 font-semibold">
                         {t('Actual', 'Utfall')} ({tMonth(selectedMonth)})
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">{t('Latest Status', 'Aktuell status')}</th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        {t('Status', 'Status')} ({tMonth(selectedMonth)})
+                      </th>
                       <th className="px-4 py-2.5 font-semibold text-right">{t('Details', 'Detaljer')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
                     {scopedKpis.map((k) => {
-                      const st = computeKpiStatus(k);
+                      const latestSt = computeKpiStatus(k);
+                      const monthSt = computeKpiMonthStatus(k, selectedMonth);
                       const kCtx = resolveKpiSeriesYearContext({
                         kpi: k,
                         selectedYear: year,
@@ -1547,8 +1604,25 @@ const FullGoalsKpisHubPage: React.FC = () => {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <StatusBadge label={kCtx.provenance !== 'explicit_match' ? 'Not measured' : st.label} />
+                          <td className="px-4 py-3 whitespace-nowrap" data-testid={`quick-entry-status-${k.id}`}>
+                            <div className="space-y-0.5">
+                              <StatusBadge label={kCtx.provenance !== 'explicit_match' ? 'Not measured' : monthSt.label} />
+                              {kCtx.provenance === 'explicit_match' && monthSt.missingReason === 'no_target' && (
+                                <div className="text-[10px] text-[var(--muted)]">
+                                  {t('Target missing', 'Mål saknas')} ({tMonth(selectedMonth)} {kCtx.sourceYear || year})
+                                </div>
+                              )}
+                              {kCtx.provenance === 'explicit_match' &&
+                                monthSt.label === 'Not measured' &&
+                                latestSt.month !== undefined &&
+                                latestSt.month !== selectedMonth &&
+                                latestSt.actual !== undefined &&
+                                latestSt.target !== undefined && (
+                                  <div className="text-[10px] text-[var(--muted)]">
+                                    {t('Latest evaluated', 'Senast bedömd')}: {tMonth(latestSt.month)} {kCtx.sourceYear || year}
+                                  </div>
+                                )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button
@@ -1557,6 +1631,65 @@ const FullGoalsKpisHubPage: React.FC = () => {
                               className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
                             >
                               <span>{t('Chart', 'Graf')}</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+
+          {outsideYearKpis.length > 0 && (
+            <Card data-testid="quick-entry-history-kpis" className="overflow-hidden border-[var(--border)]">
+              <div className="bg-[var(--surface-subtle)]/60 border-b border-[var(--border)] px-4 py-2.5 text-xs font-semibold text-[var(--muted)]">
+                {t(
+                  `History & other years (${outsideYearKpis.length} KPIs not active in ${year})`,
+                  `Historik & övriga år (${outsideYearKpis.length} KPI:er ej aktiva i ${year})`
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {outsideYearKpis.map((k) => {
+                      const kCtx = resolveKpiSeriesYearContext({
+                        kpi: k,
+                        selectedYear: year,
+                        workspaceBaseYear: activeWorkspace?.year,
+                        linkedGoals: goals.filter((g) => g.kpi === k.id),
+                        plans,
+                        lang,
+                      });
+                      const mActual = k.values[selectedMonth];
+                      return (
+                        <tr key={k.id} className="bg-[var(--surface)]/60">
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold text-[var(--ink)]">
+                              <span className="font-mono text-[var(--muted)] mr-1.5">{k.id}</span>
+                              {k.name}
+                            </div>
+                            <div className="text-[11px] text-[var(--muted)]">
+                              <span className="font-mono">{kCtx.seriesYearLabel}</span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums text-[var(--muted)]">
+                            {t('Not measured', 'Ej mätt')} ({year})
+                            {mActual !== null && mActual !== undefined && (
+                              <span className="ml-2 text-[11px]">
+                                ({kCtx.seriesYearLabel}: {mActual} {k.unit})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => navigate('kpis', k.id)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                            >
+                              <span>{t('View', 'Visa')}</span>
                               <ArrowUpRight className="w-3.5 h-3.5" />
                             </button>
                           </td>

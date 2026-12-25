@@ -1,0 +1,362 @@
+rules_version = '2';
+
+// =============================================================================
+// ISOLATED ADDITIVE PROPOSAL — O(1) PER-MONTH KPI STORAGE DRAFT RULES
+// =============================================================================
+// DO NOT DEPLOY TO PRODUCTION. NOT WIRED INTO LIVE APP OR LIVE /firestore.rules.
+// Proposed behind an OFF-by-default 5-way fail-closed flag in:
+//   src/domain/kpiMonthlyStorageFirestoreAdapter.ts
+//
+// Additive subcollection path:
+//   workspaces/{workspaceId}/kpis/{kpiId}/series/{seriesYear}/months/{monthKey}
+// where `monthKey` is strictly '01'..'12'.
+//
+// Why this eliminates Firestore's 1,000-expression ceiling permanently:
+// - Every month document validates ONLY 1 month slot (`actual`, `target`, `monthRevision`),
+//   giving O(1) constant budget (~240–262 ops / ~456–488 AllAST nodes in validator,
+//   ~550–600 incl. match-block guards — >40% headroom under the 1,000 limit)
+//   regardless of whether a transaction writes 1 month, 5 months, or ALL 12 months
+//   (including 12 dirty non-numeric legacy entries or 24 simultaneous value+target changes).
+// - Firestore caches `workspace`, `member`, and parent `kpi` reads across all writes in
+//   a multi-document transaction/batch (only 3 unique document reads total, limit 20).
+// - Zero change to legacy `kpis/{kpiId}` or existing `series/{seriesYear}` docs.
+//
+// Security invariants preserved verbatim:
+// 1. Default deny across the entire database.
+// 2. Real authentication (`email_verified == true`), active non-revoked membership
+//    (blocks revoked members even if `ownerUid`), strict tenant isolation.
+// 3. Fail-closed unit-ID RBAC for `Department director`:
+//    - Parent KPI MUST explicitly set `isSharedAcrossScopes == false`.
+//    - Parent KPI MUST explicitly set a valid stable `ownerUnitId`.
+//    - Member MUST hold non-empty `assignedUnitIds` containing `parent.ownerUnitId`.
+//    - Incoming `isSharedAcrossScopes` MUST match authoritative parent value.
+// 4. Immutable legacy-copy provenance + exact single-slot legacy verification on create.
+// 5. Strict per-month concurrency protection (`create: monthRevision == 1`,
+//    `update: monthRevision == old.monthRevision + 1`, must change `actual` or `target`).
+// 6. Explicit `0 !== null` preservation.
+// 7. `allow delete: if false;` on `kpis`, `series`, and `months`.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function getDocOrNull(path) {
+      return exists(path) ? get(path).data : null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSeriesYear(y) {
+      return y is string && y.matches('^[0-9]{4}$');
+    }
+
+    function isValidMonthKey(k) {
+      return k in ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+    }
+
+    function monthKeyToIndex(k) {
+      return {
+        '01': 0, '02': 1, '03': 2, '04': 3,
+        '05': 4, '06': 5, '07': 6, '08': 7,
+        '09': 8, '10': 9, '11': 10, '12': 11
+      }[k];
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNullableNumber(val) {
+      return val == null || val is number;
+    }
+
+    function legacySlotOrNull(rawLegacy, idx) {
+      return (rawLegacy is list && idx < rawLegacy.size() && rawLegacy[idx] is number)
+        ? rawLegacy[idx]
+        : null;
+    }
+
+    function isValidMemberUids(uids) {
+      return uids is list
+        && uids.size() >= 1
+        && uids.size() <= 50
+        && uids[0] is string;
+    }
+
+    function isActiveMember(wsId, mem) {
+      return mem != null
+        && mem.workspaceId == wsId
+        && mem.uid == request.auth.uid
+        && (!('revoked' in mem) || mem.revoked == false);
+    }
+
+    function isMemberOf(wsId, ws, mem) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      return ws != null
+        && ws.id == wsId
+        && notRevoked
+        && (ws.ownerUid == request.auth.uid || (request.auth.uid in ws.memberUids && isActiveMember(wsId, mem)));
+    }
+
+    function authoritativeShared(parent) {
+      return ('isSharedAcrossScopes' in parent) && parent.isSharedAcrossScopes is bool
+        ? parent.isSharedAcrossScopes
+        : true;
+    }
+
+    function canWriteParentKpi(wsId, ws, mem, parent) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isLead = isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let isDept = isActiveInWs
+        && mem.safeqmsRole == 'Department director'
+        && ('isSharedAcrossScopes' in parent)
+        && parent.isSharedAcrossScopes is bool
+        && parent.isSharedAcrossScopes == false
+        && ('ownerUnitId' in parent)
+        && isValidId(parent.ownerUnitId)
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
+        && mem.assignedUnitIds.size() <= 50
+        && parent.ownerUnitId in mem.assignedUnitIds;
+      return isLead || isDept;
+    }
+
+    function canReadKpiDoc(wsId, ws, mem, kpiDoc) {
+      let notRevoked = mem == null || !('revoked' in mem) || mem.revoked == false;
+      let active = mem != null && mem.workspaceId == wsId && mem.uid == request.auth.uid && notRevoked;
+      let uid = request.auth.uid;
+      let isOwner = ws != null && ws.id == wsId && notRevoked && ws.ownerUid == uid;
+      let isActiveInWs = ws != null && ws.id == wsId && active && (uid in ws.memberUids);
+      let isLead = isOwner || (isActiveInWs && mem.safeqmsRole in ['Administratör', 'General director', 'QMS auditor']);
+      let scopedRead = isActiveInWs
+        && ('assignedUnitIds' in mem)
+        && mem.assignedUnitIds is list
+        && mem.assignedUnitIds.size() >= 1
+        && (
+          (('ownerUnitId' in kpiDoc) && isValidId(kpiDoc.ownerUnitId) && kpiDoc.ownerUnitId in mem.assignedUnitIds)
+          || (('isSharedAcrossScopes' in kpiDoc) && kpiDoc.isSharedAcrossScopes is bool && kpiDoc.isSharedAcrossScopes == true)
+        );
+      return kpiDoc != null && kpiDoc.workspaceId == wsId && (isLead || scopedRead);
+    }
+
+    function isValidLegacyCopyProvenance(prov, kpiId) {
+      return prov is map
+        && prov.size() == 3
+        && prov.keys().hasAll(['copiedFromLegacyKpiId', 'confirmedByUid', 'confirmedAt'])
+        && prov.copiedFromLegacyKpiId == kpiId
+        && isValidId(prov.confirmedByUid)
+        && prov.confirmedByUid == request.auth.uid
+        && prov.confirmedAt == request.time;
+    }
+
+    function canCreateMonth(wsId, kpiId, seriesYear, monthKey, ws, mem, parent) {
+      let idx = monthKeyToIndex(monthKey);
+      let inc = request.resource.data;
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let isCopy = inc.sourceType == 'human_confirmed_legacy_copy';
+      let keys = inc.keys();
+      let keysOk = keys.hasAll([
+          'id', 'year', 'monthIndex', 'monthKey', 'workspaceId', 'kpiId',
+          'ownerUid', 'memberUids', 'direction', 'actual', 'target',
+          'createdOrigin', 'sourceType', 'sourceLabel', 'sourceUpdated',
+          'monthRevision', 'isSharedAcrossScopes', 'createdAt', 'updatedAt', 'updatedByUid'
+        ])
+        && keys.size() == (isCopy ? 21 : 20);
+      let metaOk = inc.id == monthKey
+        && inc.year == seriesYear
+        && inc.monthKey == monthKey
+        && inc.monthIndex is int && inc.monthIndex == idx
+        && inc.workspaceId == wsId
+        && inc.kpiId == kpiId
+        && inc.ownerUid == parent.ownerUid
+        && isValidId(inc.ownerUid)
+        && isValidMemberUids(inc.memberUids)
+        && inc.direction in ['higher', 'lower', 'range']
+        && inc.direction == parent.direction
+        && inc.createdOrigin in ['direct_entry', 'csv_import', 'human_confirmed_legacy_copy']
+        && inc.sourceType == inc.createdOrigin
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.monthRevision is int && inc.monthRevision == 1
+        && inc.isSharedAcrossScopes is bool && inc.isSharedAcrossScopes == authShared
+        && inc.createdAt == request.time
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let valueOk = isCopy
+        ? (
+            ('legacyCopyProvenance' in inc)
+            && isValidLegacyCopyProvenance(inc.legacyCopyProvenance, kpiId)
+            && inc.actual == legacySlotOrNull(('values' in parent) ? parent.values : [], idx)
+            && inc.target == legacySlotOrNull(('targets' in parent) ? parent.targets : [], idx)
+            && (inc.actual != null || inc.target != null)
+          )
+        : (
+            !('legacyCopyProvenance' in inc)
+            && isNullableNumber(inc.actual)
+            && isNullableNumber(inc.target)
+            && (inc.actual != null || inc.target != null)
+          );
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && keysOk
+        && metaOk
+        && valueOk;
+    }
+
+    function canUpdateMonth(wsId, kpiId, seriesYear, monthKey, ws, mem, parent) {
+      let old = resource.data;
+      let inc = request.resource.data;
+      let authShared = parent != null ? authoritativeShared(parent) : true;
+      let lockedOk = inc.diff(old).affectedKeys().hasOnly([
+          'actual', 'target', 'sourceType', 'sourceLabel', 'sourceUpdated',
+          'monthRevision', 'updatedAt', 'updatedByUid'
+        ])
+        && old.id == monthKey
+        && old.year == seriesYear
+        && old.monthKey == monthKey
+        && old.workspaceId == wsId
+        && old.kpiId == kpiId
+        && old.direction == parent.direction
+        && old.isSharedAcrossScopes == authShared;
+      let metaOk = inc.sourceType in ['direct_entry', 'csv_import']
+        && isStr(inc.sourceLabel, 1, 200)
+        && isStr(inc.sourceUpdated, 10, 40)
+        && inc.monthRevision is int
+        && inc.monthRevision == old.monthRevision + 1
+        && inc.monthRevision <= 100000
+        && inc.updatedAt == request.time
+        && inc.updatedByUid == request.auth.uid;
+      let valuesOk = (inc.actual != old.actual || inc.target != old.target)
+        && isNullableNumber(inc.actual)
+        && isNullableNumber(inc.target);
+      return parent != null
+        && parent.workspaceId == wsId
+        && canWriteParentKpi(wsId, ws, mem, parent)
+        && lockedOk
+        && metaOk
+        && valuesOk;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId)
+        && isSignedIn()
+        && isMemberOf(
+          workspaceId,
+          getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+          getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        );
+      allow list, create, update, delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isValidId(workspaceId)
+          && isValidId(memberId)
+          && isSignedIn()
+          && isMemberOf(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+          );
+        allow list, create, update, delete: if false;
+      }
+
+      match /kpis/{kpiId} {
+        allow get, list: if isValidId(workspaceId)
+          && isValidId(kpiId)
+          && isSignedIn()
+          && canReadKpiDoc(
+            workspaceId,
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+            getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+            resource.data
+          );
+        allow create, update, delete: if false;
+
+        match /series/{seriesYear} {
+          // Existing annual series docs remain untouched by the additive months proposal.
+          allow get, list: if isValidId(workspaceId)
+            && isValidId(kpiId)
+            && isValidSeriesYear(seriesYear)
+            && isSignedIn()
+            && canReadKpiDoc(
+              workspaceId,
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+              getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+            );
+          allow create, update, delete: if false;
+
+          match /months/{monthKey} {
+            allow get: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canReadKpiDoc(
+                workspaceId,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow list: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isSignedIn()
+              && canReadKpiDoc(
+                workspaceId,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow create: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canCreateMonth(
+                workspaceId,
+                kpiId,
+                seriesYear,
+                monthKey,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow update: if isValidId(workspaceId)
+              && isValidId(kpiId)
+              && isValidSeriesYear(seriesYear)
+              && isValidMonthKey(monthKey)
+              && isSignedIn()
+              && canUpdateMonth(
+                workspaceId,
+                kpiId,
+                seriesYear,
+                monthKey,
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)),
+                getDocOrNull(/databases/$(database)/documents/workspaces/$(workspaceId)/kpis/$(kpiId))
+              );
+
+            allow delete: if false;
+          }
+        }
+      }
+    }
+  }
+}

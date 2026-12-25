@@ -50,6 +50,8 @@
         },
         "assignedSite": { "type": "string", "maxLength": 120 },
         "assignedDepartment": { "type": "string", "maxLength": 120 },
+        "assignedUnitIds": { "type": "array", "description": "Bounded list of up to 50 stable org unit IDs granted to this member." },
+        "revoked": { "type": "boolean", "description": "When true, immediately revokes all workspace read and write access." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -129,10 +131,42 @@
         "targets": { "type": "array" },
         "source": { "type": "string", "maxLength": 200 },
         "sourceUpdated": { "type": "string", "maxLength": 40 },
+        "ownerUnitId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isSharedAcrossScopes": { "type": "boolean" },
+        "sharedScopeNames": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "ownerUid", "memberUids", "name", "unit", "direction", "tolerance", "values", "targets", "createdAt", "updatedAt"]
+    },
+    "KpiMonthlySlot": {
+      "title": "KpiMonthlySlot",
+      "description": "O(1) per-month KPI actual/target document under series/{year}/months/{01..12}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 2, "pattern": "^(0[1-9]|1[0-2])$" },
+        "year": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "monthIndex": { "type": "number" },
+        "monthKey": { "type": "string", "minLength": 2, "maxLength": 2, "pattern": "^(0[1-9]|1[0-2])$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kpiId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberUids": { "type": "array" },
+        "direction": { "type": "string", "enum": ["higher", "lower", "range"] },
+        "actual": { "type": "number" },
+        "target": { "type": "number" },
+        "createdOrigin": { "type": "string", "enum": ["direct_entry", "csv_import", "human_confirmed_legacy_copy"] },
+        "sourceType": { "type": "string", "enum": ["direct_entry", "csv_import", "human_confirmed_legacy_copy"] },
+        "sourceLabel": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sourceUpdated": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "legacyCopyProvenance": { "type": "object" },
+        "monthRevision": { "type": "number" },
+        "isSharedAcrossScopes": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "year", "monthIndex", "monthKey", "workspaceId", "kpiId", "ownerUid", "memberUids", "direction", "actual", "target", "createdOrigin", "sourceType", "sourceLabel", "sourceUpdated", "monthRevision", "isSharedAcrossScopes", "createdAt", "updatedAt", "updatedByUid"]
     },
     "Initiative": {
       "title": "Initiative",
@@ -427,7 +461,11 @@
     },
     "/workspaces/{workspaceId}/kpis/{kpiId}": {
       "schema": { "$ref": "#/entities/KpiMetric" },
-      "description": "KPI definitions and monthly bowling chart values."
+      "description": "KPI definitions and immutable legacy monthly reference values."
+    },
+    "/workspaces/{workspaceId}/kpis/{kpiId}/series/{seriesYear}/months/{monthKey}": {
+      "schema": { "$ref": "#/entities/KpiMonthlySlot" },
+      "description": "O(1) per-month KPI actual/target records (monthKey 01..12) replacing monolithic writes."
     },
     "/workspaces/{workspaceId}/initiatives/{initiativeId}": {
       "schema": { "$ref": "#/entities/Initiative" },

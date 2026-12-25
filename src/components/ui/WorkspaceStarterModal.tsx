@@ -16,6 +16,13 @@ import { PACKAGE_PRESETS, PACKAGE_TIER_META } from '../../domain/moduleConfig';
 import { INDUSTRY_TEMPLATES } from '../../domain/industryTemplates';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import {
+  buildAvailableYears,
+  getCurrentCalendarYear,
+  resolveFourDigitYearOrCurrent,
+} from '../../domain/reportingPeriod';
+
+const CUSTOM_STARTER_YEAR = '__custom_starter_year__';
 
 interface WorkspaceStarterModalProps {
   open: boolean;
@@ -37,21 +44,30 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
 }) => {
   const { lang, t } = useLanguage();
   const { year, createWorkspaceFromWizard } = useWorkspace();
-  const defaultYear = /^\d{4}$/.test(year || '') ? year : String(new Date().getFullYear());
-  const starterYears = [...new Set([defaultYear, '2026', '2027', '2028', '2029'])].sort();
+  const defaultYear = resolveFourDigitYearOrCurrent(year, getCurrentCalendarYear());
 
   const [step, setStep] = useState<1 | 2>(1);
   const [wsName, setWsName] = useState(initialName);
   const [wsYear, setWsYear] = useState(defaultYear);
+  const [editingCustomYear, setEditingCustomYear] = useState(false);
+  const [customYearDraft, setCustomYearDraft] = useState('');
   const [selectedTier, setSelectedTier] = useState<Exclude<PackageTier, 'custom'>>('base');
   const [selectedTemplate, setSelectedTemplate] = useState<IndustryTemplateId>('manufacturing');
   const [submitting, setSubmitting] = useState(false);
+
+  const starterYears = buildAvailableYears({
+    selectedYear: wsYear,
+    workspaceYear: defaultYear,
+    futureHorizonYears: 3,
+  });
 
   useEffect(() => {
     if (!open) return;
     setStep(1);
     setWsName(initialName);
     setWsYear(defaultYear);
+    setEditingCustomYear(false);
+    setCustomYearDraft('');
     setSelectedTier('base');
     setSelectedTemplate('manufacturing');
     setSubmitting(false);
@@ -204,17 +220,70 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
                   <label className="block font-semibold text-[var(--muted)] mb-1">
                     {t('Planning Year', 'Planeringsår')}
                   </label>
-                  <select
-                    value={wsYear}
-                    onChange={(e) => setWsYear(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm font-mono text-[var(--ink)]"
-                  >
-                    {starterYears.map((y) => (
-                      <option key={y} value={y}>
-                        {y}
+                  {editingCustomYear ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1900}
+                        max={2200}
+                        autoFocus
+                        value={customYearDraft}
+                        onChange={(e) => setCustomYearDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const clean = customYearDraft.trim();
+                            if (/^\d{4}$/.test(clean) && Number(clean) >= 1900 && Number(clean) <= 2200) {
+                              setWsYear(clean);
+                            }
+                            setEditingCustomYear(false);
+                            setCustomYearDraft('');
+                          } else if (e.key === 'Escape') {
+                            setEditingCustomYear(false);
+                            setCustomYearDraft('');
+                          }
+                        }}
+                        placeholder={defaultYear}
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-2 text-sm font-mono text-[var(--ink)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = customYearDraft.trim();
+                          if (/^\d{4}$/.test(clean) && Number(clean) >= 1900 && Number(clean) <= 2200) {
+                            setWsYear(clean);
+                          }
+                          setEditingCustomYear(false);
+                          setCustomYearDraft('');
+                        }}
+                        className="rounded-lg bg-teal-700 px-2 py-2 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        OK
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      value={wsYear}
+                      onChange={(e) => {
+                        if (e.target.value === CUSTOM_STARTER_YEAR) {
+                          setCustomYearDraft(wsYear);
+                          setEditingCustomYear(true);
+                          return;
+                        }
+                        setWsYear(e.target.value);
+                      }}
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm font-mono text-[var(--ink)]"
+                    >
+                      {starterYears.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                      <option value={CUSTOM_STARTER_YEAR}>
+                        {t('+ Choose year…', '+ Välj år…')}
                       </option>
-                    ))}
-                  </select>
+                    </select>
+                  )}
                 </div>
               </div>
 

@@ -28,15 +28,26 @@ import {
 } from '../../domain/syncEngine';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
-import { evaluateGoalKpiComparison } from '../../domain/reportingPeriod';
+import {
+  evaluateGoalKpiComparison,
+  formatGoalPeriodLabel,
+  isGoalActiveInYear,
+  isInitiativeActiveInYear,
+} from '../../domain/reportingPeriod';
 import { BlockerSection } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
+import { canActorWriteGoalByUnit, resolveGoalUnitOptions } from '../../domain/scopeNavigation';
+import { KPI_UNIT_SCOPE_PREFIX } from '../../domain/kpiAnnualSeries';
 
 export const PillarsPage: React.FC = () => {
   const { goals, kpis, initiatives, relations, isoStandards, activeRole, scope, year, navigate } = useWorkspace();
   const { t, tScope } = useLanguage();
-  const visibleAll = goals.filter((g) => visibleToRole(g, activeRole));
+  const visibleAllYears = goals.filter((g) => visibleToRole(g, activeRole));
+  const visibleAll = visibleAllYears.filter((g) => isGoalActiveInYear(g, year));
   const orgGoals = visibleAll.filter((g) => g.level === 'Organization');
+  const outsideYearOrgGoals = visibleAllYears.filter(
+    (g) => g.level === 'Organization' && !isGoalActiveInYear(g, year)
+  );
 
   return (
     <div className="space-y-6">
@@ -72,10 +83,13 @@ export const PillarsPage: React.FC = () => {
             activePlanYear: year,
             sharingGoals: linkedKpi ? visibleAll.filter((other) => other.kpi === linkedKpi.id) : [],
           });
-          const childGoals = goals.filter((c) => c.parent === pg.id && visibleToRole(c, activeRole));
+          const childGoals = goals.filter(
+            (c) => c.parent === pg.id && visibleToRole(c, activeRole) && isGoalActiveInYear(c, year)
+          );
           const linkedInits = initiatives.filter(
             (i) =>
               visibleInitiative(i, goals, activeRole) &&
+              isInitiativeActiveInYear(i, goals, year, relations) &&
               (initiativeLinkedToGoal(i, pg.id, relations) ||
                 childGoals.some((cg) => initiativeLinkedToGoal(i, cg.id, relations)))
           );
@@ -153,6 +167,36 @@ export const PillarsPage: React.FC = () => {
           );
         })}
       </div>
+      {outsideYearOrgGoals.length > 0 && (
+        <details
+          data-testid="pillars-history-goals"
+          className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 px-4 py-3 text-xs"
+        >
+          <summary className="cursor-pointer font-semibold text-[var(--muted)] hover:text-[var(--ink)]">
+            {t(
+              `History & other years (${outsideYearOrgGoals.length} pillars outside ${year})`,
+              `Historik & övriga år (${outsideYearOrgGoals.length} målpelare utanför ${year})`
+            )}
+          </summary>
+          <ul className="mt-2 space-y-1.5">
+            {outsideYearOrgGoals.map((g) => (
+              <li key={g.id} className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('goal', g.id)}
+                  className="text-left hover:underline text-[var(--ink)] cursor-pointer"
+                >
+                  <span className="font-mono text-[var(--muted)] mr-1.5">{g.id}</span>
+                  {g.title}
+                </button>
+                <span className="font-mono text-[11px] text-[var(--muted)]">
+                  {formatGoalPeriodLabel(g) || '—'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 };
@@ -163,7 +207,9 @@ export const CascadePage: React.FC = () => {
   const [viewMode, setViewMode] = useState<'tree' | 'table'>('tree');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
 
-  const visible = roleVisibleGoals(goals, scope, activeRole);
+  const visibleAllYears = roleVisibleGoals(goals, scope, activeRole);
+  const visible = visibleAllYears.filter((g) => isGoalActiveInYear(g, year));
+  const outsideYearGoals = visibleAllYears.filter((g) => !isGoalActiveInYear(g, year));
   const roots = visible.filter((g) => !g.parent || !visible.some((v) => v.id === g.parent));
 
   const toggleCollapse = (id: string) => {
@@ -358,6 +404,36 @@ export const CascadePage: React.FC = () => {
           </div>
         </Card>
       )}
+      {outsideYearGoals.length > 0 && (
+        <details
+          data-testid="cascade-history-goals"
+          className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 px-4 py-3 text-xs"
+        >
+          <summary className="cursor-pointer font-semibold text-[var(--muted)] hover:text-[var(--ink)]">
+            {t(
+              `History & other years (${outsideYearGoals.length} goals outside ${year})`,
+              `Historik & övriga år (${outsideYearGoals.length} mål utanför ${year})`
+            )}
+          </summary>
+          <ul className="mt-2 space-y-1.5">
+            {outsideYearGoals.map((g) => (
+              <li key={g.id} className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('goal', g.id)}
+                  className="text-left hover:underline text-[var(--ink)] cursor-pointer"
+                >
+                  <span className="font-mono text-[var(--muted)] mr-1.5">{g.id}</span>
+                  {g.title}
+                </button>
+                <span className="font-mono text-[11px] text-[var(--muted)]">
+                  {formatGoalPeriodLabel(g) || '—'} · {tScope(g.level)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       </div>
     </div>
   );
@@ -366,15 +442,18 @@ export const CascadePage: React.FC = () => {
 export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => {
   const {
     user,
+    members,
     routeId,
     goals,
     kpis,
-    initiatives,
     catchballs,
     isoStandards,
     enabledModules,
     activeRole,
+    scope,
     year,
+    hierarchyData,
+    kpiAnnualSeries,
     navigate,
     saveGoal,
     submitGoal,
@@ -382,12 +461,30 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
   const { t, tScope, tStatus } = useLanguage();
 
   const existing = isNew ? undefined : goalById(goals, routeId);
-  const canEdit = existing
-    ? roleCan(activeRole, 'goalEdit', existing, { goals, initiatives })
-    : roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
+  const currentMember = useMemo(
+    () => (user ? members.find((m) => m.uid === user.uid) || null : null),
+    [user, members]
+  );
+  const unitOptions = useMemo(
+    () =>
+      resolveGoalUnitOptions({
+        activeRole,
+        member: currentMember,
+        hierarchyUnits: hierarchyData?.units,
+        allowedScopes: kpiAnnualSeries?.allowedScopes,
+      }),
+    [activeRole, currentMember, hierarchyData?.units, kpiAnnualSeries?.allowedScopes]
+  );
+
+  const isDeptDir = activeRole === 'Department director';
+  const selectableLevels = useMemo(
+    () => (isDeptDir ? ALL_SCOPES.filter((s) => s !== 'Organization') : ALL_SCOPES),
+    [isDeptDir]
+  );
 
   const [title, setTitle] = useState('');
-  const [level, setLevel] = useState(activeRole === 'Department director' ? ASSIGNED_DEPARTMENT : 'Site: Uppsala');
+  const [level, setLevel] = useState(isDeptDir ? ASSIGNED_DEPARTMENT : 'Site: Uppsala');
+  const [unitId, setUnitId] = useState('');
   const [parent, setParent] = useState('');
   const [owner, setOwner] = useState(user?.displayName || '');
   const [goalYear, setGoalYear] = useState(year);
@@ -410,11 +507,30 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
 
   const initializedNewKey = useRef<string>('');
 
+  const accessCheck = useMemo(
+    () =>
+      canActorWriteGoalByUnit({
+        activeRole,
+        member: currentMember,
+        mode: existing ? 'edit' : 'create',
+        level,
+        unitId: existing ? existing.unitId : unitId,
+        existingGoal: existing || null,
+      }),
+    [activeRole, currentMember, existing, level, unitId]
+  );
+  const canEdit = existing
+    ? accessCheck.allowed
+    : isDeptDir
+      ? unitOptions.length > 0 && accessCheck.allowed
+      : activeRole === 'Administratör' || activeRole === 'General director' || activeRole === 'QMS auditor';
+
   useEffect(() => {
     if (existing) {
       initializedNewKey.current = '';
       setTitle(existing.title);
       setLevel(existing.level);
+      setUnitId(existing.unitId || '');
       setParent(existing.parent || '');
       setOwner(existing.owner);
       setGoalYear(existing.year);
@@ -434,17 +550,20 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
       setEvidenceRefs(existing.evidenceRefs || '');
     } else if (isNew) {
       const hasOrgGoals = goals.some((g) => g.level === 'Organization');
-      const initKey = `new:${activeRole}:${year}:${hasOrgGoals ? 'hasOrg' : 'noOrg'}`;
+      const scopeUnitId = scope.startsWith(KPI_UNIT_SCOPE_PREFIX) ? scope.slice(KPI_UNIT_SCOPE_PREFIX.length) : '';
+      const preferredUnitId =
+        unitOptions.find((u) => u.id === scopeUnitId)?.id || (isDeptDir ? unitOptions[0]?.id || '' : '');
+      const initKey = `new:${activeRole}:${year}:${hasOrgGoals ? 'hasOrg' : 'noOrg'}:${preferredUnitId}`;
       if (initializedNewKey.current !== initKey) {
         initializedNewKey.current = initKey;
-        const defLevel =
-          activeRole === 'Department director'
-            ? ASSIGNED_DEPARTMENT
-            : hasOrgGoals
-              ? 'Site: Uppsala'
-              : 'Organization';
+        const defLevel = isDeptDir
+          ? ASSIGNED_DEPARTMENT
+          : hasOrgGoals
+            ? 'Site: Uppsala'
+            : 'Organization';
         const parents = permittedParents(goals, defLevel);
         setLevel(defLevel);
+        setUnitId(defLevel === 'Organization' ? '' : preferredUnitId);
         setParent(defLevel === 'Organization' ? '' : parents[0]?.id || '');
         setOwner(user?.displayName || '');
         setGoalYear(year);
@@ -453,7 +572,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
         setIsoRefs(enabledModules.iso ? ['req-9001-6.2'] : []);
       }
     }
-  }, [existing, isNew, activeRole, year, goals, enabledModules.iso, user?.displayName]);
+  }, [existing, isNew, activeRole, isDeptDir, scope, year, goals, unitOptions, enabledModules.iso, user?.displayName]);
 
   const validParents = useMemo(() => permittedParents(goals, level, existing?.id), [goals, level, existing?.id]);
 
@@ -469,6 +588,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
     }),
     title,
     level,
+    unitId: level === 'Organization' ? undefined : (unitId || existing?.unitId),
     parent: level === 'Organization' ? '' : parent,
     owner,
     year: goalYear,
@@ -515,9 +635,16 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
     try {
       const parsedBaseline = Number(String(baseline).trim().replace(',', '.'));
       const parsedTarget = Number(String(target).trim().replace(',', '.'));
+      const savedUnitId =
+        existing && isDeptDir
+          ? existing.unitId
+          : level === 'Organization'
+            ? undefined
+            : unitId || existing?.unitId || undefined;
       const savedId = await saveGoal(existing?.id, {
         title,
-        level,
+        level: existing && isDeptDir ? existing.level : level,
+        unitId: savedUnitId,
         parent: level === 'Organization' ? '' : parent,
         owner,
         year: goalYear,
@@ -600,24 +727,67 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
                 />
               </div>
+              {!canEdit && (
+                <div
+                  data-testid="goal-permission-notice"
+                  className="sm:col-span-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                >
+                  {t(
+                    'Read-only: only authorized leadership or a verified assigned unit director can modify this goal.',
+                    'Skrivskyddad: endast behörig ledning eller verifierad ansvarig enhetschef kan ändra detta mål.'
+                  )}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Organizational Level', 'Organisationsnivå')}</label>
                 <select
-                  disabled={!canEdit}
+                  data-testid="goal-level-select"
+                  disabled={!canEdit || Boolean(existing && isDeptDir)}
                   value={level}
                   onChange={(e) => {
                     const nextLevel = e.target.value;
                     setLevel(nextLevel);
+                    if (nextLevel === 'Organization') setUnitId('');
                     const nextValid = permittedParents(goals, nextLevel, existing?.id);
                     setParent(nextLevel === 'Organization' ? '' : nextValid[0]?.id || '');
                   }}
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
                 >
-                  {ALL_SCOPES.map((s) => (
+                  {selectableLevels.map((s) => (
                     <option key={s} value={s}>
                       {tScope(s)}
                     </option>
                   ))}
+                  {existing && !selectableLevels.includes(existing.level) && (
+                    <option value={existing.level}>{tScope(existing.level)}</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--muted)] mb-1">{t('Verified Unit (ID)', 'Verifierad enhet (ID)')}</label>
+                <select
+                  data-testid="goal-unit-select"
+                  required={isDeptDir && level !== 'Organization'}
+                  disabled={!canEdit || level === 'Organization' || Boolean(existing && isDeptDir)}
+                  value={level === 'Organization' ? '' : unitId}
+                  onChange={(e) => setUnitId(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
+                >
+                  <option value="">
+                    {level === 'Organization'
+                      ? t('— Organization (no unit) —', '— Koncern (ingen enhet) —')
+                      : isDeptDir
+                        ? t('— Select assigned unit —', '— Välj tilldelad enhet —')
+                        : t('— No unit ID (legacy) —', '— Inget enhets-ID (äldre mål) —')}
+                  </option>
+                  {unitOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.label} ({u.id})
+                    </option>
+                  ))}
+                  {existing?.unitId && !unitOptions.some((u) => u.id === existing.unitId) && (
+                    <option value={existing.unitId}>{existing.unitId}</option>
+                  )}
                 </select>
               </div>
               <div>
@@ -928,12 +1098,15 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
 export const StrategyA3Page: React.FC = () => {
   const { scope, year, goals, kpis, initiatives, relations, plans, isoStandards, activeRole, domainSnapshot, navigate } = useWorkspace();
   const { t, tScope, tStatus } = useLanguage();
-  const orgGoals = goals.filter((g) => g.level === 'Organization' && visibleToRole(g, activeRole));
-  const annualGoals = roleVisibleGoals(goals, scope, activeRole).filter((g) => g.level !== 'Organization');
+  const orgGoals = goals.filter(
+    (g) => g.level === 'Organization' && visibleToRole(g, activeRole) && isGoalActiveInYear(g, year)
+  );
+  const annualGoals = roleVisibleGoals(goals, scope, activeRole, year).filter((g) => g.level !== 'Organization');
   const activePlan = plans.find((p) => p.scope === scope) || plans[0];
   const exceptions = initiatives.filter(
     (i) =>
       visibleInitiative(i, goals, activeRole) &&
+      isInitiativeActiveInYear(i, goals, year, relations) &&
       (scope === 'Organization' || annualGoals.some((g) => initiativeLinkedToGoal(i, g.id, relations)))
   );
 

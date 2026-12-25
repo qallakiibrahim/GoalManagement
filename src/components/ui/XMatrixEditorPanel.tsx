@@ -43,11 +43,14 @@ import {
   formatGoalPeriodLabel,
   formatMonthName,
   formatPeriodLabel,
+  getDefaultCatchballDueDate,
+  getDefaultPlanDueDate,
   hasStrictUnitMismatch,
   hasUnitLabelVariance,
   isStrategicOrMultiYearGoal,
   parseDecimalInput,
   resolveFirstEditableFutureMonth,
+  resolveFourDigitYearOrCurrent,
 } from '../../domain/reportingPeriod';
 import { parseLegacyGoalHorizon } from '../../domain/sharedHierarchyBridge';
 import { cbCanAct, cbCanRead, cbTurn, visibleInitiative, xm3Data } from '../../domain/syncEngine';
@@ -445,8 +448,10 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   const [goalTitle, setGoalTitle] = useState('');
   const [goalUnitId, setGoalUnitId] = useState('org_koncern');
   const [goalHorizon, setGoalHorizon] = useState<GoalHorizon>('annual');
-  const [goalYear, setGoalYear] = useState(year || '2027');
-  const [goalEndYear, setGoalEndYear] = useState('2029');
+  const defaultYear = resolveFourDigitYearOrCurrent(year);
+  const defaultEndYear = String(Number(defaultYear) + 2);
+  const [goalYear, setGoalYear] = useState(defaultYear);
+  const [goalEndYear, setGoalEndYear] = useState(defaultEndYear);
   const [goalParentId, setGoalParentId] = useState('');
   const [goalAlignedStrategyId, setGoalAlignedStrategyId] = useState('');
   const [goalBaseline, setGoalBaseline] = useState('');
@@ -486,7 +491,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
   // Catchball fields
   const [cbTarget, setCbTarget] = useState('');
   const [cbResources, setCbResources] = useState('');
-  const [cbDue, setCbDue] = useState(`${year || '2027'}-03-15`);
+  const [cbDue, setCbDue] = useState(() => getDefaultCatchballDueDate(defaultYear));
   const [cbReason, setCbReason] = useState('');
   const [counterTarget, setCounterTarget] = useState('');
   const [counterResources, setCounterResources] = useState('');
@@ -561,7 +566,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       workspaceId: k.workspaceId || 'shared',
       definitionId: k.id,
       unitId: '',
-      year: year || '2027',
+      year: resolveFourDigitYearOrCurrent(year),
       targets: Array.from({ length: 12 }, (_, idx) => (idx < (k.targets?.length || 0) ? k.targets[idx] ?? null : null)),
       values: Array.from({ length: 12 }, (_, idx) => (idx < (k.values?.length || 0) ? k.values[idx] ?? null : null)),
     }));
@@ -610,8 +615,10 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
             ? 'strategic'
             : 'annual')
       );
-      setGoalYear(existingGoal.year || year || '2027');
-      setGoalEndYear(existingGoal.endYear || '2029');
+      const resolvedStart = existingGoal.year || defaultYear;
+      const resolvedStartNum = Number(resolveFourDigitYearOrCurrent(resolvedStart, defaultYear));
+      setGoalYear(resolvedStart);
+      setGoalEndYear(existingGoal.endYear || String(resolvedStartNum + 2));
       setGoalParentId(existingGoal.parentGoalId || '');
       setGoalAlignedStrategyId(existingGoal.alignedStrategyGoalId || '');
       setGoalBaseline(existingGoal.baseline !== undefined ? String(existingGoal.baseline) : '');
@@ -624,13 +631,14 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setSelectedSeriesId(preferredSeriesId || existingGoal.kpiSeriesId || '');
       setCbTarget(existingGoal.target !== undefined ? String(existingGoal.target) : '');
       setCbResources(existingGoal.resources || '');
+      setCbDue(existingGoal.planDue || getDefaultCatchballDueDate(resolvedStart));
     } else {
       setGoalId('');
       setGoalTitle('');
       setGoalUnitId(writableUnits[0]?.id || (hierarchyData ? 'org_koncern' : ''));
       setGoalHorizon(fallbackStep === 1 ? 'strategic' : 'annual');
-      setGoalYear(year || '2027');
-      setGoalEndYear('2029');
+      setGoalYear(defaultYear);
+      setGoalEndYear(defaultEndYear);
       setGoalParentId('');
       setGoalAlignedStrategyId('');
       setGoalBaseline('');
@@ -639,10 +647,11 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
       setGoalOwnerName(hierarchyData?.memberDisplayName || '');
       setGoalPlanWhat('');
       setGoalResources('');
-      setGoalPlanDue(`${year || '2027'}-12-31`);
+      setGoalPlanDue(getDefaultPlanDueDate(defaultYear));
       setSelectedSeriesId(preferredSeriesId || '');
       setCbTarget('');
       setCbResources('');
+      setCbDue(getDefaultCatchballDueDate(defaultYear));
     }
 
     const visibleInits = initiatives.filter((i) => visibleInitiative(i, goals, activeRole));
@@ -1759,7 +1768,7 @@ export const XMatrixEditorPanel: React.FC<XMatrixEditorPanelProps> = ({
                           setGoalEndYear(e.target.value);
                           setDirty(true);
                         }}
-                        placeholder="2029"
+                        placeholder={String(Number(resolveFourDigitYearOrCurrent(goalYear, defaultYear)) + 2)}
                         className="min-h-[44px] sm:min-h-[38px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 font-mono text-xs text-[var(--ink)]"
                       />
                     </label>

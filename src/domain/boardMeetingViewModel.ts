@@ -326,12 +326,23 @@ export function buildBoardMeetingViewModel(input: BuildBoardMeetingInput): Board
     if (scope === 'Organization' && !isLimitedRole(activeRole)) {
       return [...kpis];
     }
+    const isUnitScoped = scope.startsWith('unit:');
+    const targetUnitId = isUnitScoped ? scope.slice(5) : null;
     const matchingGoalKpis = new Set<string>();
     for (const g of goals) {
       if (!visibleToRole(g, activeRole)) continue;
-      if (!blockerMatchesScope(g.level, scope)) continue;
-      if (permittedUnits && !permittedUnits.has(g.level)) continue;
+      if (isUnitScoped) {
+        if (!targetUnitId || g.unitId !== targetUnitId) continue;
+      } else {
+        if (!blockerMatchesScope(g.level, scope)) continue;
+        if (permittedUnits && !permittedUnits.has(g.level)) continue;
+      }
       if (g.kpi) matchingGoalKpis.add(g.kpi);
+    }
+    if (isUnitScoped && targetUnitId) {
+      for (const k of kpis) {
+        if (k.ownerUnitId === targetUnitId) matchingGoalKpis.add(k.id);
+      }
     }
     // Also include KPIs explicitly linked on scoped PulseCards (Tier 1) or scoped Exceptions (Tier 2/3)
     if (tier === 'tier1') {
@@ -426,11 +437,16 @@ export function buildBoardMeetingViewModel(input: BuildBoardMeetingInput): Board
 
   // 5) Tier 2 unit summary (strictly filtered to authorized scopes matching active scope)
   const visibleTier2Scopes = tier2Scopes.filter((sc) => {
+    if (sc.startsWith('unit:')) {
+      return scope === 'Organization' || sc === scope;
+    }
     if (permittedUnits && !permittedUnits.has(sc)) return false;
     return blockerMatchesScope(sc, scope);
   });
   const tier2Units: MeetingUnitSummary[] = visibleTier2Scopes.map((sc) => {
-    const scGoals = goals.filter((g) => g.level === sc && visibleToRole(g, activeRole));
+    const scGoals = sc.startsWith('unit:')
+      ? goals.filter((g) => g.unitId === sc.slice(5) && visibleToRole(g, activeRole))
+      : goals.filter((g) => g.level === sc && visibleToRole(g, activeRole));
     const riskKpiCount = scGoals.filter((g) => {
       const linkedKpi = kpiById([...kpis], g.kpi);
       if (!linkedKpi) return false;

@@ -89,6 +89,21 @@ import {
   appendLegacyCommentSafe,
   LEGACY_PULSE_COMMENTS_CAP,
 } from '../domain/pulseCardEvents';
+import {
+  findNextUnmeasuredMonthIndex,
+  isValidFirestoreId,
+  projectKpisForSelectedYear,
+  type KpiAnnualSeriesAuthContext,
+  type KpiAnnualSeriesDoc,
+} from '../domain/kpiAnnualSeries';
+import { canActorWriteGoalByUnit } from '../domain/scopeNavigation';
+import {
+  buildWorkspaceKpiSeriesCapability,
+  loadWorkspaceSeriesForYear,
+  resolveWorkspaceKpiSeriesBackend,
+} from '../domain/kpiSeriesWorkspaceBridge';
+import { buildKpiListQuerySpecs } from '../domain/kpiMonthlyStorageFirestoreAdapter';
+import type { KpiAnnualSeriesCapability } from './WorkspaceDataContext';
 import { ISO_EXAMPLE_CATALOG, createSeedDataset } from '../domain/seedData';
 import {
   PACKAGE_PRESETS,
@@ -144,7 +159,15 @@ import {
   resolveAuthorizedRealWorkspaceId,
   saveLocalHierarchyBundle,
 } from '../domain/localHierarchyWorkspace';
-import { resolveKpiSeriesYearContext, resolveSharedReportingPeriod } from '../domain/reportingPeriod';
+import {
+  getCurrentCalendarYear,
+  getCurrentYearMonth,
+  getDefaultCatchballDueDate,
+  getDefaultPlanDueDate,
+  resolveFourDigitYearOrCurrent,
+  resolveKpiSeriesYearContext,
+  resolveSharedReportingPeriod,
+} from '../domain/reportingPeriod';
 import { upsertKpiOwnerLink, upsertMatrixRelation } from '../domain/planningModel';
 
 export { useWorkspace };
@@ -249,6 +272,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [plans, setPlans] = useState<StrategyPlan[]>([]);
   const [goals, setGoals] = useState<StrategicGoal[]>([]);
   const [kpis, setKpis] = useState<KpiMetric[]>([]);
+  const [annualSeriesDocs, setAnnualSeriesDocs] = useState<KpiAnnualSeriesDoc[]>([]);
+  const [annualSeriesReloadTick, setAnnualSeriesReloadTick] = useState(0);
   const [initiatives, setInitiatives] = useState<Initiative[]>([]);
   const [projects, setProjects] = useState<ProjectA3[]>([]);
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
@@ -307,7 +332,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [localYear, setLocalYear] = useState<string>('');
   const [myFocusOwner, setMyFocusOwner] = useState<string>('');
   const [dailyTier, setDailyTier] = useState<'tier1' | 'tier2' | 'tier3'>('tier1');
-  const [safetyMonth, setSafetyMonth] = useState<string>('2027-07');
+  const [safetyMonth, setSafetyMonth] = useState<string>(() => getCurrentYearMonth());
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(1);
@@ -696,7 +721,6 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     watchSub<WorkspaceMember>('members', setMembers);
     watchSub<StrategyPlan>('plans', setPlans);
     watchSub<StrategicGoal>('goals', setGoals);
-    watchSub<KpiMetric>('kpis', setKpis);
     watchSub<Initiative>('initiatives', setInitiatives);
     watchSub<ProjectA3>('projects', setProjects);
     watchSub<ProjectTask>('tasks', setTasks);
@@ -738,6 +762,112 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isBootstrappedAdminEmail = Boolean(
     user?.email && user.email.toLowerCase() === 'ibrahim.qallaki@gmail.com' && user.emailVerified
   );
+
+  // Rule-aligned KPI list subscription:
+  // - Lead (bootstrapped admin, owner, Administratör, General director, QMS auditor):
+  //   single `memberUids array-contains uid` query.
+  // - Scoped (Department director, Auditor, Basic user):
+  //   shared query (`isSharedAcrossScopes == true`) + chunked-30 unit queries (`ownerUnitId in [...]`).
+  // - Revoked or unassigned scoped user: fail-closed with zero queries and empty KPI list.
+  const kpiListMember = useMemo(
+    () => (user ? members.find((m) => m.uid === user.uid) || null : null),
+    [user, members]
+  );
+  const kpiListReady = Boolean(
+    authReady &&
+      user &&
+      activeWorkspace &&
+      activeWorkspace.id === activeWorkspaceId &&
+      (isBootstrappedAdminEmail ||
+        activeWorkspace.ownerUid === user.uid ||
+        (hydratedCoreForWs.wsId === activeWorkspaceId && hydratedCoreForWs.members))
+  );
+  const kpiListSpecs = useMemo(() => {
+    if (!kpiListReady || !user || !activeWorkspace) return null;
+    return buildKpiListQuerySpecs({
+      workspaceId: activeWorkspaceId,
+      uid: user.uid,
+      workspace: activeWorkspace,
+      member: kpiListMember,
+      isBootstrappedAdmin: isBootstrappedAdminEmail,
+    });
+  }, [kpiListReady, user, activeWorkspace, activeWorkspaceId, kpiListMember, isBootstrappedAdminEmail]);
+  const kpiListSpecsKey = useMemo(
+    () => (kpiListSpecs === null ? '__PENDING__' : JSON.stringify(kpiListSpecs)),
+    [kpiListSpecs]
+  );
+
+  useEffect(() => {
+    if (!authReady || !user || !activeWorkspaceId) return;
+    if (kpiListSpecsKey === '__PENDING__') return;
+    const specs = JSON.parse(kpiListSpecsKey) as ReturnType<typeof buildKpiListQuerySpecs>;
+    if (specs.length === 0) {
+      setKpis([]);
+      setHydratedCoreForWs((prev) =>
+        prev.wsId === activeWorkspaceId ? { ...prev, kpis: true } : prev
+      );
+      return;
+    }
+
+    const colRef = collection(db, 'workspaces', activeWorkspaceId, 'kpis');
+    const bucketMaps = specs.map(() => new Map<string, KpiMetric>());
+    const received = specs.map(() => false);
+    const unsubs: Array<() => void> = [];
+
+    const flush = () => {
+      const merged = new Map<string, KpiMetric>();
+      for (const bucket of bucketMaps) {
+        for (const [id, docData] of bucket.entries()) {
+          merged.set(id, docData);
+        }
+      }
+      setKpis(Array.from(merged.values()));
+      if (received.every(Boolean)) {
+        setHydratedCoreForWs((prev) =>
+          prev.wsId === activeWorkspaceId ? { ...prev, kpis: true } : prev
+        );
+      }
+    };
+
+    specs.forEach((spec, idx) => {
+      const q =
+        spec.kind === 'lead'
+          ? query(colRef, where('memberUids', 'array-contains', spec.memberUid))
+          : spec.kind === 'shared'
+          ? query(
+              colRef,
+              where('memberUids', 'array-contains', spec.memberUid),
+              where('isSharedAcrossScopes', '==', true)
+            )
+          : query(
+              colRef,
+              where('memberUids', 'array-contains', spec.memberUid),
+              where('ownerUnitId', 'in', spec.ownerUnitIds)
+            );
+      unsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const nextBucket = new Map<string, KpiMetric>();
+            for (const d of snap.docs) {
+              const data = d.data() as KpiMetric;
+              nextBucket.set(data.id || d.id, data);
+            }
+            bucketMaps[idx] = nextBucket;
+            received[idx] = true;
+            flush();
+          },
+          (err) => {
+            setFirestoreError(`kpis: ${err.message}`);
+          }
+        )
+      );
+    });
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [authReady, user, activeWorkspaceId, kpiListSpecsKey]);
 
   const actualRole: SafeQmsRole = useMemo(() => {
     if (!user) return 'Basic user';
@@ -829,7 +959,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return ALL_SCOPES.includes(candidate) ? candidate : 'Site: Uppsala';
   }, [localScope, activeWorkspace?.scope, activeRole]);
 
-  const year = localYear || activeWorkspace?.year || '2027';
+  const year = localYear || activeWorkspace?.year || getCurrentCalendarYear();
 
   const isoStandards = useMemo(
     () => (activeWorkspace?.isoStandards?.length ? activeWorkspace.isoStandards : ISO_EXAMPLE_CATALOG),
@@ -838,13 +968,114 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const isoCatalogSource = activeWorkspace?.isoCatalogSource || 'SafeQMS ISO Standards Registry';
 
+  // Unified monthly KPI storage backend for all organizations (same Firebase & DB).
+  // Write activation flag defaults to OFF until final verification is approved.
+  // When writes are OFF (read-only rollback), saved monthly outcomes STILL load and render,
+  // and all KPI writes fail closed (never fall back to writable legacy `kpis/{kpiId}`).
+  const kpiSeriesBackend = useMemo(() => {
+    const projectId = db.app?.options?.projectId || '';
+    const host = String(
+      (db as unknown as { _settings?: { host?: string } })?._settings?.host || ''
+    );
+    const emulatorConnected =
+      host.includes('localhost') || host.includes('127.0.0.1') || host.includes('[::1]');
+    return resolveWorkspaceKpiSeriesBackend({
+      db,
+      projectId,
+      workspaceId: activeWorkspaceId,
+      emulatorConnected,
+    });
+  }, [activeWorkspaceId]);
+
+  const kpiSeriesAuthContext: KpiAnnualSeriesAuthContext = useMemo(() => {
+    const member = user ? members.find((m) => m.uid === user.uid) || null : null;
+    return {
+      uid: user?.uid || null,
+      emailVerified: Boolean(user?.emailVerified),
+      member,
+      uiPreviewRole: isActualAdmin && previewRole ? previewRole : null,
+    };
+  }, [user, members, isActualAdmin, previewRole]);
+
+  useEffect(() => {
+    if (!kpiSeriesBackend || !activeWorkspace) {
+      setAnnualSeriesDocs([]);
+      return;
+    }
+    let cancelled = false;
+    setAnnualSeriesDocs([]);
+    loadWorkspaceSeriesForYear({
+      backend: kpiSeriesBackend,
+      auth: kpiSeriesAuthContext,
+      workspace: activeWorkspace,
+      kpis,
+      goals,
+      year,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setAnnualSeriesDocs(res.ok && res.data ? res.data : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAnnualSeriesDocs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    kpiSeriesBackend,
+    activeWorkspace,
+    kpiSeriesAuthContext,
+    kpis,
+    goals,
+    year,
+    annualSeriesReloadTick,
+  ]);
+
+  const effectiveKpis = useMemo(() => {
+    if (!kpiSeriesBackend) return kpis;
+    return projectKpisForSelectedYear({
+      legacyKpis: kpis,
+      selectedYear: year,
+      goals,
+      enabled: true,
+      allSeries: annualSeriesDocs,
+    });
+  }, [kpiSeriesBackend, kpis, year, goals, annualSeriesDocs]);
+
+  const kpiAnnualSeriesCapability: KpiAnnualSeriesCapability | undefined = useMemo(
+    () =>
+      buildWorkspaceKpiSeriesCapability({
+        backend: kpiSeriesBackend,
+        auth: kpiSeriesAuthContext,
+        workspace: activeWorkspace || null,
+        members,
+        goals,
+        kpis,
+        seriesDocs: annualSeriesDocs,
+        onReload: () => setAnnualSeriesReloadTick((n) => n + 1),
+        onToast: (message, kind) => toast(message, kind),
+      }),
+    [
+      kpiSeriesBackend,
+      activeWorkspace,
+      kpiSeriesAuthContext,
+      members,
+      goals,
+      kpis,
+      annualSeriesDocs,
+      toast,
+    ]
+  );
+
   const domainSnapshot: DomainSnapshot = useMemo(
     () => ({
       scope,
       year,
       activeRole,
       goals,
-      kpis,
+      kpis: effectiveKpis,
       initiatives,
       projects,
       tasks,
@@ -863,7 +1094,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       year,
       activeRole,
       goals,
-      kpis,
+      effectiveKpis,
       initiatives,
       projects,
       tasks,
@@ -941,6 +1172,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setYear = useCallback(async (nextYear: string) => {
     // Strategy Year is a view/filter selection only — never mutate workspace.year or KPI source docs in Firestore.
     setLocalYear(nextYear);
+    if (/^\d{4}$/.test(nextYear.trim())) {
+      const targetYear = nextYear.trim();
+      setSafetyMonth((prev) => {
+        const mm = /^\d{4}-(0[1-9]|1[0-2])$/.test(prev)
+          ? prev.slice(5)
+          : getCurrentYearMonth().slice(5);
+        return `${targetYear}-${mm}`;
+      });
+    }
   }, []);
 
   const setPreviewRole = useCallback(
@@ -1168,7 +1408,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
         return null;
       }
-      const cleanYear = input.year.trim().slice(0, 20) || '2027';
+      const cleanYear = input.year.trim().slice(0, 20) || getCurrentCalendarYear();
       const normalizedModules = normalizeEnabledModules(input.enabledModules);
       const resolvedTier = inferTierFromModules(normalizedModules);
       const wsId = toValidDocId(`ws_start_${Date.now().toString(36)}_${user.uid.slice(0, 6)}`);
@@ -1229,7 +1469,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ...baseMeta,
             id: 'PL-001',
             scope: 'Organization',
-            period: `${cleanYear.slice(0, 4)}–${Number(cleanYear.slice(0, 4)) + 2 || 2029}`,
+            period: (() => {
+              const startYr = Number(resolveFourDigitYearOrCurrent(cleanYear));
+              return `${startYr}–${startYr + 2}`;
+            })(),
             name: `${cleanName} · Strategic Plan`.slice(0, 240),
             status: 'Draft',
             revision: 1,
@@ -1331,7 +1574,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ownerUid: user.uid,
           memberUids: [user.uid],
           scope: 'Organization',
-          year: '2027',
+          year: getCurrentCalendarYear(),
           isoCatalogSource: 'SafeQMS Standard ISO 9001 / 14001 / 45001',
           isoStandards: ISO_EXAMPLE_CATALOG,
           createdAt: serverTimestamp(),
@@ -1360,7 +1603,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ownerUid: user.uid,
           memberUids: [user.uid],
           scope: 'Organization',
-          period: '2027–2029',
+          period: (() => {
+            const startYr = Number(getCurrentCalendarYear());
+            return `${startYr}–${startYr + 2}`;
+          })(),
           name: `${cleanName} · Strategic Plan`.slice(0, 240),
           status: 'Draft',
           revision: 1,
@@ -1386,7 +1632,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         setActiveWorkspaceId(wsId);
         setLocalScope('Organization');
-        setLocalYear('2027');
+        setLocalYear(getCurrentCalendarYear());
         setPreviewRoleState(null);
         toast(`Tom kundarbetsyta "${cleanName}" skapad`, 'success');
         navigate('onboarding');
@@ -1430,16 +1676,95 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [user, activeWorkspace, showModal, seedWorkspaceIntoFirestore, userProfile?.displayName, toast, navigate]);
 
+  const syncSelectedYearKpiTargets = useCallback(
+    async (params: {
+      kpi: KpiMetric;
+      effectiveKpi: KpiMetric;
+      goalsSnapshot: StrategicGoal[];
+      targets: Array<number | null>;
+      sourceLabel: string;
+    }) => {
+      if (!kpiSeriesBackend || !activeWorkspace) return;
+      if (!kpiSeriesBackend.adapter.isWriteEnabled()) {
+        toast('Mål sparat — KPI-målsynk till månadslagring är pausad i skrivskyddat läge', 'info');
+        return;
+      }
+      let lastIdx = -1;
+      if (Array.isArray(params.effectiveKpi.values)) {
+        for (let i = params.effectiveKpi.values.length - 1; i >= 0; i--) {
+          const v = params.effectiveKpi.values[i];
+          if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
+            lastIdx = i;
+            break;
+          }
+        }
+      }
+      const startMonthIndex = lastIdx >= 0 ? lastIdx : 0;
+      const res = await kpiSeriesBackend.adapter.syncTargetPlanForYear({
+        auth: kpiSeriesAuthContext,
+        workspace: activeWorkspace,
+        kpi: params.kpi,
+        goals: params.goalsSnapshot,
+        year,
+        targets: params.targets,
+        startMonthIndex,
+        sourceLabel: params.sourceLabel,
+      });
+      if (!res.ok) {
+        if (res.errorCode === 'feature_disabled') {
+          toast('Mål sparat — KPI-målsynk till månadslagring är pausad i skrivskyddat läge', 'info');
+        } else {
+          toast(`Mål sparat, men KPI-månadsmål kunde inte synkas: ${res.message}`, 'error');
+        }
+        return;
+      }
+      if (res.data && res.data.updatedMonths.length > 0) {
+        setAnnualSeriesReloadTick((t) => t + 1);
+      }
+    },
+    [kpiSeriesBackend, activeWorkspace, kpiSeriesAuthContext, year, toast]
+  );
+
   const saveGoal = useCallback(
     async (id: string | undefined, data: Partial<StrategicGoal>): Promise<string | null> => {
       if (!activeWorkspaceId) return null;
       const existing = id ? goalById(goals, id) : undefined;
-      if (existing ? !roleCan(activeRole, 'goalEdit', existing, { goals, initiatives }) : !roleCan(activeRole, 'goalCreate', { level: data.level }, { goals, initiatives })) {
-        toast('Your role cannot create or modify a goal at this level', 'error');
+      const currentMember = user ? members.find((m) => m.uid === user.uid) || null : null;
+      const requestedLevel = String(data.level || existing?.level || (activeRole === 'Department director' ? ASSIGNED_DEPARTMENT : 'Site: Uppsala'));
+      const requestedUnitId = typeof data.unitId === 'string' ? data.unitId.trim() : '';
+
+      const unitAccess = canActorWriteGoalByUnit({
+        activeRole,
+        member: currentMember,
+        mode: existing ? 'edit' : 'create',
+        level: requestedLevel,
+        unitId: requestedUnitId,
+        existingGoal: existing || null,
+      });
+      if (!unitAccess.allowed) {
+        const msg =
+          unitAccess.reason === 'org_goal_forbidden'
+            ? 'Department director cannot create or modify Organization goals'
+            : unitAccess.reason === 'missing_unit_id'
+              ? 'Select a verified unit ID (legacy goals without unitId require leadership)'
+              : unitAccess.reason === 'foreign_unit'
+                ? 'You can only create or modify goals for your assigned unit'
+                : 'Your role cannot create or modify a goal at this level';
+        toast(msg, 'error');
         return null;
       }
 
-      const level = String(data.level || existing?.level || 'Site: Uppsala');
+      const isDeptDir = activeRole === 'Department director';
+      const level = existing && isDeptDir ? existing.level : requestedLevel;
+      const resolvedUnitId: string | undefined = existing
+        ? isDeptDir
+          ? existing.unitId
+          : requestedUnitId && isValidFirestoreId(requestedUnitId)
+            ? requestedUnitId
+            : existing.unitId
+        : level !== 'Organization' && requestedUnitId && isValidFirestoreId(requestedUnitId)
+          ? requestedUnitId
+          : undefined;
       const parent = level === 'Organization' ? '' : String(data.parent || '');
       if (level !== 'Organization' && !parent) {
         toast('Select a Primary Parent Goal', 'error');
@@ -1476,11 +1801,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               .slice(0, 240);
       const kpiId = (data.kpi !== undefined ? data.kpi : existing?.kpi || 'K-001').slice(0, 128);
       const kpiObj = kpiById(kpis, kpiId);
-      const perfLabel = computeKpiStatus(kpiObj).label;
+      const effectiveKpiObj = kpiById(effectiveKpis, kpiId) || kpiObj;
+      const perfLabel = computeKpiStatus(effectiveKpiObj).label;
       const batch = writeBatch(db);
       const goalId = existing?.id || nextCode(goals.map((g) => g.id), 'G');
       const targetNum = Number(data.target ?? existing?.target ?? 0);
       const baselineNum = Number(data.baseline ?? existing?.baseline ?? 0);
+      let pendingTargetSync: {
+        kpi: KpiMetric;
+        effectiveKpi: KpiMetric;
+        goalsSnapshot: StrategicGoal[];
+        targets: Array<number | null>;
+        sourceLabel: string;
+      } | null = null;
 
       if (existing) {
         let nextRev = existing.revision || 1;
@@ -1516,6 +1849,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const updatePayload = stripUndefined({
           title: (String(data.title ?? existing.title).trim() || existing.title).slice(0, 200),
           level: level.slice(0, 120),
+          ...(resolvedUnitId ? { unitId: resolvedUnitId } : {}),
           parent: parent.slice(0, 128),
           owner: (String(data.owner ?? existing.owner).trim() || existing.owner).slice(0, 120),
           year: (String(data.year ?? existing.year).trim() || existing.year).slice(0, 40),
@@ -1544,12 +1878,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         if (existing.target !== targetNum || existing.kpi !== kpiId) {
           const fakeNextGoal = { ...existing, ...updatePayload } as StrategicGoal;
-          const nextTargets = kpiObj ? computeUpdatedKpiTargets(fakeNextGoal, kpiObj, goals) : null;
-          if (kpiObj && nextTargets) {
-            batch.update(doc(db, 'workspaces', activeWorkspaceId, 'kpis', kpiObj.id), {
+          const nextTargets = effectiveKpiObj
+            ? computeUpdatedKpiTargets(fakeNextGoal, effectiveKpiObj, goals)
+            : null;
+          if (kpiObj && effectiveKpiObj && nextTargets) {
+            pendingTargetSync = {
+              kpi: kpiObj,
+              effectiveKpi: effectiveKpiObj,
+              goalsSnapshot: goals,
               targets: nextTargets,
-              updatedAt: serverTimestamp(),
-            });
+              sourceLabel: `Goal target sync (${goalId})`,
+            };
           }
         }
       } else {
@@ -1558,6 +1897,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           id: goalId,
           title: (String(data.title || '').trim() || 'Untitled Goal').slice(0, 200),
           level: level.slice(0, 120),
+          ...(resolvedUnitId ? { unitId: resolvedUnitId } : {}),
           parent: parent.slice(0, 128),
           owner: (String(data.owner || 'Site Manager').trim() || 'Site Manager').slice(0, 120),
           year: (String(data.year || year).trim() || year).slice(0, 40),
@@ -1572,7 +1912,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           description: String(data.description || '').slice(0, 2000),
           planWhat: String(data.planWhat || '').slice(0, 1000),
           resources: String(data.resources || '').slice(0, 1000),
-          planDue: String(data.planDue || '2027-12-31').slice(0, 40),
+          planDue: String(data.planDue || getDefaultPlanDueDate(String(data.year || year), year)).slice(0, 40),
           evaluation: String(data.evaluation || '').slice(0, 1000),
           isoRefs,
           riskRefs: String(data.riskRefs || '').slice(0, 240),
@@ -1588,24 +1928,34 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         addHistoryEntry(batch, `New goal ${goalId} saved as draft`);
 
-        const nextTargets = kpiObj ? computeUpdatedKpiTargets(newGoal as StrategicGoal, kpiObj, [...goals, newGoal as StrategicGoal]) : null;
-        if (kpiObj && nextTargets) {
-          batch.update(doc(db, 'workspaces', activeWorkspaceId, 'kpis', kpiObj.id), {
+        const goalsWithNew = [...goals, newGoal as StrategicGoal];
+        const nextTargets = effectiveKpiObj
+          ? computeUpdatedKpiTargets(newGoal as StrategicGoal, effectiveKpiObj, goalsWithNew)
+          : null;
+        if (kpiObj && effectiveKpiObj && nextTargets) {
+          pendingTargetSync = {
+            kpi: kpiObj,
+            effectiveKpi: effectiveKpiObj,
+            goalsSnapshot: goalsWithNew,
             targets: nextTargets,
-            updatedAt: serverTimestamp(),
-          });
+            sourceLabel: `Goal target sync (${goalId})`,
+          };
         }
       }
 
       try {
         await batch.commit();
-        toast('Goal saved — ISO references, KPI target & hierarchy synced', 'success');
+        if (pendingTargetSync) {
+          await syncSelectedYearKpiTargets(pendingTargetSync);
+        } else {
+          toast('Goal saved — ISO references, KPI target & hierarchy synced', 'success');
+        }
         return goalId;
       } catch (err) {
         return failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/goals/${goalId}`, 'Could not save goal');
       }
     },
-    [activeWorkspaceId, goals, initiatives, activeRole, isoStandards, kpis, baseFields, today, addHistoryEntry, approvals, year, toast, failMutation]
+    [activeWorkspaceId, goals, activeRole, members, user, isoStandards, kpis, effectiveKpis, baseFields, today, addHistoryEntry, approvals, year, syncSelectedYearKpiTargets, toast, failMutation]
   );
 
   const decideCatchballApproval = useCallback(
@@ -1651,6 +2001,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resources: decision === 'Approved' ? c.proposal.resources : '',
       };
 
+      let pendingTargetSync: {
+        kpi: KpiMetric;
+        effectiveKpi: KpiMetric;
+        goalsSnapshot: StrategicGoal[];
+        targets: Array<number | null>;
+        sourceLabel: string;
+      } | null = null;
+
       if (decision === 'Approved') {
         const revId = `ACT-REV-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
         batch.set(doc(db, 'workspaces', activeWorkspaceId, 'activities', revId), {
@@ -1664,6 +2022,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         const nextTarget = Number(c.proposal.target);
         const kObj = kpiById(kpis, g.kpi);
+        const effectiveKObj = kpiById(effectiveKpis, g.kpi) || kObj;
         const updatedGoal = {
           ...g,
           target: Number.isFinite(nextTarget) ? nextTarget : g.target,
@@ -1680,13 +2039,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
 
-        if (kObj) {
-          const nextTargets = computeUpdatedKpiTargets(updatedGoal, kObj, goals);
+        if (kObj && effectiveKObj) {
+          const nextTargets = computeUpdatedKpiTargets(updatedGoal, effectiveKObj, goals);
           if (nextTargets) {
-            batch.update(doc(db, 'workspaces', activeWorkspaceId, 'kpis', kObj.id), {
+            pendingTargetSync = {
+              kpi: kObj,
+              effectiveKpi: effectiveKObj,
+              goalsSnapshot: goals,
               targets: nextTargets,
-              updatedAt: serverTimestamp(),
-            });
+              sourceLabel: `Catchball approval (${c.id})`,
+            };
           }
         }
 
@@ -1773,12 +2135,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         await batch.commit();
-        toast(decision === 'Approved' ? 'Goal formally approved' : 'Changes requested', 'success');
+        if (pendingTargetSync) {
+          await syncSelectedYearKpiTargets(pendingTargetSync);
+        } else {
+          toast(decision === 'Approved' ? 'Goal formally approved' : 'Changes requested', 'success');
+        }
       } catch (err) {
         failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/approvals/${a.id}`, 'Could not save formal decision');
       }
     },
-    [activeWorkspaceId, approvals, catchballs, goals, activeRole, kpis, showModal, today, baseFields, isoStandards, addHistoryEntry, toast, failMutation]
+    [activeWorkspaceId, approvals, catchballs, goals, activeRole, kpis, effectiveKpis, showModal, today, baseFields, isoStandards, addHistoryEntry, syncSelectedYearKpiTargets, toast, failMutation]
   );
 
   const submitCatchballForApproval = useCallback(
@@ -2060,6 +2426,49 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const recordKpiActual = useCallback(
     async (kpiId: string) => {
       if (!activeWorkspaceId) return;
+      if (kpiSeriesBackend && activeWorkspace) {
+        const projected = kpiById(effectiveKpis, kpiId);
+        const legacyKpi = kpiById(kpis, kpiId) || null;
+        if (!projected || !legacyKpi) return;
+        const nextIdx = findNextUnmeasuredMonthIndex(projected.values);
+        if (nextIdx < 0) {
+          toast('All 12 months have been entered');
+          return;
+        }
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const val = await showModal({
+          type: 'prompt',
+          title: 'Record KPI Actual',
+          message: `Enter ${months[nextIdx]} (${year}) actual (${projected.unit}):`,
+          defaultValue: '',
+          required: true,
+          isNumber: true,
+        });
+        if (val === null) return;
+        const parsedVal = Number(String(val).trim().replace(',', '.'));
+        if (String(val).trim() === '' || !Number.isFinite(parsedVal)) {
+          toast('Enter a valid number', 'error');
+          return;
+        }
+        const res = await kpiSeriesBackend.adapter.upsertMonth({
+          auth: kpiSeriesAuthContext,
+          workspace: activeWorkspace,
+          kpi: legacyKpi,
+          goals,
+          year,
+          monthIndex: nextIdx,
+          actual: parsedVal,
+          updateActual: true,
+          updateTarget: false,
+        });
+        if (!res.ok) {
+          toast(res.message || 'Could not save KPI actual', 'error');
+          return;
+        }
+        setAnnualSeriesReloadTick((n) => n + 1);
+        toast(`${legacyKpi.id} (${year}) saved`, 'success');
+        return;
+      }
       const k = kpiById(kpis, kpiId);
       if (!k) return;
       if (!roleCan(activeRole, 'kpiWrite', k, { goals, initiatives })) {
@@ -2123,13 +2532,36 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI actual');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, plans, year, activeWorkspace?.year, showModal, today, toast, failMutation]
+    [activeWorkspaceId, kpiSeriesBackend, activeWorkspace, effectiveKpis, kpis, kpiSeriesAuthContext, activeRole, goals, initiatives, plans, year, showModal, today, toast, failMutation]
   );
 
   const updateKpiMonth = useCallback(
     async (kpiId: string, monthIndex: number, actual: number | null, target: number | null) => {
       if (!activeWorkspaceId) return;
       if (monthIndex < 0 || monthIndex > 11) return;
+      if (kpiSeriesBackend && activeWorkspace) {
+        const legacyKpi = kpiById(kpis, kpiId) || null;
+        if (!legacyKpi) return;
+        const res = await kpiSeriesBackend.adapter.upsertMonth({
+          auth: kpiSeriesAuthContext,
+          workspace: activeWorkspace,
+          kpi: legacyKpi,
+          goals,
+          year,
+          monthIndex,
+          actual,
+          target,
+          updateActual: true,
+          updateTarget: true,
+        });
+        if (!res.ok) {
+          toast(res.message || 'Could not save KPI month', 'error');
+          return;
+        }
+        setAnnualSeriesReloadTick((n) => n + 1);
+        toast(`${legacyKpi.id} (${year}) updated`, 'success');
+        return;
+      }
       const k = kpiById(kpis, kpiId);
       if (!k) return;
       if (!roleCan(activeRole, 'kpiWrite', k, { goals, initiatives })) {
@@ -2187,12 +2619,29 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI month');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, plans, year, activeWorkspace?.year, today, toast, failMutation]
+    [activeWorkspaceId, kpiSeriesBackend, activeWorkspace, kpis, kpiSeriesAuthContext, activeRole, goals, initiatives, plans, year, today, toast, failMutation]
   );
 
   const commitCsvImport = useCallback(
     async (records: ParsedCsvRecord[]): Promise<boolean> => {
       if (!activeWorkspaceId || !records.length) return false;
+      if (kpiSeriesBackend && activeWorkspace) {
+        const res = await kpiSeriesBackend.adapter.commitCsvBatch({
+          auth: kpiSeriesAuthContext,
+          workspace: activeWorkspace,
+          kpis,
+          goals,
+          year,
+          records,
+        });
+        if (!res.ok) {
+          toast(res.message || 'CSV import blocked', 'error');
+          return false;
+        }
+        setAnnualSeriesReloadTick((n) => n + 1);
+        toast(`Imported ${records.length} rows into ${year}`, 'success');
+        return true;
+      }
       if (activeRole === 'Department director' && records.some((r) => !roleCan(activeRole, 'kpiWrite', kpiById(kpis, r.key), { goals, initiatives }))) {
         toast('Import blocked: only KPIs assigned to your department may be updated', 'error');
         return false;
@@ -2264,7 +2713,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/kpis`, 'Could not import KPI CSV');
       }
     },
-    [activeWorkspaceId, activeRole, kpis, goals, initiatives, plans, year, activeWorkspace?.year, today, baseFields, addHistoryEntry, toast, failMutation]
+    [activeWorkspaceId, kpiSeriesBackend, activeWorkspace, kpiSeriesAuthContext, activeRole, kpis, goals, initiatives, plans, year, today, baseFields, addHistoryEntry, toast, failMutation]
   );
 
   const setMatrixRelationStrength = useCallback(
@@ -3680,7 +4129,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         recipientRole: leadershipRole(activeRole) ? 'Department director' : 'General director',
         recipientScope: (input.recipientScope || ASSIGNED_DEPARTMENT).slice(0, 120),
         turn: activeRole,
-        proposal: { target: targetNum, resources: cleanResources, due: (input.due || '2027-12-31').slice(0, 40), reason: cleanReason },
+        proposal: {
+          target: targetNum,
+          resources: cleanResources,
+          due: (input.due || getDefaultCatchballDueDate(g.year || year)).slice(0, 40),
+          reason: cleanReason,
+        },
         messages: [
           {
             id: 'M-001',
@@ -5311,7 +5765,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     members,
     plans,
     goals,
-    kpis,
+    kpis: effectiveKpis,
+    kpiAnnualSeries: kpiAnnualSeriesCapability,
     initiatives,
     projects,
     tasks,
