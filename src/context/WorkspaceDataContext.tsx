@@ -44,6 +44,27 @@ import type {
 import type { DomainSnapshot, ParsedCsvRecord } from '../domain/syncEngine';
 import type { OrgUnit } from '../domain/orgHierarchy';
 import type { KpiCorrectionEntry } from '../domain/reportingPeriod';
+import type {
+  KpiAnnualSeriesDoc,
+  KpiLegacyCopyPreview,
+  KpiSeriesResult,
+} from '../domain/kpiAnnualSeries';
+
+export interface KpiAnnualSeriesCapability {
+  enabled: boolean;
+  /** Clearly marked isolated synthetic sandbox label (null when disabled). */
+  isolatedSandboxLabel: string | null;
+  /** Authoritative write check using real membership/role/scope/shared-KPI guards (never UI preview escalation). */
+  canWriteKpi: (kpiId: string) => {
+    allowed: boolean;
+    reason?: string;
+    isSharedAcrossScopes?: boolean;
+  };
+  /** Read-only preview of optional human-verified copy from untouched legacy KPI into targetYear. */
+  previewLegacyCopyToYear: (kpiId: string, targetYear: string) => KpiSeriesResult<KpiLegacyCopyPreview>;
+  /** Explicit human-confirmed copy from untouched legacy KPI into a NEW targetYear series (never overwrites). */
+  confirmCopyLegacyToYear: (kpiId: string, targetYear: string) => Promise<KpiSeriesResult<KpiAnnualSeriesDoc>>;
+}
 
 export interface ModalConfig {
   isOpen: boolean;
@@ -215,6 +236,8 @@ export interface InjectedHierarchyData {
 export interface WorkspaceContextValue {
   // Active ID-hierarchy data interface (undefined on legacy workspaces without unit-ID model)
   hierarchyData?: InjectedHierarchyData;
+  /** Optional isolated Option A KPI annual series capability (OFF/undefined by default against live Firebase). */
+  kpiAnnualSeries?: KpiAnnualSeriesCapability;
 
   // Built-in local synthetic ID-hierarchy example workspace controls (inside ordinary AppShell)
   isLocalExampleWorkspace?: boolean;

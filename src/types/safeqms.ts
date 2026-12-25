@@ -254,6 +254,23 @@ export interface StrategicGoal extends BaseWorkspaceDoc {
   pendingRevision?: PendingGoalRevision;
 }
 
+export type KpiAnnualSeriesSourceType =
+  | 'direct_entry'
+  | 'csv_import'
+  | 'human_confirmed_legacy_copy';
+
+export type KpiAnnualSeriesMode =
+  | 'legacy_only'
+  | 'existing_year_series'
+  | 'empty_new_year';
+
+export interface KpiLegacyReference {
+  values: Array<number | null>;
+  targets: Array<number | null>;
+  source?: string;
+  sourceUpdated?: string;
+}
+
 export interface KpiMetric extends BaseWorkspaceDoc {
   id: string;
   name: string;
@@ -262,8 +279,24 @@ export interface KpiMetric extends BaseWorkspaceDoc {
   tolerance: number;
   values: Array<number | null>;
   targets: Array<number | null>;
+  /**
+   * Optional explicit 4-digit reporting year (e.g. '2027') when authentically stored on a per-year KPI series.
+   * Absent on legacy workspaces/{workspaceId}/kpis/{kpiId} Firestore documents (which only store 12 month slots).
+   * Never populated by guessing from the UI-selected Strategy Year.
+   */
+  year?: string;
   source?: string;
   sourceUpdated?: string;
+  /** Optional read-only projection state when isolated per-year series (Option A) is active. */
+  annualSeriesMode?: KpiAnnualSeriesMode;
+  annualSeriesSourceType?: KpiAnnualSeriesSourceType;
+  annualSeriesVersion?: number;
+  availableSeriesYears?: string[];
+  /** Untouched read-only snapshot of legacy parent KPI values/targets when projecting an explicit year series. */
+  legacyReference?: KpiLegacyReference | null;
+  /** True when multiple goals or multiple scopes reference this KPI ID (never presented as unit-specific). */
+  isSharedAcrossScopes?: boolean;
+  sharedScopeNames?: string[];
 }
 
 export interface SqdcMatrix {
@@ -392,6 +425,12 @@ export interface EscalatedBlocker extends BaseWorkspaceDoc {
   resolutionNote?: string;
   isAuto?: boolean;
   hasManualBlocker?: boolean;
+  /** Verified measured period (e.g. "Jul 2027") on client-derived verified-year AUTO-KPI signals. */
+  sourcePeriod?: string;
+  /** Authentic persisted 4-digit source year on client-derived AUTO-KPI signals, or null. */
+  sourceYear?: string | null;
+  /** Provenance classification for client-derived signals (never persisted to Firestore). */
+  signalProvenance?: 'verified_current' | 'historical_other_year' | 'undated_legacy';
 }
 
 export interface PdcaDecision {

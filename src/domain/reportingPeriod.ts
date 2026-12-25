@@ -871,7 +871,7 @@ export function evaluateGoalKpiComparison(params: {
     unit?: string;
     kpi?: string;
   };
-  kpi?: Pick<KpiMetric, 'id' | 'unit' | 'name'> | null;
+  kpi?: Pick<KpiMetric, 'id' | 'unit' | 'name' | 'year'> | null;
   activePlanYear?: string;
   sharingGoals?: ReadonlyArray<{ id: string }>;
 }): GoalKpiComparisonResult {
@@ -906,8 +906,15 @@ export function evaluateGoalKpiComparison(params: {
   const unitMismatch = hasStrictUnitMismatch(goalUnit, kpiUnit);
   const multiYearHorizon = isStrategicOrMultiYearGoal(goal);
   const goalSingleYear = !multiYearHorizon ? (goal.year || '').trim() : '';
+  const explicitKpiYear = parseExplicitFourDigitYear(kpi.year);
+  const kpiSeriesYearMismatch = Boolean(
+    explicitKpiYear &&
+      ((planYear && explicitKpiYear !== planYear) ||
+        (goalSingleYear && explicitKpiYear !== goalSingleYear))
+  );
   const periodMismatch = Boolean(
-    !multiYearHorizon && planYear && goalSingleYear && goalSingleYear !== planYear
+    (!multiYearHorizon && planYear && goalSingleYear && goalSingleYear !== planYear) ||
+      kpiSeriesYearMismatch
   );
 
   if (unitMismatch) {
@@ -955,6 +962,7 @@ export function evaluateGoalKpiComparison(params: {
   }
 
   if (periodMismatch) {
+    const mismatchLabelYear = explicitKpiYear && kpiSeriesYearMismatch ? explicitKpiYear : goalSingleYear;
     return {
       comparable: false,
       issue: 'period_mismatch',
@@ -967,14 +975,22 @@ export function evaluateGoalKpiComparison(params: {
       activePlanYear: planYear,
       goalUnit,
       kpiUnit,
-      statusLabelEn: `Historical (${goalSingleYear})`,
-      statusLabelSv: `Historiskt (${goalSingleYear})`,
-      detailEn: sharedKpi
-        ? `${goalSingleYear} annual goal (not evaluated as ${planYear}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
-        : `${goalSingleYear} annual goal — not evaluated as a ${planYear} annual goal`,
-      detailSv: sharedKpi
-        ? `Årsmål ${goalSingleYear} (bedöms ej som ${planYear}-årsmål) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
-        : `Årsmål ${goalSingleYear} — bedöms ej som ${planYear}-årsmål`,
+      statusLabelEn: kpiSeriesYearMismatch
+        ? `Not measured (${planYear || goalSingleYear})`
+        : `Historical (${goalSingleYear})`,
+      statusLabelSv: kpiSeriesYearMismatch
+        ? `Ej mätt (${planYear || goalSingleYear})`
+        : `Historiskt (${goalSingleYear})`,
+      detailEn: kpiSeriesYearMismatch
+        ? `KPI series belongs to ${explicitKpiYear} — no measured values for ${planYear || goalSingleYear}`
+        : sharedKpi
+          ? `${mismatchLabelYear} annual goal (not evaluated as ${planYear}) · shared KPI series (${sharedGoalCount} goals, not unit-specific)`
+          : `${mismatchLabelYear} annual goal — not evaluated as a ${planYear} annual goal`,
+      detailSv: kpiSeriesYearMismatch
+        ? `KPI-serien tillhör ${explicitKpiYear} — inga uppmätta värden för ${planYear || goalSingleYear}`
+        : sharedKpi
+          ? `Årsmål ${mismatchLabelYear} (bedöms ej som ${planYear}-årsmål) · gemensam KPI-serie (${sharedGoalCount} mål, ej enhetsspecifik)`
+          : `Årsmål ${mismatchLabelYear} — bedöms ej som ${planYear}-årsmål`,
     };
   }
 
@@ -1016,4 +1032,285 @@ export function evaluateGoalKpiComparison(params: {
     detailSv: null,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Conservative KPI Series Year Provenance & Wrong-Year Edit Guard
+// ---------------------------------------------------------------------------
+// Single source of truth for EVERY KPI display and write surface.
+// Never derives a KPI series's reporting year from the UI-selected Strategy Year
+// or mutable workspace.year when the KPI document itself lacks an explicit year.
+
+export const KPI_YEAR_UNKNOWN_SV = 'År ej dokumenterat';
+export const KPI_YEAR_UNKNOWN_EN = 'Year not recorded';
+
+export type KpiSeriesYearProvenance =
+  | 'explicit_match'
+  | 'explicit_other_year'
+  | 'unrecorded';
+
+export function parseExplicitFourDigitYear(value?: string | null): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^\d{4}$/.test(trimmed) ? trimmed : null;
+}
+
+export interface KpiSeriesYearContext {
+  /** Authentic persisted 4-digit year from kpi.year ONLY. Null when legacy KPI has no year field. */
+  sourceYear: string | null;
+  /** Normalized 4-digit selected Strategy Year (empty string if none). */
+  selectedYear: string;
+  /** Explicit match, explicit other year, or unrecorded legacy series. */
+  provenance: KpiSeriesYearProvenance;
+  /** True if at least one numeric actual (including 0) exists in kpi.values. */
+  hasRecordedValues: boolean;
+  /** True ONLY when provenance === 'explicit_match' and a numeric actual exists. */
+  isMeasuredForSelectedYear: boolean;
+  /** Localized unknown-year label ('År ej dokumenterat' / 'Year not recorded'). */
+  unknownYearLabel: string;
+  /** Either authentic sourceYear (e.g. '2027') or unknownYearLabel. Never selectedYear fallback. */
+  seriesYearLabel: string;
+  /** Safe Bowling Chart heading (e.g. '2027 Bowling Chart' or 'Bowling Chart · År ej dokumenterat'). */
+  bowlingChartHeading: string;
+  /** Formats a month slot honestly without ever stamping an unverified Strategy Year onto it. */
+  formatMonthPeriod: (monthIndex: number, short?: boolean) => string;
+  /** Formats latest measured period text for cards/lists, distinguishing 0 from null. */
+  formatMeasuredLine: (monthIndex: number | undefined, hasActual: boolean, short?: boolean) => string;
+  /** True when writing/editing must be blocked because selectedYear does not match the series's authentic year. */
+  editBlocked: boolean;
+  /** Localized reason why editing is blocked (null when editing is allowed). */
+  editBlockedReason: string | null;
+  editBlockedReasonEn: string | null;
+  editBlockedReasonSv: string | null;
+}
+
+export function resolveKpiSeriesYearContext(params: {
+  kpi?: Pick<KpiMetric, 'id' | 'values' | 'targets' | 'year'> | null;
+  selectedYear?: string | null;
+  /** Optional workspace base year used ONLY as a conservative write-guard reference, NEVER as a displayed KPI source year. */
+  workspaceBaseYear?: string | null;
+  /** Optional goals linked to this KPI (used ONLY as an additional wrong-year edit guard). */
+  linkedGoals?: ReadonlyArray<{ year?: string; horizon?: string }>;
+  /** Optional workspace strategy plans (used ONLY as an additional wrong-year edit guard). */
+  plans?: ReadonlyArray<{ period?: string }>;
+  lang?: AppLanguage;
+}): KpiSeriesYearContext {
+  const { kpi, linkedGoals = [], plans = [], lang = 'sv' } = params;
+  const sourceYear = parseExplicitFourDigitYear(kpi?.year);
+  const selectedYear = parseExplicitFourDigitYear(params.selectedYear) || '';
+  const baseYear = parseExplicitFourDigitYear(params.workspaceBaseYear);
+
+  const hasRecordedValues = Boolean(
+    kpi &&
+      Array.isArray(kpi.values) &&
+      kpi.values.some((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+  );
+
+  const provenance: KpiSeriesYearProvenance = sourceYear
+    ? selectedYear && sourceYear === selectedYear
+      ? 'explicit_match'
+      : 'explicit_other_year'
+    : 'unrecorded';
+
+  const unknownYearLabel = lang === 'en' ? KPI_YEAR_UNKNOWN_EN : KPI_YEAR_UNKNOWN_SV;
+  const seriesYearLabel = sourceYear ?? unknownYearLabel;
+  const bowlingChartHeading = sourceYear
+    ? `${sourceYear} Bowling Chart`
+    : `Bowling Chart · ${unknownYearLabel}`;
+
+  const formatMonthPeriod = (monthIndex: number, short = true): string => {
+    if (sourceYear) {
+      return formatPeriodLabel(sourceYear, monthIndex, lang, short);
+    }
+    return `${formatMonthName(monthIndex, lang, short)} (${unknownYearLabel})`;
+  };
+
+  const formatMeasuredLine = (
+    monthIndex: number | undefined,
+    hasActual: boolean,
+    short = true
+  ): string => {
+    const measuredPrefix = lang === 'en' ? 'Measured' : 'Uppmätt';
+    const historicalPrefix = lang === 'en' ? 'Historical' : 'Historisk';
+    const notMeasuredLabel = lang === 'en' ? 'Not measured' : 'Ej mätt';
+
+    if (!hasActual || monthIndex === undefined) {
+      return sourceYear ? `${notMeasuredLabel} (${sourceYear})` : notMeasuredLabel;
+    }
+    if (provenance === 'explicit_match' && sourceYear) {
+      return `${measuredPrefix}: ${formatPeriodLabel(sourceYear, monthIndex, lang, short)}`;
+    }
+    if (provenance === 'explicit_other_year' && sourceYear) {
+      return `${historicalPrefix}: ${formatPeriodLabel(sourceYear, monthIndex, lang, short)}`;
+    }
+    return `${measuredPrefix}: ${formatMonthName(monthIndex, lang, short)} (${unknownYearLabel})`;
+  };
+
+  let editBlocked = false;
+  let editBlockedReasonEn: string | null = null;
+  let editBlockedReasonSv: string | null = null;
+
+  if (provenance === 'explicit_other_year' && sourceYear) {
+    editBlocked = true;
+    editBlockedReasonEn = `Editing is blocked for strategy year ${selectedYear || 'selected'}: this KPI series belongs to ${sourceYear}. Switch strategy year to ${sourceYear} to edit.`;
+    editBlockedReasonSv = `Redigering är blockerad för strategiår ${selectedYear || 'valt år'}: denna KPI-serie tillhör ${sourceYear}. Byt strategiår till ${sourceYear} för att redigera.`;
+  } else if (provenance === 'unrecorded' && selectedYear) {
+    const linkedAnnualYears = Array.from(
+      new Set(
+        linkedGoals
+          .filter((g) => !isStrategicOrMultiYearGoal(g))
+          .map((g) => parseExplicitFourDigitYear(g.year))
+          .filter((y): y is string => Boolean(y))
+      )
+    );
+    const planSingleYears = Array.from(
+      new Set(
+        plans
+          .map((p) => parseExplicitFourDigitYear(p.period))
+          .filter((y): y is string => Boolean(y))
+      )
+    );
+
+    const differsFromWorkspaceBase = Boolean(baseYear && selectedYear !== baseYear);
+    const differsFromLinkedGoals = Boolean(
+      linkedAnnualYears.length > 0 && !linkedAnnualYears.includes(selectedYear)
+    );
+    const differsFromSinglePlans = Boolean(
+      planSingleYears.length > 0 && !planSingleYears.includes(selectedYear)
+    );
+    const unverifiedHistoryWithoutBase = Boolean(
+      hasRecordedValues && !baseYear && linkedAnnualYears.length === 0 && planSingleYears.length === 0
+    );
+
+    if (
+      differsFromWorkspaceBase ||
+      differsFromLinkedGoals ||
+      differsFromSinglePlans ||
+      unverifiedHistoryWithoutBase
+    ) {
+      editBlocked = true;
+      editBlockedReasonEn = `Editing is blocked for strategy year ${selectedYear}: this legacy KPI series has no documented source year and cannot be overwritten as ${selectedYear} actuals. Existing values are preserved.`;
+      editBlockedReasonSv = `Redigering är blockerad för strategiår ${selectedYear}: denna legacy KPI-serie saknar dokumenterat källår och kan inte skrivas över som utfall för ${selectedYear}. Befintliga värden bevaras.`;
+    }
+  }
+
+  return {
+    sourceYear,
+    selectedYear,
+    provenance,
+    hasRecordedValues,
+    isMeasuredForSelectedYear: provenance === 'explicit_match' && hasRecordedValues,
+    unknownYearLabel,
+    seriesYearLabel,
+    bowlingChartHeading,
+    formatMonthPeriod,
+    formatMeasuredLine,
+    editBlocked,
+    editBlockedReason: lang === 'en' ? editBlockedReasonEn : editBlockedReasonSv,
+    editBlockedReasonEn,
+    editBlockedReasonSv,
+  };
+}
+
+export interface WorkspaceKpiProvenanceSummary {
+  selectedYear: string;
+  allExplicitMatch: boolean;
+  hasUnrecorded: boolean;
+  hasOtherYear: boolean;
+  explicitYears: string[];
+  headerSubtitleEn: string;
+  headerSubtitleSv: string;
+  bannerNoticeEn: string | null;
+  bannerNoticeSv: string | null;
+}
+
+export function summarizeWorkspaceKpiProvenance(params: {
+  kpis: ReadonlyArray<Pick<KpiMetric, 'id' | 'values' | 'targets' | 'year'>>;
+  selectedYear?: string | null;
+  workspaceBaseYear?: string | null;
+  lang?: AppLanguage;
+}): WorkspaceKpiProvenanceSummary {
+  const { kpis, workspaceBaseYear, lang = 'sv' } = params;
+  const selectedYear = parseExplicitFourDigitYear(params.selectedYear) || '';
+
+  let hasUnrecorded = false;
+  let hasOtherYear = false;
+  let allExplicitMatch = kpis.length > 0;
+  const explicitYearSet = new Set<string>();
+
+  for (const kpi of kpis) {
+    const ctx = resolveKpiSeriesYearContext({ kpi, selectedYear, workspaceBaseYear, lang });
+    if (ctx.sourceYear) explicitYearSet.add(ctx.sourceYear);
+    if (ctx.provenance === 'unrecorded') {
+      hasUnrecorded = true;
+      allExplicitMatch = false;
+    } else if (ctx.provenance === 'explicit_other_year') {
+      hasOtherYear = true;
+      allExplicitMatch = false;
+    }
+  }
+
+  const explicitYears = Array.from(explicitYearSet).sort();
+
+  let headerSubtitleEn: string;
+  let headerSubtitleSv: string;
+  let bannerNoticeEn: string | null = null;
+  let bannerNoticeSv: string | null = null;
+
+  if (allExplicitMatch && selectedYear) {
+    headerSubtitleEn = `Latest measured monthly actual vs target from KPI series (${selectedYear})`;
+    headerSubtitleSv = `Senaste uppmätta månadsutfall mot mål ur KPI-serien (${selectedYear})`;
+  } else if (hasUnrecorded && explicitYears.length === 0) {
+    headerSubtitleEn = selectedYear
+      ? `Preserved legacy monthly KPI series (${KPI_YEAR_UNKNOWN_EN}) — not attributed to ${selectedYear}`
+      : `Preserved legacy monthly KPI series (${KPI_YEAR_UNKNOWN_EN})`;
+    headerSubtitleSv = selectedYear
+      ? `Bevarad månatlig KPI-serie (${KPI_YEAR_UNKNOWN_SV}) — tillskrivs inte ${selectedYear}`
+      : `Bevarad månatlig KPI-serie (${KPI_YEAR_UNKNOWN_SV})`;
+    bannerNoticeEn = selectedYear
+      ? `Selected strategy year is ${selectedYear}, but these legacy KPI series have no persisted source year (${KPI_YEAR_UNKNOWN_EN}). Preserved monthly values are shown without attributing them to ${selectedYear}; period tracking for ${selectedYear} is Not measured.`
+      : `These legacy KPI series have no persisted source year (${KPI_YEAR_UNKNOWN_EN}). Preserved monthly values are shown without guessing a year.`;
+    bannerNoticeSv = selectedYear
+      ? `Valt strategiår är ${selectedYear}, men dessa legacy KPI-serier saknar dokumenterat källår (${KPI_YEAR_UNKNOWN_SV}). Bevarade månadsvärden visas utan att tillskrivas ${selectedYear}; perioduppföljning för ${selectedYear} är Ej mätt.`
+      : `Dessa legacy KPI-serier saknar dokumenterat källår (${KPI_YEAR_UNKNOWN_SV}). Bevarade månadsvärden visas utan att gissa årtal.`;
+  } else if (hasOtherYear && !hasUnrecorded) {
+    const yrsText = explicitYears.join(', ');
+    headerSubtitleEn = selectedYear
+      ? `Latest historical monthly actuals (${yrsText}) — Not measured for ${selectedYear}`
+      : `Latest measured monthly actual vs target from KPI series (${yrsText})`;
+    headerSubtitleSv = selectedYear
+      ? `Senaste historiska månadsutfall (${yrsText}) — Ej mätt för ${selectedYear}`
+      : `Senaste uppmätta månadsutfall mot mål ur KPI-serien (${yrsText})`;
+    bannerNoticeEn = selectedYear
+      ? `Selected strategy year is ${selectedYear}, while these KPI series belong to ${yrsText}. Period tracking for ${selectedYear} is Not measured; historical latest values are kept strictly labeled with ${yrsText}.`
+      : null;
+    bannerNoticeSv = selectedYear
+      ? `Valt strategiår är ${selectedYear}, medan dessa KPI-serier tillhör ${yrsText}. Perioduppföljning för ${selectedYear} är Ej mätt; historiska senaste utfall visas tydligt märkta med ${yrsText}.`
+      : null;
+  } else if (hasUnrecorded || hasOtherYear) {
+    headerSubtitleEn = `Monthly KPI series — each card shows its documented measurement period`;
+    headerSubtitleSv = `Månatliga KPI-serier — varje kort visar sin dokumenterade mätperiod`;
+    bannerNoticeEn = selectedYear
+      ? `Selected strategy year is ${selectedYear}. KPI series without a matching ${selectedYear} record are shown with their authentic year or "${KPI_YEAR_UNKNOWN_EN}" — never attributed to ${selectedYear}.`
+      : null;
+    bannerNoticeSv = selectedYear
+      ? `Valt strategiår är ${selectedYear}. KPI-serier utan matchande ${selectedYear}-serie visas med sitt faktiska år eller "${KPI_YEAR_UNKNOWN_SV}" — aldrig tillskrivna ${selectedYear}.`
+      : null;
+  } else {
+    headerSubtitleEn = 'Latest measured monthly actual vs target from linked KPI series';
+    headerSubtitleSv = 'Senaste uppmätta månadsutfall mot mål ur kopplade KPI-serier';
+  }
+
+  return {
+    selectedYear,
+    allExplicitMatch,
+    hasUnrecorded,
+    hasOtherYear,
+    explicitYears,
+    headerSubtitleEn,
+    headerSubtitleSv,
+    bannerNoticeEn,
+    bannerNoticeSv,
+  };
+}
+
 

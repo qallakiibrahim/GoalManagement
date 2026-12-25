@@ -3334,6 +3334,7 @@ export function buildScopedLocalWorkspaceProjection(
       unit: def.unit,
       direction: def.direction,
       tolerance: def.tolerance,
+      year: ser.year,
       targets: ser.targets,
       values: ser.values,
       source: 'Manuell enhetsserie (ingen automatisk aggregering)',

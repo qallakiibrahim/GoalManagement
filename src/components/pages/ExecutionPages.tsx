@@ -386,16 +386,16 @@ export const ProjectsListPage: React.FC = () => {
 };
 
 export const InitiativeFormPage: React.FC = () => {
-  const { scope, goals, initiatives, activeRole, createInitiative, navigate } = useWorkspace();
+  const { user, scope, goals, initiatives, activeRole, createInitiative, navigate } = useWorkspace();
   const { t } = useLanguage();
   const visibleGoals = roleVisibleGoals(goals, scope, activeRole).filter((g) =>
     roleCan(activeRole, 'initiativeWrite', { goal: g.id }, { goals, initiatives })
   );
 
   const [title, setTitle] = useState('');
-  const [owner, setOwner] = useState('Production Manager');
+  const [owner, setOwner] = useState(user?.displayName || '');
   const [goal, setGoal] = useState(visibleGoals[0]?.id || '');
-  const [budget, setBudget] = useState('€15,000');
+  const [budget, setBudget] = useState('');
   const [valueStream, setValueStream] = useState('');
   const [isBottleneck, setIsBottleneck] = useState(true);
   const [description, setDescription] = useState('');
@@ -858,6 +858,7 @@ export const InitiativeDetailPage: React.FC = () => {
 
 export const ProjectA3Page: React.FC = () => {
   const {
+    user,
     routeId,
     projects,
     initiatives,
@@ -886,8 +887,10 @@ export const ProjectA3Page: React.FC = () => {
 
   // Quick add task inline
   const [taskTitle, setTaskTitle] = useState('');
-  const [taskOwner, setTaskOwner] = useState('Team Leader');
-  const [taskDue, setTaskDue] = useState('2027-08-30');
+  const [taskOwner, setTaskOwner] = useState(
+    activeRole === 'Basic user' ? 'Team Leader' : project?.owner || user?.displayName || ''
+  );
+  const [taskDue, setTaskDue] = useState('');
   const [savingA3, setSavingA3] = useState(false);
 
   useEffect(() => {

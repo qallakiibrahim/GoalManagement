@@ -42,6 +42,7 @@ import {
   getKpiPeriodSummary,
   makeKpiDraftKey,
   parseDecimalInput,
+  resolveKpiSeriesYearContext,
   resolveSeriesAnnualTargetContext,
 } from '../../domain/reportingPeriod';
 import { Card, SectionHeader, SqdcStrip, StatusBadge } from '../ui/Badge';
@@ -74,6 +75,8 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
   const {
     activeRole,
     enabledModules,
+    year,
+    activeWorkspace,
     navigate,
     resolveBlocker,
     reopenBlocker,
@@ -260,7 +263,7 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
               >
                 {Array.from({ length: 12 }, (_, idx) => (
                   <option key={idx} value={idx}>
-                    {formatMonthName(idx, lang, true)} {deptSeries[0]?.year || '2027'}
+                    {formatMonthName(idx, lang, true)} {deptSeries[0]?.year || year || activeWorkspace?.year || String(new Date().getFullYear())}
                   </option>
                 ))}
               </select>
@@ -734,12 +737,15 @@ const HierarchyDepartmentFocusView: React.FC<{ data: InjectedHierarchyData }> = 
 const LeadershipFocusPage: React.FC = () => {
   const { lang, t, tScope, tMonth } = useLanguage();
   const {
+    user,
     activeWorkspace,
+    members,
     activeRole,
     isActualAdmin,
     enabledModules,
     domainSnapshot,
     year,
+    plans,
     goals,
     kpis,
     initiatives,
@@ -752,6 +758,7 @@ const LeadershipFocusPage: React.FC = () => {
     toggleTaskStatus,
     togglePulseCardDone,
     updateKpiMonth,
+    kpiAnnualSeries,
     openQuickCreate,
     toast,
   } = useWorkspace();
@@ -762,14 +769,29 @@ const LeadershipFocusPage: React.FC = () => {
   const [savingKpiId, setSavingKpiId] = useState<string | null>(null);
 
   const xData = useMemo(() => xm3Data(domainSnapshot), [domainSnapshot]);
-  const ownerOptions = xData.owners.map((o) => o.name);
+  const realRecordOwners = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of goals) if (g.owner?.trim()) set.add(g.owner.trim());
+    for (const i of initiatives) if (i.owner?.trim()) set.add(i.owner.trim());
+    for (const tk of tasks) if (tk.owner?.trim()) set.add(tk.owner.trim());
+    for (const c of pulseCards) if (c.owner?.trim()) set.add(c.owner.trim());
+    for (const m of members) if (m.displayName?.trim()) set.add(m.displayName.trim());
+    if (user?.displayName?.trim()) set.add(user.displayName.trim());
+    return [...set];
+  }, [goals, initiatives, tasks, pulseCards, members, user?.displayName]);
+  const ownerOptions = realRecordOwners;
   const defaultOwner =
     activeRole === 'Department director'
-      ? 'Production Manager'
+      ? ownerOptions.includes('Production Manager')
+        ? 'Production Manager'
+        : ownerOptions[0] || user?.displayName || ''
       : activeRole === 'Basic user'
-        ? 'Team Leader'
-        : ownerOptions[0] || 'Site Manager';
+        ? ownerOptions.includes('Team Leader')
+          ? 'Team Leader'
+          : ownerOptions[0] || user?.displayName || ''
+        : ownerOptions[0] || user?.displayName || '';
   const currentOwner = ownerOptions.includes(myFocusOwner) ? myFocusOwner : defaultOwner;
+  const selectableOwners = [...new Set([defaultOwner, ...ownerOptions].filter(Boolean))];
 
   const influence = useMemo(
     () => xm3Influence(domainSnapshot, xData, 'owner', currentOwner),
@@ -826,9 +848,18 @@ const LeadershipFocusPage: React.FC = () => {
 
   const isBlankWorkspace = goals.length === 0 && kpis.length === 0;
   const openTaskCount = myTasks.filter((tk) => tk.status !== 'Done').length;
-  const kpisMissingThisMonth = myKpis.filter(
-    (k) => k.values[currentMonthIdx] === null || k.values[currentMonthIdx] === undefined
-  ).length;
+  const kpisMissingThisMonth = myKpis.filter((k) => {
+    const kCtx = resolveKpiSeriesYearContext({
+      kpi: k,
+      selectedYear: year,
+      workspaceBaseYear: activeWorkspace?.year,
+      linkedGoals: goals.filter((g) => g.kpi === k.id),
+      plans,
+      lang,
+    });
+    if (kCtx.provenance !== 'explicit_match') return true;
+    return k.values[currentMonthIdx] === null || k.values[currentMonthIdx] === undefined;
+  }).length;
   const canCreateGoal = roleCan(activeRole, 'goalCreate', null, { goals, initiatives });
   const isAuditor = activeRole === 'Auditor';
   const canWriteAnyKpi =
@@ -866,6 +897,25 @@ const LeadershipFocusPage: React.FC = () => {
   const handleInlineKpiSave = async (kpiId: string) => {
     const kpi = kpis.find((x) => x.id === kpiId);
     if (!kpi) return;
+    const kCtx = resolveKpiSeriesYearContext({
+      kpi,
+      selectedYear: year,
+      workspaceBaseYear: activeWorkspace?.year,
+      linkedGoals: goals.filter((g) => g.kpi === kpi.id),
+      plans,
+      lang,
+    });
+    if (kCtx.editBlocked) {
+      toast(kCtx.editBlockedReason || t('Editing blocked for selected strategy year', 'Redigering blockerad för valt strategiår'), 'error');
+      return;
+    }
+    if (kpiAnnualSeries?.enabled) {
+      const check = kpiAnnualSeries.canWriteKpi(kpi.id);
+      if (!check.allowed) {
+        toast(check.reason || t('Editing not allowed for this KPI', 'Redigering ej tillåten för denna KPI'), 'error');
+        return;
+      }
+    }
     const raw = kpiDrafts[kpiId];
     const currentActual = kpi.values[currentMonthIdx];
     const textVal =
@@ -903,18 +953,20 @@ const LeadershipFocusPage: React.FC = () => {
         actions={
           <div data-tour="myfocus-header" className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <Compass className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <select
-              value={currentOwner}
-              onChange={(e) => setMyFocusOwner(e.target.value)}
-              aria-label={t('Select owner focus', 'Välj ansvarsfokus')}
-              className="max-w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] min-h-[36px]"
-            >
-              {[...new Set([defaultOwner, ...ownerOptions])].map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
+            {selectableOwners.length > 0 && (
+              <select
+                value={currentOwner}
+                onChange={(e) => setMyFocusOwner(e.target.value)}
+                aria-label={t('Select owner focus', 'Välj ansvarsfokus')}
+                className="max-w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] min-h-[36px]"
+              >
+                {selectableOwners.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            )}
             {canCreateGoal && !isAuditor && (
               <button
                 type="button"
@@ -1119,14 +1171,29 @@ const LeadershipFocusPage: React.FC = () => {
 
       {/* Accountability KPIs with Inline Quick-Log */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {myKpis.slice(0, 4).map((k) => {
+        {myKpis.map((k) => {
           const periodSummary = getKpiPeriodSummary(k, currentMonthIdx);
+          const kCtx = resolveKpiSeriesYearContext({
+            kpi: k,
+            selectedYear: year,
+            workspaceBaseYear: activeWorkspace?.year,
+            linkedGoals: goals.filter((g) => g.kpi === k.id),
+            plans,
+            lang,
+          });
+          const isOtherExplicitYear = kCtx.provenance === 'explicit_other_year';
+          const isNotCurrentYear = kCtx.provenance !== 'explicit_match';
           const linkedGoals = goalsByKpiId.get(k.id) || [];
           const hasSharedGoals = linkedGoals.length > 1;
           const unitMismatchGoal = linkedGoals.find(
             (lg) => goalComparisonById.get(lg.id)?.unitMismatch
           );
-          const canWrite = !isAuditor && roleCan(activeRole, 'kpiWrite', k, { goals, initiatives });
+          const seriesWriteCheck = kpiAnnualSeries?.enabled ? kpiAnnualSeries.canWriteKpi(k.id) : null;
+          const canWrite =
+            !isAuditor &&
+            roleCan(activeRole, 'kpiWrite', k, { goals, initiatives }) &&
+            !kCtx.editBlocked &&
+            (seriesWriteCheck ? seriesWriteCheck.allowed : true);
           const mActual = k.values[currentMonthIdx];
           const valStr =
             kpiDrafts[k.id] !== undefined
@@ -1152,6 +1219,8 @@ const LeadershipFocusPage: React.FC = () => {
                   <span className="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                     {t('Unit check', 'Enhetskontroll')}
                   </span>
+                ) : isNotCurrentYear ? (
+                  <StatusBadge label="Not measured" />
                 ) : hasSharedGoals ? (
                   <span className="inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)]">
                     {t('Shared KPI', 'Gemensam KPI')}
@@ -1167,10 +1236,30 @@ const LeadershipFocusPage: React.FC = () => {
               >
                 {k.name}
               </button>
-              <div className="text-lg font-bold font-mono tabular-nums text-[var(--ink)]">
-                {periodSummary.selectedActual ?? '—'} {k.unit}{' '}
-                <span className="text-xs font-normal text-[var(--muted)]">/ {periodSummary.selectedTarget ?? '—'}</span>
-              </div>
+              {isNotCurrentYear ? (
+                <div className="space-y-0.5">
+                  <div className="text-base font-bold font-mono tabular-nums text-[var(--muted)]">
+                    {t('Not measured', 'Ej mätt')} ({year})
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[var(--muted)]">
+                    {isOtherExplicitYear
+                      ? kCtx.formatMonthPeriod(currentMonthIdx, true)
+                      : `${t('Preserved', 'Bevarat')} · ${kCtx.formatMonthPeriod(currentMonthIdx, true)}`}
+                    : {periodSummary.selectedActual ?? '—'} {k.unit} /{' '}
+                    {periodSummary.selectedTarget ?? '—'}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <div className="text-lg font-bold font-mono tabular-nums text-[var(--ink)]">
+                    {periodSummary.selectedActual ?? '—'} {k.unit}{' '}
+                    <span className="text-xs font-normal text-[var(--muted)]">/ {periodSummary.selectedTarget ?? '—'}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--muted)]">
+                    {kCtx.formatMonthPeriod(currentMonthIdx, true)}
+                  </div>
+                </div>
+              )}
               {unitMismatchGoal && (
                 <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
                   {t(
@@ -1187,7 +1276,7 @@ const LeadershipFocusPage: React.FC = () => {
                   )}
                 </p>
               )}
-              {canWrite && (
+              {canWrite ? (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1204,7 +1293,7 @@ const LeadershipFocusPage: React.FC = () => {
                     value={valStr}
                     onChange={(e) => setKpiDrafts((prev) => ({ ...prev, [k.id]: e.target.value }))}
                     placeholder="—"
-                    aria-label={`${k.name} ${tMonth(currentMonthIdx)}`}
+                    aria-label={`${k.name} ${kCtx.formatMonthPeriod(currentMonthIdx, true)}`}
                     className="w-full min-w-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-1 font-mono tabular-nums text-xs text-[var(--ink)]"
                   />
                   <button
@@ -1220,7 +1309,11 @@ const LeadershipFocusPage: React.FC = () => {
                     <Check className="w-3.5 h-3.5" />
                   </button>
                 </form>
-              )}
+              ) : kCtx.editBlocked && !isAuditor ? (
+                <div className="pt-2 border-t border-[var(--border)] text-[11px] text-amber-800 dark:text-amber-300">
+                  {t('Read-only for selected strategy year', 'Skrivskyddad för valt strategiår')}
+                </div>
+              ) : null}
             </Card>
           );
         })}
@@ -1239,15 +1332,26 @@ const LeadershipFocusPage: React.FC = () => {
               {myGoals.map((g) => {
                 const cmp = goalComparisonById.get(g.id);
                 const linkedKpi = g.kpi ? kpiById.get(g.kpi) : undefined;
-                const kpiSummary = linkedKpi && cmp?.comparable ? getKpiPeriodSummary(linkedKpi, currentMonthIdx) : null;
+                const linkedKpiCtx = linkedKpi
+                  ? resolveKpiSeriesYearContext({
+                      kpi: linkedKpi,
+                      selectedYear: year,
+                      workspaceBaseYear: activeWorkspace?.year,
+                      linkedGoals: goals.filter((lg) => lg.kpi === linkedKpi.id),
+                      plans,
+                      lang,
+                    })
+                  : null;
+                const kpiSummary =
+                  linkedKpi && cmp?.comparable && linkedKpiCtx?.provenance === 'explicit_match'
+                    ? getKpiPeriodSummary(linkedKpi, currentMonthIdx)
+                    : null;
                 const nonComparable = Boolean(cmp && !cmp.comparable && cmp.issue !== 'no_kpi');
                 const nonCompLabel = cmp ? (lang === 'sv' ? cmp.statusLabelSv : cmp.statusLabelEn) : null;
                 const nonCompDetail = cmp ? (lang === 'sv' ? cmp.detailSv : cmp.detailEn) : null;
                 const liveStatus = kpiSummary
                   ? kpiSummary.selectedStatus.label
-                  : linkedKpi
-                    ? 'Not measured'
-                    : 'Not measured';
+                  : 'Not measured';
 
                 return (
                   <button

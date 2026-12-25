@@ -295,6 +295,7 @@ test('BM-1: voluntary Starta tavelmöte opens 3-step Tier 1 view with honest mon
     unit: 'inc',
     direction: 'lower',
     tolerance: 0,
+    year: '2027',
     values: [0, 0, null, null, null, null, null, null, null, null, null, null],
     targets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   };

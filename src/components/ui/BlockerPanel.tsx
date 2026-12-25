@@ -118,7 +118,11 @@ export const BlockerBox: React.FC<{
             {info.typeLabel} {info.code} · {info.title}
           </div>
           <div className="text-xs text-[var(--muted)]">
-            {tScope(blocker.scope)} · {t('Owner', 'Ägare')}: <span className="font-medium text-[var(--ink)]">{blocker.owner}</span>
+            {tScope(blocker.scope)} · {t('Owner', 'Ägare')}:{' '}
+            <span className="font-medium text-[var(--ink)]">
+              {blocker.owner?.trim() || t('Not specified', 'Ej angivet')}
+            </span>
+            {blocker.sourcePeriod ? ` · ${t('Period', 'Period')}: ${blocker.sourcePeriod}` : ''}
             {blocker.raisedAt ? ` · ${t('Raised', 'Rapporterad')} ${blocker.raisedAt}` : ''}
           </div>
         </div>
@@ -224,14 +228,16 @@ export const BlockerExceptionList: React.FC<{
 
               {/* Owner & Scope */}
               <div className="lg:col-span-2 min-w-0 text-xs">
-                <div className="font-medium text-[var(--ink)] truncate">{b.owner}</div>
+                <div className="font-medium text-[var(--ink)] truncate">
+                  {b.owner?.trim() || t('Not specified', 'Ej angivet')}
+                </div>
                 <div className="text-[11px] text-[var(--muted)] truncate">{tScope(b.scope)}</div>
               </div>
 
-              {/* Raised Date */}
+              {/* Raised Date or Verified Source Period */}
               <div className="lg:col-span-1 text-[11px] font-mono tabular-nums text-[var(--muted)]">
                 <span className="lg:hidden font-sans font-semibold mr-1">{t('Raised', 'Datum')}:</span>
-                {b.raisedAt || '—'}
+                {b.raisedAt || b.sourcePeriod || '—'}
               </div>
 
               {/* Existing Actions (identical handlers & role guards as BlockerBox) */}

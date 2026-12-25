@@ -444,7 +444,7 @@ const FullSopGuidePage: React.FC = () => {
           <Card className="lg:col-span-5 p-5 space-y-3">
             <div>
               <div className="text-[11px] font-mono font-semibold text-teal-700 dark:text-teal-300">
-                PRAKTISKT EXEMPEL
+                EXEMPEL · ILLUSTRATIVT UTBILDNINGSCASE (EJ AKTIV KUNDARBETSYTA)
               </div>
               <h3 className="text-sm font-bold text-[var(--ink)] mt-0.5">{ch.practicalExample.heading}</h3>
               <p className="text-xs text-[var(--muted)] mt-1 leading-relaxed">{ch.practicalExample.summary}</p>
@@ -656,6 +656,19 @@ const FullSopGuidePage: React.FC = () => {
           </div>
         }
       />
+
+      <div
+        data-testid="sop-example-notice"
+        className="rounded-xl border border-teal-600/25 bg-teal-600/6 dark:border-teal-400/25 dark:bg-teal-400/8 px-4 py-3 text-xs text-[var(--ink)] flex items-start gap-2.5 no-print"
+      >
+        <Info className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <strong className="font-semibold">Exempel vs. skarp arbetsyta:</strong>{' '}
+          Siffror i kapitelstatus och översikt hämtas direkt från din aktiva arbetsyta ({activeWorkspace?.name || scope} · {year}).
+          Alla praktiska fallbeskrivningar och övningssandboxar nedan är tydligt märkta som{' '}
+          <strong>Exempel</strong> och påverkar aldrig sparad verksamhetsdata.
+        </p>
+      </div>
 
       {/* Interactive Training Progress & Mode Navigation Bar */}
       <Card className="p-4 space-y-4 no-print">

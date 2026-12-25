@@ -36,11 +36,13 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
   onClose,
 }) => {
   const { lang, t } = useLanguage();
-  const { createWorkspaceFromWizard } = useWorkspace();
+  const { year, createWorkspaceFromWizard } = useWorkspace();
+  const defaultYear = /^\d{4}$/.test(year || '') ? year : String(new Date().getFullYear());
+  const starterYears = [...new Set([defaultYear, '2026', '2027', '2028', '2029'])].sort();
 
   const [step, setStep] = useState<1 | 2>(1);
   const [wsName, setWsName] = useState(initialName);
-  const [wsYear, setWsYear] = useState('2027');
+  const [wsYear, setWsYear] = useState(defaultYear);
   const [selectedTier, setSelectedTier] = useState<Exclude<PackageTier, 'custom'>>('base');
   const [selectedTemplate, setSelectedTemplate] = useState<IndustryTemplateId>('manufacturing');
   const [submitting, setSubmitting] = useState(false);
@@ -49,11 +51,11 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
     if (!open) return;
     setStep(1);
     setWsName(initialName);
-    setWsYear('2027');
+    setWsYear(defaultYear);
     setSelectedTier('base');
     setSelectedTemplate('manufacturing');
     setSubmitting(false);
-  }, [open, initialName]);
+  }, [open, initialName, defaultYear]);
 
   useEffect(() => {
     if (!open) return;
@@ -192,8 +194,8 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
                     value={wsName}
                     onChange={(e) => setWsName(e.target.value)}
                     placeholder={t(
-                      'e.g. Nordic Precision AB 2027',
-                      't.ex. Nordiska Verkstad AB 2027'
+                      'Example: Your Company Name',
+                      'Exempel: Ert företagsnamn'
                     )}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
                   />
@@ -207,9 +209,11 @@ export const WorkspaceStarterModal: React.FC<WorkspaceStarterModalProps> = ({
                     onChange={(e) => setWsYear(e.target.value)}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm font-mono text-[var(--ink)]"
                   >
-                    <option value="2026">2026</option>
-                    <option value="2027">2027</option>
-                    <option value="2028">2028</option>
+                    {starterYears.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

@@ -23,6 +23,7 @@ export const IsoPage: React.FC = () => {
     kpis,
     isoStandards,
     isoCatalogSource,
+    activeRole,
     isActualAdmin,
     importIsoCatalog,
     restoreDemoIso,
@@ -31,7 +32,7 @@ export const IsoPage: React.FC = () => {
   } = useWorkspace();
   const { t } = useLanguage();
 
-  const visibleGoals = roleVisibleGoals(goals, scope, isActualAdmin ? 'Administratör' : 'QMS auditor');
+  const visibleGoals = roleVisibleGoals(goals, scope, activeRole);
   const [jsonError, setJsonError] = useState('');
 
   const handleCatalogFile = async (e: React.ChangeEvent<HTMLInputElement>) => {

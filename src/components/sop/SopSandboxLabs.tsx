@@ -14,7 +14,7 @@ const SandboxFrame: React.FC<{
     <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] pb-3">
       <div>
         <div className="text-[11px] font-mono font-bold text-teal-700 dark:text-teal-300">
-          ÖVA SJÄLV · SÄKER TRÄNINGSSANDBOX (PÅVERKAR EJ SKARP DATA)
+          EXEMPEL · ÖVA SJÄLV · SÄKER TRÄNINGSSANDBOX (EJ SKARP KUNDATA)
         </div>
         <h4 className="text-sm font-bold text-[var(--ink)] mt-0.5">{title}</h4>
         <p className="text-xs text-[var(--muted)] mt-0.5">{subtitle}</p>

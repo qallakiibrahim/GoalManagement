@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
@@ -14,6 +14,7 @@ import { ALL_SCOPES, ASSIGNED_DEPARTMENT } from '../../types/safeqms';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import {
+  blockerMatchesScope,
   isLimitedRole,
   leadershipRole,
   permittedParents,
@@ -23,8 +24,12 @@ import {
 export const QuickCreateDrawer: React.FC = () => {
   const { t, tScope } = useLanguage();
   const {
+    user,
+    activeWorkspace,
     quickCreateOpen,
     closeQuickCreate,
+    route,
+    routeId,
     activeRole,
     enabledModules,
     scope,
@@ -53,11 +58,12 @@ export const QuickCreateDrawer: React.FC = () => {
     [activeRole]
   );
 
+  const activePlanYear = year || activeWorkspace?.year || String(new Date().getFullYear());
+
   const defaultOwner = useMemo(() => {
-    if (activeRole === 'Department director') return 'Production Manager';
     if (activeRole === 'Basic user') return 'Team Leader';
-    return members[0]?.displayName || 'Site Manager';
-  }, [activeRole, members]);
+    return user?.displayName || members[0]?.displayName || '';
+  }, [activeRole, user?.displayName, members]);
 
   // Step A: Goal fields
   const [goalTitle, setGoalTitle] = useState('');
@@ -65,19 +71,20 @@ export const QuickCreateDrawer: React.FC = () => {
     allowedScopes.includes(scope) ? scope : allowedScopes[0]
   );
   const [goalOwner, setGoalOwner] = useState(defaultOwner);
-  const [goalTarget, setGoalTarget] = useState('80');
+  const [goalTarget, setGoalTarget] = useState('');
   const [goalUnit, setGoalUnit] = useState('%');
-  const [goalDue, setGoalDue] = useState(`${year || '2027'}-12-31`);
+  const [goalDue, setGoalDue] = useState(`${activePlanYear}-12-31`);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [parentGoalId, setParentGoalId] = useState('');
   const [goalBaseline, setGoalBaseline] = useState('');
   const [goalResources, setGoalResources] = useState('');
   const [goalIsoRef, setGoalIsoRef] = useState('');
 
-  // Step B: KPI fields
-  const [includeKpi, setIncludeKpi] = useState(true);
+  // Step B: KPI fields — off by default so generic QuickCreate never auto-links kpis[0]
+  const [includeKpi, setIncludeKpi] = useState(false);
   const [kpiMode, setKpiMode] = useState<'new' | 'existing'>(canCreateKpi ? 'new' : 'existing');
-  const [existingKpiId, setExistingKpiId] = useState(kpis[0]?.id || '');
+  const [existingKpiId, setExistingKpiId] = useState('');
+  const [kpiResetNotice, setKpiResetNotice] = useState('');
   const [kpiName, setKpiName] = useState('');
   const [kpiNameTouched, setKpiNameTouched] = useState(false);
   const [kpiDirection, setKpiDirection] = useState<'higher' | 'lower'>('higher');
@@ -93,10 +100,34 @@ export const QuickCreateDrawer: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const wasOpenRef = useRef(false);
 
-  // Sync defaults when opening
+  const isKpiValidForLevel = useCallback(
+    (kpiId: string, level: string): boolean => {
+      if (!kpiId) return false;
+      if (!kpis.some((k) => k.id === kpiId)) return false;
+      if (level === 'Organization') return true;
+      const linkedGoals = goals.filter((g) => g.kpi === kpiId);
+      if (linkedGoals.length === 0) return true;
+      return linkedGoals.some((g) => blockerMatchesScope(g.level, level));
+    },
+    [kpis, goals]
+  );
+
+  const eligibleExistingKpis = useMemo(
+    () => kpis.filter((k) => isKpiValidForLevel(k.id, goalLevel)),
+    [kpis, goalLevel, isKpiValidForLevel]
+  );
+
+  // Sync defaults only when drawer transitions from closed -> open (never wipe user input mid-edit)
   useEffect(() => {
-    if (!quickCreateOpen) return;
+    if (!quickCreateOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const preferredLevel = allowedScopes.includes(scope) ? scope : allowedScopes[0];
     const hasParentsForPreferred =
       preferredLevel === 'Organization' || permittedParents(goals, preferredLevel, undefined).length > 0;
@@ -111,11 +142,35 @@ export const QuickCreateDrawer: React.FC = () => {
     }
     setGoalOwner(defaultOwner);
     setInitOwner(defaultOwner);
-    setGoalDue(`${year || '2027'}-12-31`);
-    setKpiMode(canCreateKpi ? 'new' : 'existing');
-    if (kpis[0]?.id && !existingKpiId) setExistingKpiId(kpis[0].id);
+    setGoalDue(`${activePlanYear}-12-31`);
+
+    // Explicit KPI context (e.g. opened while viewing a specific KPI): preselect that exact valid KPI.
+    // Generic QuickCreate: keep Include KPI OFF by default and never auto-bind kpis[0].
+    const explicitKpiId =
+      route === 'kpis' && routeId && isKpiValidForLevel(routeId, initialLevel) ? routeId : '';
+    if (explicitKpiId) {
+      setIncludeKpi(true);
+      setKpiMode('existing');
+      setExistingKpiId(explicitKpiId);
+    } else {
+      setIncludeKpi(false);
+      setKpiMode(canCreateKpi ? 'new' : 'existing');
+      setExistingKpiId('');
+    }
+    setKpiResetNotice('');
     setErrorMsg('');
-  }, [quickCreateOpen, scope, year, allowedScopes, defaultOwner, canCreateKpi, kpis, existingKpiId, goals]);
+  }, [
+    quickCreateOpen,
+    scope,
+    activePlanYear,
+    allowedScopes,
+    defaultOwner,
+    canCreateKpi,
+    goals,
+    route,
+    routeId,
+    isKpiValidForLevel,
+  ]);
 
   // Auto-prefill KPI name from Goal title unless user edited it manually
   useEffect(() => {
@@ -164,14 +219,16 @@ export const QuickCreateDrawer: React.FC = () => {
 
   const resetForm = () => {
     setGoalTitle('');
-    setGoalTarget('80');
+    setGoalTarget('');
     setGoalUnit('%');
     setParentGoalId('');
     setGoalBaseline('');
     setGoalResources('');
     setGoalIsoRef('');
     setShowAdvanced(false);
-    setIncludeKpi(true);
+    setIncludeKpi(false);
+    setExistingKpiId('');
+    setKpiResetNotice('');
     setKpiName('');
     setKpiNameTouched(false);
     setKpiDirection('higher');
@@ -181,6 +238,27 @@ export const QuickCreateDrawer: React.FC = () => {
     setInitTitle('');
     setFirstTaskTitle('');
     setErrorMsg('');
+  };
+
+  const handleGoalLevelChange = (nextLvl: string) => {
+    setGoalLevel(nextLvl);
+    const nextCands = permittedParents(goals, nextLvl, undefined);
+    setParentGoalId((prev) => {
+      if (nextLvl === 'Organization') return '';
+      if (nextCands.some((p) => p.id === prev)) return prev;
+      return nextCands[0]?.id || '';
+    });
+    if (existingKpiId && !isKpiValidForLevel(existingKpiId, nextLvl)) {
+      setExistingKpiId('');
+      setKpiResetNotice(
+        t(
+          'Previously selected KPI was cleared because it does not match the new scope.',
+          'Tidigare vald KPI nollställdes eftersom den inte hör till den nya omfattningen.'
+        )
+      );
+    } else {
+      setKpiResetNotice('');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -221,6 +299,18 @@ export const QuickCreateDrawer: React.FC = () => {
           : t('Select a primary parent goal to continue.', 'Välj ett överordnat mål innan du sparar.')
       );
       return;
+    }
+
+    if (includeKpi && (kpiMode === 'existing' || !canCreateKpi)) {
+      if (!existingKpiId || !isKpiValidForLevel(existingKpiId, goalLevel)) {
+        setErrorMsg(
+          t(
+            'Select a valid KPI for the chosen scope, or turn off Include KPI.',
+            'Välj en giltig KPI för vald omfattning, eller stäng av Inkludera KPI.'
+          )
+        );
+        return;
+      }
     }
 
     if (includeInit && canCreateInit && !initTitle.trim()) {
@@ -270,7 +360,7 @@ export const QuickCreateDrawer: React.FC = () => {
         level: goalLevel,
         parent: goalLevel === 'Organization' ? '' : parentGoalId,
         owner: goalOwner.trim() || defaultOwner,
-        year: year || '2027',
+        year: activePlanYear,
         kpi: linkedKpiId,
         baseline: parsedBaseline,
         target: parsedTarget,
@@ -436,6 +526,7 @@ export const QuickCreateDrawer: React.FC = () => {
                 type="text"
                 required
                 autoFocus
+                data-testid="quick-create-title-input"
                 value={goalTitle}
                 onChange={(e) => setGoalTitle(e.target.value)}
                 placeholder={t(
@@ -452,13 +543,9 @@ export const QuickCreateDrawer: React.FC = () => {
                   {t('Scope / Level', 'Omfattning / Nivå')}
                 </label>
                 <select
+                  data-testid="quick-create-scope-select"
                   value={goalLevel}
-                  onChange={(e) => {
-                    const nextLvl = e.target.value;
-                    setGoalLevel(nextLvl);
-                    const nextCands = permittedParents(goals, nextLvl, undefined);
-                    setParentGoalId(nextLvl === 'Organization' ? '' : nextCands[0]?.id || '');
-                  }}
+                  onChange={(e) => handleGoalLevelChange(e.target.value)}
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)]"
                 >
                   {allowedScopes.map((s) => (
@@ -509,10 +596,7 @@ export const QuickCreateDrawer: React.FC = () => {
                     {allowedScopes.includes('Organization') && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setGoalLevel('Organization');
-                          setParentGoalId('');
-                        }}
+                        onClick={() => handleGoalLevelChange('Organization')}
                         className="font-semibold underline cursor-pointer shrink-0"
                       >
                         {t('Use Organization', 'Välj Organisation')}
@@ -650,8 +734,12 @@ export const QuickCreateDrawer: React.FC = () => {
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none">
                 <input
                   type="checkbox"
+                  data-testid="quick-create-include-kpi"
                   checked={includeKpi}
-                  onChange={(e) => setIncludeKpi(e.target.checked)}
+                  onChange={(e) => {
+                    setIncludeKpi(e.target.checked);
+                    if (!e.target.checked) setKpiResetNotice('');
+                  }}
                   className="rounded border-[var(--border-strong)] accent-teal-700"
                 />
                 <span>{t('Include KPI', 'Inkludera KPI')}</span>
@@ -752,22 +840,34 @@ export const QuickCreateDrawer: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <div>
+                  <div className="space-y-1.5">
                     <label className="block font-semibold text-[var(--muted)] mb-1">
                       {t('Select Existing KPI', 'Välj befintlig KPI')}
                     </label>
                     <select
+                      data-testid="quick-create-existing-kpi-select"
                       value={existingKpiId}
-                      onChange={(e) => setExistingKpiId(e.target.value)}
+                      onChange={(e) => {
+                        setExistingKpiId(e.target.value);
+                        setKpiResetNotice('');
+                      }}
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-[var(--ink)]"
                     >
-                      <option value="">{t('None', 'Ingen')}</option>
-                      {kpis.map((k) => (
+                      <option value="">{t('— Select KPI —', '— Välj KPI —')}</option>
+                      {eligibleExistingKpis.map((k) => (
                         <option key={k.id} value={k.id}>
                           {k.id} · {k.name} ({k.unit})
                         </option>
                       ))}
                     </select>
+                    {kpiResetNotice && (
+                      <p
+                        data-testid="quick-create-kpi-reset-notice"
+                        className="text-[11px] text-amber-800 dark:text-amber-200"
+                      >
+                        {kpiResetNotice}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

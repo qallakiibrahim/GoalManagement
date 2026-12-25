@@ -16,6 +16,10 @@ import {
   StrategicGoal,
   WorkspaceActivity,
 } from '../types/safeqms';
+import {
+  resolveKpiSeriesYearContext,
+  type KpiSeriesYearProvenance,
+} from './reportingPeriod';
 
 export interface DomainSnapshot {
   scope: string;
@@ -101,13 +105,16 @@ export function computeKpiStatus(k?: KpiMetric): {
       break;
     }
   }
-  if (n < 0 || k.targets[n] === null || k.targets[n] === undefined || !Number.isFinite(Number(k.targets[n]))) {
+  if (n < 0) {
     return { label: 'Not measured', gap: null };
   }
   const actual = Number(k.values[n]);
-  const target = Number(k.targets[n]);
   const direction = k.direction || 'higher';
   const tolerance = Math.max(0, Number(k.tolerance) || 0);
+  if (k.targets?.[n] === null || k.targets?.[n] === undefined || !Number.isFinite(Number(k.targets[n]))) {
+    return { label: 'Not measured', gap: null, actual, month: n, unit: k.unit, direction, tolerance };
+  }
+  const target = Number(k.targets[n]);
   const gap = direction === 'lower' ? target - actual : direction === 'range' ? -Math.abs(actual - target) : actual - target;
   const label = gap >= 0 ? 'On track' : gap >= -tolerance ? 'At risk' : 'Off track';
   return { label, gap, actual, target, month: n, unit: k.unit, direction, tolerance };
@@ -502,7 +509,7 @@ export function blockerTargetInfo(
       code: targetId,
       typeLabel: 'Initiative',
       scope: g?.level || 'Organization',
-      owner: i?.owner || g?.owner || 'Initiative Owner',
+      owner: (i?.owner || g?.owner || '').trim(),
       status: i?.status || 'Unknown',
       route: 'initiative' as const,
       routeId: targetId,
@@ -518,7 +525,7 @@ export function blockerTargetInfo(
       code: targetId,
       typeLabel: 'Project A3',
       scope: g?.level || 'Organization',
-      owner: p?.owner || i?.owner || 'Project Leader',
+      owner: (p?.owner || i?.owner || '').trim(),
       status: p?.status || 'Unknown',
       route: 'project' as const,
       routeId: targetId,
@@ -535,7 +542,7 @@ export function blockerTargetInfo(
       code: targetId,
       typeLabel: 'KPI',
       scope: primaryGoal?.level || 'Organization',
-      owner: primaryGoal?.owner || 'KPI Owner',
+      owner: (primaryGoal?.owner || '').trim(),
       status: st.label,
       route: 'kpis' as const,
       routeId: targetId,
@@ -548,7 +555,7 @@ export function blockerTargetInfo(
     code: targetId,
     typeLabel: 'Goal',
     scope: g?.level || 'Organization',
-    owner: g?.owner || 'Goal Owner',
+    owner: (g?.owner || '').trim(),
     status: g?.performance || 'Unknown',
     route: 'goal' as const,
     routeId: targetId,
@@ -612,13 +619,27 @@ export function detectAutoSignals(
   };
 
   for (const k of snap.kpis) {
+    // Only KPI measurements with a verified explicit source year matching the selected Strategy Year
+    // may generate an active current-period automatic deviation signal.
+    const yearCtx = resolveKpiSeriesYearContext({
+      kpi: k,
+      selectedYear: snap.year,
+      lang: 'en',
+    });
+    if (yearCtx.provenance !== 'explicit_match') continue;
+
     const st = computeKpiStatus(k);
     const streak = computeKpiStreak(k);
-    if (st.label === 'Off track' || (st.label === 'At risk' && streak >= 2)) {
+    if (
+      st.month !== undefined &&
+      st.actual !== undefined &&
+      (st.label === 'Off track' || (st.label === 'At risk' && streak >= 2))
+    ) {
       const info = blockerTargetInfo('kpi', k.id, snap);
       if (isLimitedRole(snap.activeRole) && info.goal && !visibleToRole(info.goal, snap.activeRole)) continue;
       if (respectScope && !blockerMatchesScope(info.scope, activeScope)) continue;
       const linkedRev = hasOpenReviewDecision('kpi', k.id);
+      const periodLabel = yearCtx.formatMonthPeriod(st.month, true);
       signals.push({
         id: `AUTO-KPI-${k.id}`,
         workspaceId: k.workspaceId,
@@ -630,12 +651,15 @@ export function detectAutoSignals(
         scope: info.scope,
         category: st.label === 'Off track' ? 'Off-track KPI' : 'Recurring KPI Risk',
         severity: st.label === 'Off track' ? 'Critical' : 'High',
-        summary: `${k.name}: actual ${st.actual} ${k.unit} vs target ${st.target} ${k.unit} (gap ${st.gap !== null ? Number(st.gap).toFixed(1) : '—'}, ${streak} consecutive month${streak === 1 ? '' : 's'} adverse).`,
+        summary: `${periodLabel} · ${k.name}: actual ${st.actual} ${k.unit} vs target ${st.target} ${k.unit} (gap ${st.gap !== null ? Number(st.gap).toFixed(1) : '—'}, ${streak} consecutive month${streak === 1 ? '' : 's'} adverse).`,
         neededAction: 'Investigate root cause and agree corrective countermeasures in PDCA Review.',
         owner: info.owner,
         status: linkedRev ? 'In review' : 'Open',
         reviewId: linkedRev?.reviewId,
         hasManualBlocker: activeManualKeys.has(`kpi:${k.id}`),
+        sourcePeriod: periodLabel,
+        sourceYear: yearCtx.sourceYear,
+        signalProvenance: 'verified_current',
       });
     }
   }
@@ -659,7 +683,7 @@ export function detectAutoSignals(
         severity: 'High',
         summary: `${i.title} is flagged At risk (${i.progress}% executed) without a logged blocker escalation.`,
         neededAction: 'Verify delivery barriers or escalate specific resource needs to PDCA Review.',
-        owner: i.owner,
+        owner: (i.owner || info.owner || '').trim(),
         status: linkedRev ? 'In review' : 'Open',
         reviewId: linkedRev?.reviewId,
         hasManualBlocker: false,
@@ -668,6 +692,77 @@ export function detectAutoSignals(
   }
 
   return signals;
+}
+
+export interface HistoricalKpiSignal {
+  id: string;
+  kpiId: string;
+  kpiName: string;
+  scope: string;
+  owner: string;
+  provenance: Exclude<KpiSeriesYearProvenance, 'explicit_match'>;
+  sourceYear: string | null;
+  measuredPeriodLabel: string;
+  actual: number;
+  target: number;
+  unit: string;
+  gap: number | null;
+  streak: number;
+  adverseLabel: 'Off track' | 'At risk';
+}
+
+/**
+ * Returns non-active historical or undated KPI deviations strictly separated from
+ * pdcaExceptionQueue so legacy/other-year series are never elevated as active current-period blockers.
+ */
+export function detectHistoricalKpiSignals(
+  snap: DomainSnapshot,
+  activeScope = snap.scope,
+  respectScope = true,
+  lang: 'en' | 'sv' = 'sv'
+): HistoricalKpiSignal[] {
+  const out: HistoricalKpiSignal[] = [];
+  for (const k of snap.kpis) {
+    const yearCtx = resolveKpiSeriesYearContext({
+      kpi: k,
+      selectedYear: snap.year,
+      lang,
+    });
+    if (yearCtx.provenance === 'explicit_match') continue;
+
+    const st = computeKpiStatus(k);
+    const streak = computeKpiStreak(k);
+    if (
+      st.month === undefined ||
+      st.actual === undefined ||
+      st.target === undefined ||
+      !(st.label === 'Off track' || (st.label === 'At risk' && streak >= 2))
+    ) {
+      continue;
+    }
+
+    const info = blockerTargetInfo('kpi', k.id, snap);
+    if (isLimitedRole(snap.activeRole) && info.goal && !visibleToRole(info.goal, snap.activeRole)) continue;
+    if (respectScope && !blockerMatchesScope(info.scope, activeScope)) continue;
+
+    out.push({
+      id: `HIST-KPI-${k.id}`,
+      kpiId: k.id,
+      kpiName: k.name,
+      scope: info.scope,
+      owner: info.owner,
+      provenance: yearCtx.provenance,
+      sourceYear: yearCtx.sourceYear,
+      measuredPeriodLabel: yearCtx.formatMonthPeriod(st.month, true),
+      actual: st.actual,
+      target: st.target,
+      unit: k.unit,
+      gap: st.gap,
+      streak,
+      adverseLabel: st.label,
+    });
+  }
+  return out;
 }
 
 export function pdcaExceptionQueue(
@@ -899,7 +994,8 @@ export interface ParsedCsvRecord {
 
 export function parseCsvText(
   text: string,
-  kpis: KpiMetric[]
+  kpis: KpiMetric[],
+  expectedYear?: string
 ): { errors: string[]; records: ParsedCsvRecord[] } {
   const lines = String(text || '')
     .replace(/^\ufeff/, '')
@@ -916,25 +1012,34 @@ export function parseCsvText(
   }
   if (errors.length) return { errors, records };
 
+  const targetYear = expectedYear && /^\d{4}$/.test(expectedYear.trim()) ? expectedYear.trim() : '2027';
+
   for (let i = 1; i < lines.length; i++) {
     try {
       const cells = parseCsvLine(lines[i], delimiter);
       const obj = Object.fromEntries(heads.map((h, j) => [h, cells[j] ?? '']));
-      const key = obj.kpi_id;
-      const idx = monthIndex(obj.month);
+      const key = String(obj.kpi_id || '').trim();
+      const monthRaw = String(obj.month || '').trim();
+      const idx = monthIndex(monthRaw);
       if (!kpiById(kpis, key)) throw new Error('Unknown KPI ID ' + key);
-      if (idx < 0) throw new Error('Invalid month ' + obj.month);
-      if (/^\d{4}-/.test(obj.month) && obj.month.slice(0, 4) !== '2027') {
-        throw new Error('KPI series covers 2027 only in current template');
+      if (idx < 0) throw new Error('Invalid month ' + monthRaw);
+      if (/^\d{4}-/.test(monthRaw) && monthRaw.slice(0, 4) !== targetYear) {
+        throw new Error(
+          expectedYear
+            ? `Year mismatch: row period ${monthRaw} does not match selected year ${targetYear}`
+            : 'KPI series covers 2027 only in current template'
+        );
       }
-      const num = (v: unknown) => Number(delimiter === ';' ? String(v).replace(',', '.') : v);
-      if (!obj.actual || !Number.isFinite(num(obj.actual))) throw new Error('Invalid actual ' + obj.actual);
-      if (obj.target && !Number.isFinite(num(obj.target))) throw new Error('Invalid target ' + obj.target);
+      const actualRaw = String(obj.actual ?? '').trim();
+      const targetRaw = String(obj.target ?? '').trim();
+      const num = (v: string) => Number(v.replace(',', '.'));
+      if (actualRaw === '' || !Number.isFinite(num(actualRaw))) throw new Error('Invalid actual ' + obj.actual);
+      if (targetRaw !== '' && !Number.isFinite(num(targetRaw))) throw new Error('Invalid target ' + obj.target);
       records.push({
         key,
         index: idx,
-        actual: num(obj.actual),
-        target: obj.target !== '' ? num(obj.target) : null,
+        actual: num(actualRaw),
+        target: targetRaw !== '' ? num(targetRaw) : null,
         row: i + 1,
       });
     } catch (e: unknown) {

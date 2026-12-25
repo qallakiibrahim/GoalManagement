@@ -16,6 +16,7 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerSection } from '../ui/BlockerPanel';
 import { HelpTip } from '../ui/HelpTip';
+import { resolveKpiSeriesYearContext } from '../../domain/reportingPeriod';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -23,7 +24,10 @@ export const KpisPage: React.FC = () => {
   const {
     scope,
     setScope,
+    year,
+    activeWorkspace,
     routeId,
+    plans,
     kpis,
     goals,
     initiatives,
@@ -36,8 +40,9 @@ export const KpisPage: React.FC = () => {
     escalateBlocker,
     reportingMonth,
     setReportingMonth,
+    kpiAnnualSeries,
   } = useWorkspace();
-  const { t, tScope, tMonth } = useLanguage();
+  const { lang, t, tScope, tMonth } = useLanguage();
 
   const [selectedId, setSelectedId] = useState<string>('');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -52,6 +57,10 @@ export const KpisPage: React.FC = () => {
   const setQuickMonthIdx = setReportingMonth ?? setFallbackMonthIdx;
   const [quickActual, setQuickActual] = useState('');
   const [quickSaving, setQuickSaving] = useState(false);
+  const [showLegacyCopyPreview, setShowLegacyCopyPreview] = useState(false);
+  const [legacyCopyConfirmed, setLegacyCopyConfirmed] = useState(false);
+  const [legacyCopyBusy, setLegacyCopyBusy] = useState(false);
+  const [legacyCopyError, setLegacyCopyError] = useState<string | null>(null);
   const canCreateKpi = leadershipRole(activeRole);
 
   const handleCreateKpiSubmit = async (e: React.FormEvent) => {
@@ -246,17 +255,34 @@ export const KpisPage: React.FC = () => {
 
   const st = computeKpiStatus(activeKpi);
   const streak = computeKpiStreak(activeKpi);
+  const kpiYearCtx = resolveKpiSeriesYearContext({
+    kpi: activeKpi,
+    selectedYear: year,
+    workspaceBaseYear: activeWorkspace?.year,
+    linkedGoals: goals.filter((g) => g.kpi === activeKpi.id),
+    plans,
+    lang,
+  });
+  const isOtherExplicitYear = kpiYearCtx.provenance === 'explicit_other_year';
   const canWrite = roleCan(activeRole, 'kpiWrite', activeKpi, { goals, initiatives });
+  const seriesWriteCheck = kpiAnnualSeries?.enabled ? kpiAnnualSeries.canWriteKpi(activeKpi.id) : null;
+  const canEditSeries =
+    canWrite && !kpiYearCtx.editBlocked && (seriesWriteCheck ? seriesWriteCheck.allowed : true);
   const canEsc = activeRole !== 'Basic user' && activeRole !== 'Auditor';
+  const legacyCopyPreviewRes =
+    kpiAnnualSeries?.enabled && activeKpi.annualSeriesMode === 'empty_new_year' && activeKpi.legacyReference
+      ? kpiAnnualSeries.previewLegacyCopyToYear(activeKpi.id, year)
+      : null;
+  const legacyCopyPreview = legacyCopyPreviewRes?.ok ? legacyCopyPreviewRes.data : null;
 
   const openMonthEditor = async (monthIndex: number) => {
-    if (!canWrite) return;
+    if (!canEditSeries) return;
     const currentActual = activeKpi.values[monthIndex] ?? null;
     const currentTarget = activeKpi.targets[monthIndex] ?? null;
-    const mLabel = tMonth(monthIndex);
+    const mLabel = kpiYearCtx.formatMonthPeriod(monthIndex, true);
     const result = await showModal({
       type: 'kpiMonth',
-      title: `${t('Edit', 'Redigera')} ${mLabel} 2027`,
+      title: `${t('Edit', 'Redigera')} ${mLabel}`,
       message: `${t('Update monthly actual or target for', 'Uppdatera månadens utfall eller mål för')} ${activeKpi.id} · ${activeKpi.name}.`,
       kpiMonth: {
         kpiId: activeKpi.id,
@@ -337,9 +363,10 @@ export const KpisPage: React.FC = () => {
                 {t('New KPI', 'Ny KPI')}
               </button>
             )}
-            {canWrite && (
+            {canEditSeries && (
               <button
                 type="button"
+                data-testid="kpi-record-next-month-btn"
                 onClick={() => recordKpiActual(activeKpi.id)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
               >
@@ -375,10 +402,217 @@ export const KpisPage: React.FC = () => {
         }
       />
 
+      {/* Isolated Option A Annual Series Sandbox Banner, Shared-KPI Guard & Read-Only Legacy Reference */}
+      {kpiAnnualSeries?.enabled && (
+        <div className="space-y-2.5">
+          <div
+            data-testid="kpi-annual-series-sandbox-banner"
+            className="rounded-xl border border-teal-500/35 bg-teal-500/8 px-4 py-2.5 text-xs text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="space-y-0.5">
+              <div className="font-semibold flex flex-wrap items-center gap-2">
+                <span>
+                  {kpiAnnualSeries.isolatedSandboxLabel ||
+                    t('Isolated Annual Series Sandbox', 'Isolerad årsserie-testyta')}
+                </span>
+                <span className="font-mono text-[11px] text-teal-800 dark:text-teal-300">
+                  {activeKpi.id}/series/{year}
+                </span>
+                {activeKpi.isSharedAcrossScopes && (
+                  <span
+                    data-testid="kpi-shared-scope-badge"
+                    className="rounded-md border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200"
+                  >
+                    {t('Shared KPI series (not unit-specific)', 'Gemensam KPI-serie (ej enhetsspecifik)')}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-[var(--muted)]">
+                {activeKpi.annualSeriesMode === 'empty_new_year'
+                  ? t(
+                      `New annual series for ${year} starts empty — no values copied or guessed from other years.`,
+                      `Ny årsserie för ${year} startar tom — inga värden kopieras eller gissas från andra år.`
+                    )
+                  : t(
+                      `Explicit annual series for ${year} (source: ${activeKpi.annualSeriesSourceType || 'direct_entry'}, rev ${activeKpi.annualSeriesVersion || 1}).`,
+                      `Explicit årsserie för ${year} (källa: ${activeKpi.annualSeriesSourceType || 'direct_entry'}, rev ${activeKpi.annualSeriesVersion || 1}).`
+                    )}
+                {activeKpi.availableSeriesYears && activeKpi.availableSeriesYears.length > 0 && (
+                  <span className="ml-2 font-mono">
+                    {t('Saved years:', 'Sparade år:')} {activeKpi.availableSeriesYears.join(', ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {seriesWriteCheck && !seriesWriteCheck.allowed && seriesWriteCheck.reason && (
+            <div
+              data-testid="kpi-series-write-blocked-reason"
+              className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-950 dark:text-amber-200"
+            >
+              {seriesWriteCheck.reason}
+            </div>
+          )}
+
+          {activeKpi.legacyReference && (
+            <div
+              data-testid="kpi-legacy-reference-card"
+              className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-4 py-3 text-xs space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-[var(--ink)]">
+                    {t('Untouched Legacy Reference', 'Oförändrad äldre referens')} ({kpiYearCtx.unknownYearLabel})
+                  </span>
+                  <span className="ml-2 text-[11px] text-[var(--muted)]">
+                    {t(
+                      'Read-only original KPI document — never overwritten or merged automatically.',
+                      'Skrivskyddat originaldokument — skrivs aldrig över och blandas inte in automatiskt.'
+                    )}
+                  </span>
+                </div>
+                {activeKpi.annualSeriesMode === 'empty_new_year' &&
+                  canEditSeries &&
+                  legacyCopyPreview?.canConfirm && (
+                    <button
+                      type="button"
+                      data-testid="kpi-open-legacy-copy-btn"
+                      onClick={() => {
+                        setShowLegacyCopyPreview((prev) => !prev);
+                        setLegacyCopyConfirmed(false);
+                        setLegacyCopyError(null);
+                      }}
+                      className="rounded-lg border border-teal-600/40 bg-teal-500/10 px-3 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-500/15 cursor-pointer"
+                    >
+                      {t(
+                        `Copy verified legacy series to ${year}...`,
+                        `Kopiera verifierat från äldre serie till ${year}...`
+                      )}
+                    </button>
+                  )}
+              </div>
+              <div className="flex flex-wrap gap-2 font-mono text-[11px] text-[var(--muted)]">
+                {activeKpi.legacyReference.values.map((v, i) =>
+                  v !== null ? (
+                    <span key={i} className="rounded bg-[var(--surface)] px-1.5 py-0.5 border border-[var(--border)]">
+                      {MONTHS[i]}: {v} {activeKpi.unit}
+                    </span>
+                  ) : null
+                )}
+              </div>
+
+              {showLegacyCopyPreview && legacyCopyPreview && (
+                <div
+                  data-testid="kpi-legacy-copy-preview"
+                  className="rounded-lg border border-teal-500/40 bg-[var(--surface)] p-3 space-y-2.5"
+                >
+                  <div className="font-semibold text-[var(--ink)]">
+                    {t(
+                      `Preview: Verified copy of ${legacyCopyPreview.kpiId} into ${legacyCopyPreview.targetYear}`,
+                      `Förhandsgranskning: Verifierad kopia av ${legacyCopyPreview.kpiId} till ${legacyCopyPreview.targetYear}`
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[var(--muted)]">
+                    {t(
+                      `${legacyCopyPreview.measuredMonthCount} measured months and ${legacyCopyPreview.targetMonthCount} monthly targets will be created as a NEW explicit ${legacyCopyPreview.targetYear} series (source: human_confirmed_legacy_copy). The legacy document remains untouched.`,
+                      `${legacyCopyPreview.measuredMonthCount} uppmätta månader och ${legacyCopyPreview.targetMonthCount} månadsmål skapas som en NY explicit ${legacyCopyPreview.targetYear}-serie (källa: human_confirmed_legacy_copy). Det äldre dokumentet förblir oförändrat.`
+                    )}
+                  </p>
+                  <label className="flex items-center gap-2 text-[11px] text-[var(--ink)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="kpi-legacy-copy-checkbox"
+                      checked={legacyCopyConfirmed}
+                      onChange={(e) => setLegacyCopyConfirmed(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        `I verify that the preserved legacy series belongs to ${legacyCopyPreview.targetYear}.`,
+                        `Jag bekräftar att den bevarade äldre serien tillhör ${legacyCopyPreview.targetYear}.`
+                      )}
+                    </span>
+                  </label>
+                  {legacyCopyError && (
+                    <div data-testid="kpi-legacy-copy-error" className="text-[11px] text-rose-700 dark:text-rose-300">
+                      {legacyCopyError}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="kpi-confirm-legacy-copy-btn"
+                      disabled={!legacyCopyConfirmed || legacyCopyBusy}
+                      onClick={async () => {
+                        setLegacyCopyBusy(true);
+                        setLegacyCopyError(null);
+                        try {
+                          const res = await kpiAnnualSeries.confirmCopyLegacyToYear(activeKpi.id, year);
+                          if (res.ok) {
+                            setShowLegacyCopyPreview(false);
+                            setLegacyCopyConfirmed(false);
+                          } else {
+                            setLegacyCopyError(res.message || res.errorCode || 'Copy failed');
+                          }
+                        } finally {
+                          setLegacyCopyBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-45 cursor-pointer"
+                    >
+                      {legacyCopyBusy
+                        ? '...'
+                        : t(`Confirm Copy to ${year}`, `Bekräfta kopia till ${year}`)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLegacyCopyPreview(false);
+                        setLegacyCopyConfirmed(false);
+                        setLegacyCopyError(null);
+                      }}
+                      className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink)] cursor-pointer"
+                    >
+                      {t('Cancel', 'Avbryt')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Honest KPI Series Year Provenance & Wrong-Year Edit Guard Banner */}
+      {kpiYearCtx.provenance !== 'explicit_match' && (
+        <div
+          data-testid="kpi-year-provenance-banner"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 leading-relaxed"
+        >
+          <p className="font-semibold">
+            {kpiYearCtx.provenance === 'explicit_other_year'
+              ? t(
+                  `Series belongs to ${kpiYearCtx.sourceYear} — Not measured for strategy year ${kpiYearCtx.selectedYear || year}.`,
+                  `KPI-serien tillhör ${kpiYearCtx.sourceYear} — Ej mätt för valt strategiår ${kpiYearCtx.selectedYear || year}.`
+                )
+              : t(
+                  `Source year not recorded (${kpiYearCtx.unknownYearLabel}) — existing monthly values are preserved and not attributed to strategy year ${kpiYearCtx.selectedYear || year}.`,
+                  `Källår saknas (${kpiYearCtx.unknownYearLabel}) — befintliga månadsvärden bevaras och tillskrivs inte strategiår ${kpiYearCtx.selectedYear || year}.`
+                )}
+          </p>
+          {kpiYearCtx.editBlocked && kpiYearCtx.editBlockedReason && (
+            <p data-testid="kpi-edit-blocked-notice" className="text-[11px]">
+              {kpiYearCtx.editBlockedReason}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Inline Monthly Quick-Log Bar */}
-      {canWrite && (
+      {canEditSeries && (
         <Card className="p-3.5">
           <form
+            data-testid="kpi-quick-log-form"
             onSubmit={async (e) => {
               e.preventDefault();
               const trimmed = quickActual.trim().replace(',', '.');
@@ -413,7 +647,7 @@ export const KpisPage: React.FC = () => {
             >
               {MONTHS.map((_, mIdx) => (
                 <option key={mIdx} value={mIdx}>
-                  {tMonth(mIdx)} 2027
+                  {kpiYearCtx.formatMonthPeriod(mIdx, true)}
                 </option>
               ))}
             </select>
@@ -445,12 +679,28 @@ export const KpisPage: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="p-4 space-y-1">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">{t('Latest Actual', 'Senaste utfall')}</div>
-          <div className="text-2xl font-bold font-mono tabular-nums">
-            {st.actual !== undefined ? `${st.actual} ${activeKpi.unit}` : '—'}
-          </div>
-          <div className="text-xs text-[var(--muted)]">
-            {st.month !== undefined ? tMonth(st.month) : t('No actuals', 'Inga utfall')} · <StatusBadge label={st.label} />
-          </div>
+          {kpiYearCtx.provenance !== 'explicit_match' ? (
+            <>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[var(--muted)]">
+                {t('Not measured', 'Ej mätt')} ({kpiYearCtx.selectedYear || year})
+              </div>
+              <div data-testid="kpi-latest-period" className="text-xs text-[var(--muted)]">
+                {st.actual !== undefined && st.month !== undefined
+                  ? `${kpiYearCtx.formatMeasuredLine(st.month, true, true)}: ${st.actual} ${activeKpi.unit}`
+                  : kpiYearCtx.formatMeasuredLine(undefined, false, true)}{' '}
+                · <StatusBadge label="Not measured" />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-2xl font-bold font-mono tabular-nums">
+                {st.actual !== undefined ? `${st.actual} ${activeKpi.unit}` : t('Not measured', 'Ej mätt')}
+              </div>
+              <div data-testid="kpi-latest-period" className="text-xs text-[var(--muted)]">
+                {kpiYearCtx.formatMeasuredLine(st.month, st.actual !== undefined, true)} · <StatusBadge label={st.label} />
+              </div>
+            </>
+          )}
         </Card>
         <Card className="p-4 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
@@ -574,7 +824,9 @@ export const KpisPage: React.FC = () => {
       <Card className="overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <h2 className="text-sm font-bold text-[var(--ink)]">2027 Bowling Chart</h2>
+            <h2 data-testid="kpi-bowling-heading" className="text-sm font-bold text-[var(--ink)]">
+              {kpiYearCtx.bowlingChartHeading}
+            </h2>
             <HelpTip
               title="12-månaders Bowling Chart"
               body="Klicka på valfri månadscell (Target eller Actual) för att mata in eller justera utfallet direkt. Du kan även använda 'Record Next Month' eller CSV-import."
@@ -582,11 +834,15 @@ export const KpisPage: React.FC = () => {
               chapterId={8}
             />
           </div>
-          {canWrite && (
+          {canEditSeries ? (
             <span className="text-xs text-[var(--muted)]">
               {t('Click any month cell to edit Target or Actual', 'Klicka på valfri månadscell för att redigera Mål eller Utfall')}
             </span>
-          )}
+          ) : kpiYearCtx.editBlocked ? (
+            <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
+              {t('Read-only for selected strategy year', 'Skrivskyddad för valt strategiår')}
+            </span>
+          ) : null}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-center text-xs font-mono tabular-nums">
@@ -595,11 +851,11 @@ export const KpisPage: React.FC = () => {
                 <th className="px-3 py-2 text-left font-sans font-semibold">{t('Metric', 'Mått')}</th>
                 {MONTHS.map((m, i) => (
                   <th key={m} className="p-0 font-semibold">
-                    {canWrite ? (
+                    {canEditSeries ? (
                       <button
                         type="button"
                         onClick={() => openMonthEditor(i)}
-                        title={`${t('Edit', 'Redigera')} ${tMonth(i)} 2027`}
+                        title={`${t('Edit', 'Redigera')} ${kpiYearCtx.formatMonthPeriod(i, true)}`}
                         className="w-full px-2 py-2 hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors cursor-pointer"
                       >
                         {tMonth(i)}
@@ -618,11 +874,11 @@ export const KpisPage: React.FC = () => {
                   const val = activeKpi.targets[i] ?? '—';
                   return (
                     <td key={m} className="p-0 text-[var(--muted)]">
-                      {canWrite ? (
+                      {canEditSeries ? (
                         <button
                           type="button"
                           onClick={() => openMonthEditor(i)}
-                          title={`${t('Edit Target', 'Redigera mål')} · ${tMonth(i)}`}
+                          title={`${t('Edit Target', 'Redigera mål')} · ${kpiYearCtx.formatMonthPeriod(i, true)}`}
                           className="w-full px-2 py-2.5 hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] transition-colors cursor-pointer"
                         >
                           {val}
@@ -656,11 +912,11 @@ export const KpisPage: React.FC = () => {
                   }
                   return (
                     <td key={m} className={`p-0 ${cls}`}>
-                      {canWrite ? (
+                      {canEditSeries ? (
                         <button
                           type="button"
                           onClick={() => openMonthEditor(i)}
-                          title={`${t('Edit Actual', 'Redigera utfall')} · ${tMonth(i)}`}
+                          title={`${t('Edit Actual', 'Redigera utfall')} · ${kpiYearCtx.formatMonthPeriod(i, true)}`}
                           className="w-full px-2 py-2.5 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                         >
                           {a ?? '—'}
@@ -684,13 +940,44 @@ export const KpisPage: React.FC = () => {
 };
 
 export const CsvImportPage: React.FC = () => {
-  const { kpis, activities, commitCsvImport, navigate } = useWorkspace();
-  const { t } = useLanguage();
-  const [csvText, setCsvText] = useState(
-    'kpi_id,month,actual,target\nK-001,Aug,74,75\nK-002,Aug,45,42\nK-007,Aug,96,96'
-  );
+  const { kpis, goals, plans, year, activeWorkspace, activities, commitCsvImport, kpiAnnualSeries, navigate } = useWorkspace();
+  const { lang, t } = useLanguage();
+  const [csvText, setCsvText] = useState('kpi_id,month,actual,target\n');
+  const exampleKpiId = kpis[0]?.id || 'KPI-ID';
 
-  const parsed = useMemo(() => parseCsvText(csvText, kpis), [csvText, kpis]);
+  const parsed = useMemo(
+    () => parseCsvText(csvText, kpis, kpiAnnualSeries?.enabled ? year : undefined),
+    [csvText, kpis, kpiAnnualSeries?.enabled, year]
+  );
+  const blockedCsvReasons = useMemo(() => {
+    const reasons: string[] = [];
+    const seen = new Set<string>();
+    for (const r of parsed.records) {
+      if (seen.has(r.key)) continue;
+      seen.add(r.key);
+      const targetKpi = kpiById(kpis, r.key);
+      if (!targetKpi) continue;
+      if (kpiAnnualSeries?.enabled) {
+        const writeCheck = kpiAnnualSeries.canWriteKpi(targetKpi.id);
+        if (!writeCheck.allowed) {
+          reasons.push(`${targetKpi.id}: ${writeCheck.reason || t('Write denied for this KPI', 'Skrivning nekad för denna KPI')}`);
+          continue;
+        }
+      }
+      const ctx = resolveKpiSeriesYearContext({
+        kpi: targetKpi,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        linkedGoals: goals.filter((g) => g.kpi === targetKpi.id),
+        plans,
+        lang,
+      });
+      if (ctx.editBlocked && ctx.editBlockedReason) {
+        reasons.push(`${targetKpi.id}: ${ctx.editBlockedReason}`);
+      }
+    }
+    return reasons;
+  }, [parsed.records, kpis, year, activeWorkspace?.year, goals, plans, lang, kpiAnnualSeries, t]);
   const importLogs = activities.filter((a) => a.kind === 'csvImport');
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -710,6 +997,23 @@ export const CsvImportPage: React.FC = () => {
         )}
       />
 
+      {kpiAnnualSeries?.enabled && (
+        <div
+          data-testid="csv-target-year-badge"
+          className="rounded-xl border border-teal-500/35 bg-teal-500/8 px-4 py-2.5 text-xs text-[var(--ink)]"
+        >
+          <span className="font-semibold">
+            {t(`Explicit target year: ${year}`, `Explicit målår: ${year}`)}
+          </span>
+          <span className="ml-2 text-[var(--muted)]">
+            {t(
+              `Rows are written exclusively to kpis/{kpiId}/series/${year}. Legacy KPI documents are never modified.`,
+              `Rader skrivs uteslutande till kpis/{kpiId}/series/${year}. Äldre KPI-dokument ändras aldrig.`
+            )}
+          </span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -724,6 +1028,7 @@ export const CsvImportPage: React.FC = () => {
             rows={8}
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}
+            placeholder={`kpi_id,month,actual,target\n${exampleKpiId},Jan,74,75`}
             className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] p-3 font-mono text-xs text-[var(--ink)]"
           />
 
@@ -735,7 +1040,18 @@ export const CsvImportPage: React.FC = () => {
             </div>
           )}
 
-          {parsed.records.length > 0 && parsed.errors.length === 0 && (
+          {blockedCsvReasons.length > 0 && (
+            <div
+              data-testid="csv-year-edit-blocked"
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1"
+            >
+              {blockedCsvReasons.map((msg, i) => (
+                <div key={i}>{msg}</div>
+              ))}
+            </div>
+          )}
+
+          {parsed.records.length > 0 && parsed.errors.length === 0 && blockedCsvReasons.length === 0 && (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
               {t('Validated', 'Validerade')} {parsed.records.length} {t('KPI rows ready to commit to Firestore.', 'KPI-rader redo att importeras.')}
             </div>
@@ -744,7 +1060,7 @@ export const CsvImportPage: React.FC = () => {
           <div className="flex justify-end">
             <button
               type="button"
-              disabled={parsed.errors.length > 0 || parsed.records.length === 0}
+              disabled={parsed.errors.length > 0 || parsed.records.length === 0 || blockedCsvReasons.length > 0}
               onClick={async () => {
                 const ok = await commitCsvImport(parsed.records);
                 if (ok) navigate('kpis');

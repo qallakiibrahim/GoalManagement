@@ -65,8 +65,19 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
   onNavigateExternal,
 }) => {
   const { t, tScope } = useLanguage();
-  const { tier, scope, readOnly, year, kpis, safetyCross, tier2Units, tier1Actions, tier23Exceptions, priorities } =
-    viewModel;
+  const {
+    tier,
+    scope,
+    readOnly,
+    year,
+    kpiProvenance,
+    kpis,
+    safetyCross,
+    tier2Units,
+    tier1Actions,
+    tier23Exceptions,
+    priorities,
+  } = viewModel;
 
   // Keyboard support: ArrowLeft / ArrowRight switch steps, Escape exits (when no detail modal is open)
   useEffect(() => {
@@ -276,10 +287,25 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                 data-testid="board-meeting-period-disclaimer"
                 className="text-xs text-[var(--muted)]"
               >
-                {t(
-                  `KPI values come from monthly series (${year}) and show each KPI's latest measured month — no daily or weekly outcomes are fabricated. Missing readings remain neutral; 0 is treated as a real measurement.`,
-                  `KPI-värden bygger på månadsserier (${year}) och visar senaste uppmätta månad per KPI – inga dygns- eller veckoutfall skapas. Saknad mätning visas neutralt och 0 räknas som mätt värde.`
-                )}
+                {kpiProvenance.allExplicitMatch && year
+                  ? t(
+                      `KPI values come from monthly series (${year}) and show each KPI's latest measured month — no daily or weekly outcomes are fabricated. Missing readings remain neutral; 0 is treated as a real measurement.`,
+                      `KPI-värden bygger på månadsserier (${year}) och visar senaste uppmätta månad per KPI – inga dygns- eller veckoutfall skapas. Saknad mätning visas neutralt och 0 räknas som mätt värde.`
+                    )
+                  : kpiProvenance.hasUnrecorded && kpiProvenance.explicitYears.length === 0
+                    ? t(
+                        `KPI values come from preserved legacy monthly series (Year not recorded) and are not attributed to strategy year ${year} (Not measured for ${year}) — no daily or weekly outcomes are fabricated. Missing readings remain neutral; 0 is treated as a real measurement.`,
+                        `KPI-värden bygger på bevarade månadsserier utan dokumenterat källår (År ej dokumenterat) och tillskrivs inte strategiår ${year} (Ej mätt för ${year}) – inga dygns- eller veckoutfall skapas. Saknad mätning visas neutralt och 0 räknas som mätt värde.`
+                      )
+                    : kpiProvenance.hasOtherYear && !kpiProvenance.hasUnrecorded
+                      ? t(
+                          `Selected strategy year is ${year}, while KPI values come from ${kpiProvenance.explicitYears.join(', ')} monthly series — period tracking for ${year} is Not measured and historical readings retain their authentic year. Missing readings remain neutral; 0 is treated as a real measurement.`,
+                          `Valt strategiår är ${year}, men KPI-värdena bygger på månadsserier för ${kpiProvenance.explicitYears.join(', ')} – perioduppföljning för ${year} är Ej mätt och historiska utfall behåller sitt faktiska år. Saknad mätning visas neutralt och 0 räknas som mätt värde.`
+                        )
+                      : t(
+                          `KPI values come from monthly series and each KPI displays its documented year or "Year not recorded" — never attributed to ${year} without a matching source year. Missing readings remain neutral; 0 is treated as a real measurement.`,
+                          `KPI-värden bygger på månadsserier och varje KPI visar sitt faktiska år eller "År ej dokumenterat" – tillskrivs aldrig strategiår ${year} utan matchande källår. Saknad mätning visas neutralt och 0 räknas som mätt värde.`
+                        )}
               </p>
             </div>
 
@@ -381,6 +407,9 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
               <div className="divide-y divide-[var(--border)] border-t border-b border-[var(--border)]">
                 {kpiSlice.items.map((item) => {
                   const hasActual = item.status.actual !== undefined;
+                  const isOtherExplicitYear = item.provenance === 'explicit_other_year';
+                  const isUnrecordedLegacy = item.provenance === 'unrecorded';
+                  const isNotCurrentYear = item.provenance !== 'explicit_match';
                   const targetDisplay =
                     item.plannedTarget !== null ? `${item.plannedTarget} ${item.kpi.unit}`.trim() : '—';
                   const actualDisplay = hasActual
@@ -397,14 +426,22 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                           <span className="font-mono font-bold tabular-nums text-[var(--muted)]">
                             {item.kpi.id}
                           </span>
-                          <StatusBadge label={item.status.label} />
+                          <StatusBadge label={isNotCurrentYear ? 'Not measured' : item.status.label} />
                           <span
                             data-testid={`meeting-kpi-period-${item.kpi.id}`}
                             className="text-[11px] text-[var(--muted)]"
                           >
-                            {item.measuredPeriodLabel
-                              ? `${t('Monthly series', 'Månadsserie')} · ${item.measuredPeriodLabel}`
-                              : t('Monthly series · No measured month', 'Månadsserie · Ingen uppmätt månad')}
+                            {isOtherExplicitYear
+                              ? item.measuredPeriodLabel
+                                ? `${t('Not measured', 'Ej mätt')} (${year}) · ${t('Historical', 'Historisk')}: ${item.measuredPeriodLabel}`
+                                : `${t('Not measured', 'Ej mätt')} (${year})`
+                              : isUnrecordedLegacy
+                                ? item.measuredPeriodLabel
+                                  ? `${t('Not measured', 'Ej mätt')} (${year}) · ${t('Preserved', 'Bevarat')}: ${item.measuredPeriodLabel}`
+                                  : `${t('Not measured', 'Ej mätt')} (${year}) · ${t('Monthly series · No measured month', 'Månadsserie · Ingen uppmätt månad')}`
+                                : item.measuredPeriodLabel
+                                  ? `${t('Monthly series', 'Månadsserie')} · ${item.measuredPeriodLabel}`
+                                  : t('Monthly series · No measured month', 'Månadsserie · Ingen uppmätt månad')}
                           </span>
                         </div>
                         <div className="text-sm font-semibold text-[var(--ink)] break-words">
@@ -417,16 +454,34 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                           data-testid={`meeting-kpi-values-${item.kpi.id}`}
                           className="text-left sm:text-right font-mono tabular-nums"
                         >
-                          <div
-                            className={`text-sm font-bold ${
-                              hasActual ? 'text-[var(--ink)]' : 'text-[var(--muted)]'
-                            }`}
-                          >
-                            {actualDisplay}
-                          </div>
-                          <div className="text-[11px] text-[var(--muted)]">
-                            {t('Target', 'Mål')}: {targetDisplay}
-                          </div>
+                          {isNotCurrentYear ? (
+                            <>
+                              <div className="text-sm font-bold text-[var(--muted)]">
+                                {t('Not measured', 'Ej mätt')} ({year})
+                              </div>
+                              {hasActual && (
+                                <div className="text-[11px] text-[var(--muted)]">
+                                  {isOtherExplicitYear
+                                    ? `${t('Historical', 'Historisk')} (${item.sourceYear})`
+                                    : t('Preserved (Year not recorded)', 'Bevarat (År ej dokumenterat)')}
+                                  : {actualDisplay} / {t('Target', 'Mål')}: {targetDisplay}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div
+                                className={`text-sm font-bold ${
+                                  hasActual ? 'text-[var(--ink)]' : 'text-[var(--muted)]'
+                                }`}
+                              >
+                                {actualDisplay}
+                              </div>
+                              <div className="text-[11px] text-[var(--muted)]">
+                                {t('Target', 'Mål')}: {targetDisplay}
+                              </div>
+                            </>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -641,7 +696,17 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                             {info.typeLabel} {info.code} · {info.title}
                           </button>
                           <div className="text-xs text-[var(--muted)] break-words">
-                            {b.owner} <span aria-hidden="true">·</span> {tScope(b.scope)}
+                            {b.owner?.trim() || t('Not specified', 'Ej angivet')}{' '}
+                            <span aria-hidden="true">·</span> {tScope(b.scope)}
+                            {b.sourcePeriod ? (
+                              <>
+                                {' '}
+                                <span aria-hidden="true">·</span>{' '}
+                                <span className="font-mono tabular-nums">
+                                  {t('Period', 'Period')} {b.sourcePeriod}
+                                </span>
+                              </>
+                            ) : null}
                             {b.raisedAt ? (
                               <>
                                 {' '}
@@ -803,7 +868,9 @@ export const BoardMeetingPanel: React.FC<BoardMeetingPanelProps> = ({
                         </button>
                         <div className="text-xs text-[var(--muted)] break-words">
                           {t('Owner', 'Ansvarig')}:{' '}
-                          <span className="font-medium text-[var(--ink)]">{item.owner}</span>{' '}
+                          <span className="font-medium text-[var(--ink)]">
+                            {item.owner?.trim() || t('Not specified', 'Ej angivet')}
+                          </span>{' '}
                           <span aria-hidden="true">·</span> {tScope(item.scope)}{' '}
                           <span aria-hidden="true">·</span>{' '}
                           {item.due ? (

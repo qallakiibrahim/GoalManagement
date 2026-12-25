@@ -18,6 +18,7 @@ import {
   cbCanAct,
   cbCanRead,
   cbTurn,
+  detectHistoricalKpiSignals,
   goalById,
   isoShort,
   pdcaExceptionQueue,
@@ -506,7 +507,7 @@ export const CatchballCreatePage: React.FC = () => {
   const [goalId, setGoalId] = useState(candidates[0]?.id || '');
   const [target, setTarget] = useState(String(candidates[0]?.target ?? 0));
   const [resources, setResources] = useState(candidates[0]?.resources || '');
-  const [due, setDue] = useState(candidates[0]?.planDue || '2027-12-31');
+  const [due, setDue] = useState(candidates[0]?.planDue || '');
   const [recipientScope, setRecipientScope] = useState(ASSIGNED_DEPARTMENT);
   const [reason, setReason] = useState('');
 
@@ -520,7 +521,7 @@ export const CatchballCreatePage: React.FC = () => {
       setGoalId(next.id);
       setTarget(String(next.target ?? 0));
       setResources(next.resources || '');
-      setDue(next.planDue || '2027-12-31');
+      setDue(next.planDue || '');
     }
   }, [candidates, goalId]);
 
@@ -1246,11 +1247,12 @@ export const CatchballDetailPage: React.FC = () => {
 };
 
 export const ReviewsPage: React.FC = () => {
-  const { scope, reviews, blockers, domainSnapshot, activeRole, goals, initiatives, navigate } = useWorkspace();
-  const { t, tScope } = useLanguage();
+  const { scope, year, reviews, blockers, domainSnapshot, activeRole, goals, initiatives, navigate } = useWorkspace();
+  const { lang, t, tScope } = useLanguage();
   const [filter, setFilter] = useState<'active' | 'manual' | 'auto' | 'resolved'>('active');
 
   const activeQueue = pdcaExceptionQueue(domainSnapshot, scope, true);
+  const historicalKpiSignals = detectHistoricalKpiSignals(domainSnapshot, scope, true, lang);
   const manualOpen = activeQueue.filter((b) => !b.isAuto);
   const autoOpen = activeQueue.filter((b) => b.isAuto);
   const resolved = blockers.filter((b) => b.status === 'Resolved');
@@ -1335,6 +1337,60 @@ export const ReviewsPage: React.FC = () => {
               <BlockerBox key={b.id} blocker={b} />
             ))}
           </div>
+        )}
+
+        {historicalKpiSignals.length > 0 && (
+          <Card
+            data-testid="reviews-historical-kpi-signals"
+            className="p-4 border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)]/40 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--ink)]">
+                {t(
+                  `Historical / Undated KPI Series (${historicalKpiSignals.length}) — not active ${year} exceptions`,
+                  `Historiska / odaterade KPI-serier (${historicalKpiSignals.length}) — ej aktiva periodavvikelser för ${year}`
+                )}
+              </div>
+              <StatusBadge
+                label={t('Historical / Undated', 'Historisk / Odaterad')}
+                tone="slate"
+              />
+            </div>
+            <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+              {t(
+                `Only KPI series with a verified source year matching ${year} generate active period auto-signals. The preserved series below are listed for transparency only.`,
+                `Endast KPI-serier med verifierat källår som matchar ${year} skapar aktiva automatiska periodavvikelser. Nedanstående bevarade serier visas enbart som historisk/odaterad referens.`
+              )}
+            </p>
+            <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+              {historicalKpiSignals.map((sig) => (
+                <div
+                  key={sig.id}
+                  data-testid={`historical-kpi-signal-${sig.kpiId}`}
+                  className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-[var(--ink)]">
+                      <span className="font-mono text-[var(--muted)] mr-1.5">{sig.kpiId}</span>
+                      {sig.kpiName}
+                    </div>
+                    <div className="text-[11px] text-[var(--muted)]">
+                      {sig.measuredPeriodLabel} · {sig.actual} {sig.unit} / {t('Target', 'Mål')}{' '}
+                      {sig.target} {sig.unit} · {t('Owner', 'Ägare')}:{' '}
+                      {sig.owner?.trim() || t('Not specified', 'Ej angivet')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('kpis', sig.kpiId)}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)] cursor-pointer shrink-0"
+                  >
+                    {t('Inspect', 'Granska')} {sig.kpiId}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </Card>
         )}
       </div>
 
@@ -1449,11 +1505,11 @@ export const NewReviewPage: React.FC = () => {
 };
 
 export const ReviewDetailPage: React.FC = () => {
-  const { routeId, reviews, activeRole, goals, initiatives, toggleDecision, addDecision, navigate } = useWorkspace();
+  const { user, routeId, reviews, activeRole, goals, initiatives, toggleDecision, addDecision, navigate } = useWorkspace();
   const { t, tScope } = useLanguage();
   const rev = reviews.find((r) => r.id === routeId);
   const [text, setText] = useState('');
-  const [owner, setOwner] = useState('Production Manager');
+  const [owner, setOwner] = useState(user?.displayName || '');
   const [due, setDue] = useState(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
 
   if (!rev) {

@@ -365,6 +365,7 @@ export const CascadePage: React.FC = () => {
 
 export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => {
   const {
+    user,
     routeId,
     goals,
     kpis,
@@ -388,17 +389,17 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
   const [title, setTitle] = useState('');
   const [level, setLevel] = useState(activeRole === 'Department director' ? ASSIGNED_DEPARTMENT : 'Site: Uppsala');
   const [parent, setParent] = useState('');
-  const [owner, setOwner] = useState('Site Manager');
+  const [owner, setOwner] = useState(user?.displayName || '');
   const [goalYear, setGoalYear] = useState(year);
-  const [kpi, setKpi] = useState('K-001');
-  const [baseline, setBaseline] = useState('0');
-  const [target, setTarget] = useState('0');
+  const [kpi, setKpi] = useState('');
+  const [baseline, setBaseline] = useState('');
+  const [target, setTarget] = useState('');
   const [unit, setUnit] = useState('%');
   const [status, setStatus] = useState<StrategicGoal['status']>('Planned');
   const [description, setDescription] = useState('');
   const [planWhat, setPlanWhat] = useState('');
   const [resources, setResources] = useState('');
-  const [planDue, setPlanDue] = useState('2027-12-31');
+  const [planDue, setPlanDue] = useState('');
   const [evaluation, setEvaluation] = useState('');
   const [isoRefs, setIsoRefs] = useState<string[]>([]);
   const [riskRefs, setRiskRefs] = useState('');
@@ -417,15 +418,15 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
       setParent(existing.parent || '');
       setOwner(existing.owner);
       setGoalYear(existing.year);
-      setKpi(existing.kpi || 'K-001');
-      setBaseline(String(existing.baseline ?? 0));
-      setTarget(String(existing.target ?? 0));
-      setUnit(existing.unit || '%');
+      setKpi(existing.kpi || '');
+      setBaseline(existing.baseline !== undefined && existing.baseline !== null ? String(existing.baseline) : '');
+      setTarget(existing.target !== undefined && existing.target !== null ? String(existing.target) : '');
+      setUnit(existing.unit || '');
       setStatus(existing.status);
       setDescription(existing.description || '');
       setPlanWhat(existing.planWhat || '');
       setResources(existing.resources || '');
-      setPlanDue(existing.planDue || '2027-12-31');
+      setPlanDue(existing.planDue || '');
       setEvaluation(existing.evaluation || '');
       setIsoRefs(existing.isoRefs || []);
       setRiskRefs(existing.riskRefs || '');
@@ -445,11 +446,14 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
         const parents = permittedParents(goals, defLevel);
         setLevel(defLevel);
         setParent(defLevel === 'Organization' ? '' : parents[0]?.id || '');
+        setOwner(user?.displayName || '');
         setGoalYear(year);
+        setKpi('');
+        setPlanDue('');
         setIsoRefs(enabledModules.iso ? ['req-9001-6.2'] : []);
       }
     }
-  }, [existing, isNew, activeRole, year, goals, enabledModules.iso]);
+  }, [existing, isNew, activeRole, year, goals, enabledModules.iso, user?.displayName]);
 
   const validParents = useMemo(() => permittedParents(goals, level, existing?.id), [goals, level, existing?.id]);
 
@@ -678,6 +682,7 @@ export const GoalFormPage: React.FC<{ isNew?: boolean }> = ({ isNew = false }) =
                   }}
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-2 text-xs text-[var(--ink)]"
                 >
+                  <option value="">{t('— No linked KPI —', '— Ingen kopplad KPI —')}</option>
                   {kpis.map((k) => (
                     <option key={k.id} value={k.id}>
                       {k.id} · {k.name}
@@ -960,7 +965,7 @@ export const StrategyA3Page: React.FC = () => {
             <h2 className="text-lg font-bold text-[var(--ink)]">{activePlan?.name || t('Annual Strategy Alignment', 'Årlig strategiförankring')}</h2>
           </div>
           <div className="text-xs text-[var(--muted)]">
-            {t('Owner', 'Ägare')}: <strong className="text-[var(--ink)]">{activePlan?.owner || t('Executive Management', 'Ledningsgrupp')}</strong> · Rev v{activePlan?.revision || 1}
+            {t('Owner', 'Ägare')}: <strong className="text-[var(--ink)]">{activePlan?.owner?.trim() || t('Not specified', 'Ej angivet')}</strong> · Rev v{activePlan?.revision || 1}
           </div>
         </div>
 

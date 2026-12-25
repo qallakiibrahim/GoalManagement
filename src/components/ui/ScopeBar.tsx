@@ -8,9 +8,25 @@ export const ScopeBar: React.FC<{
   showYear?: boolean;
   rightContent?: React.ReactNode;
 }> = ({ showYear = true, rightContent }) => {
-  const { scope, setScope, year, setYear, activeRole } = useWorkspace();
+  const { scope, setScope, year, setYear, activeRole, activeWorkspace, goals } = useWorkspace();
   const { t, tScope } = useLanguage();
   const allowedScopes = isLimitedRole(activeRole) ? ['Organization', ASSIGNED_SITE, ASSIGNED_DEPARTMENT] : ALL_SCOPES;
+  const yearOptions = React.useMemo(() => {
+    const baseYearStr =
+      (activeWorkspace?.year && /^\d{4}$/.test(activeWorkspace.year) ? activeWorkspace.year : '') ||
+      (year && /^\d{4}$/.test(year) ? year : '') ||
+      String(new Date().getFullYear());
+    const baseYearNum = Number(baseYearStr);
+    const rawYears = [
+      year,
+      activeWorkspace?.year,
+      ...goals.map((g) => g.year).filter((y) => /^\d{4}$/.test(y)),
+      String(baseYearNum),
+      String(baseYearNum + 1),
+      String(baseYearNum + 2),
+    ].filter((y): y is string => Boolean(y && y.trim()));
+    return [...new Set(rawYears)].sort();
+  }, [year, activeWorkspace?.year, goals]);
 
   return (
     <div
@@ -47,7 +63,7 @@ export const ScopeBar: React.FC<{
               aria-label={t('Strategy year', 'Strategiår')}
               className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)] tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-700 dark:focus:ring-teal-400/25 dark:focus:border-teal-400"
             >
-              {['2027', '2028', '2029'].map((y) => (
+              {yearOptions.map((y) => (
                 <option key={y} value={y}>
                   {y}
                 </option>

@@ -29,7 +29,14 @@ import {
   visibleToRole,
   type DomainSnapshot,
 } from './syncEngine';
-import { formatPeriodLabel, isValidMeasurement } from './reportingPeriod';
+import {
+  formatPeriodLabel,
+  isValidMeasurement,
+  resolveKpiSeriesYearContext,
+  summarizeWorkspaceKpiProvenance,
+  type KpiSeriesYearProvenance,
+  type WorkspaceKpiProvenanceSummary,
+} from './reportingPeriod';
 
 export type DailyTier = 'tier1' | 'tier2' | 'tier3';
 export type BoardMeetingStep = 1 | 2 | 3;
@@ -74,7 +81,11 @@ export function paginateMeetingItems<T>(
 export interface MeetingKpiItem {
   kpi: KpiMetric;
   status: ReturnType<typeof computeKpiStatus>;
-  /** Exact latest measured monthly period (e.g. "Jun 2027"), or null when no month is measured. */
+  /** Explicit persisted source year from kpi.year ONLY, or null when unrecorded. */
+  sourceYear: string | null;
+  /** Conservative provenance classification (never inferred from selected Strategy Year). */
+  provenance: KpiSeriesYearProvenance;
+  /** Exact latest measured monthly period (e.g. "Jun 2027" or "Jul (År ej dokumenterat)"), or null when unmeasured. */
   measuredPeriodLabel: string | null;
   /** Latest planned target if available, even when actual is not yet measured. */
   plannedTarget: number | null;
@@ -156,6 +167,10 @@ export interface BoardMeetingViewModel {
   activeRole: SafeQmsRole;
   readOnly: boolean;
   year: string;
+  /** Explicit KPI series year ONLY when all scoped KPIs share one persisted kpi.year; otherwise null. */
+  kpiSeriesYear: string | null;
+  /** Aggregated provenance summary across scoped KPIs for honest Step 1 disclaimers. */
+  kpiProvenance: WorkspaceKpiProvenanceSummary;
   kpis: MeetingKpiItem[];
   deviatingKpiCount: number;
   notMeasuredKpiCount: number;
@@ -246,6 +261,8 @@ export interface BuildBoardMeetingInput {
   scope: string;
   activeRole: SafeQmsRole;
   year: string;
+  /** Optional actual year of the workspace KPI monthly series (prevents mislabeling 2027 values as 2029). */
+  kpiSeriesYear?: string;
   safetyMonth: string;
   lang: AppLanguage;
   uid?: string | null;
@@ -329,25 +346,46 @@ export function buildBoardMeetingViewModel(input: BuildBoardMeetingInput): Board
     return kpis.filter((k) => matchingGoalKpis.has(k.id));
   })();
 
+  const kpiProvenance = summarizeWorkspaceKpiProvenance({
+    kpis: scopedKpiList,
+    selectedYear: year,
+    lang,
+  });
+  const kpiSeriesYear =
+    kpiProvenance.explicitYears.length === 1 && !kpiProvenance.hasUnrecorded
+      ? kpiProvenance.explicitYears[0]
+      : null;
+
   const meetingKpis: MeetingKpiItem[] = scopedKpiList
     .map((kpi) => {
       const status = computeKpiStatus(kpi);
+      const yearCtx = resolveKpiSeriesYearContext({
+        kpi,
+        selectedYear: year,
+        lang,
+      });
       const measuredPeriodLabel =
         status.month !== undefined && status.actual !== undefined
-          ? formatPeriodLabel(year, status.month, lang, true)
+          ? yearCtx.formatMonthPeriod(status.month, true)
           : null;
       const plannedTarget = status.target !== undefined ? status.target : latestDefinedTarget(kpi);
-      const isDeviating = status.label === 'Off track' || status.label === 'At risk';
+      const isDeviating =
+        yearCtx.provenance === 'explicit_match' &&
+        (status.label === 'Off track' || status.label === 'At risk');
       return {
         kpi,
         status,
+        sourceYear: yearCtx.sourceYear,
+        provenance: yearCtx.provenance,
         measuredPeriodLabel,
         plannedTarget,
         isDeviating,
       };
     })
     .sort((a, b) => {
-      const diff = kpiStatusSortOrder(a.status.label) - kpiStatusSortOrder(b.status.label);
+      const aEff = a.provenance === 'explicit_match' ? a.status.label : 'Not measured';
+      const bEff = b.provenance === 'explicit_match' ? b.status.label : 'Not measured';
+      const diff = kpiStatusSortOrder(aEff) - kpiStatusSortOrder(bEff);
       if (diff !== 0) return diff;
       return a.kpi.id.localeCompare(b.kpi.id);
     });
@@ -394,7 +432,11 @@ export function buildBoardMeetingViewModel(input: BuildBoardMeetingInput): Board
   const tier2Units: MeetingUnitSummary[] = visibleTier2Scopes.map((sc) => {
     const scGoals = goals.filter((g) => g.level === sc && visibleToRole(g, activeRole));
     const riskKpiCount = scGoals.filter((g) => {
-      const lbl = computeKpiStatus(kpiById([...kpis], g.kpi)).label;
+      const linkedKpi = kpiById([...kpis], g.kpi);
+      if (!linkedKpi) return false;
+      const kCtx = resolveKpiSeriesYearContext({ kpi: linkedKpi, selectedYear: year, lang });
+      if (kCtx.provenance !== 'explicit_match') return false;
+      const lbl = computeKpiStatus(linkedKpi).label;
       return lbl === 'Off track' || lbl === 'At risk';
     }).length;
     const openBlockerCount = blockers.filter((b) => b.scope === sc && b.status !== 'Resolved').length;
@@ -593,9 +635,13 @@ export function buildBoardMeetingViewModel(input: BuildBoardMeetingInput): Board
     activeRole,
     readOnly,
     year,
+    kpiSeriesYear,
+    kpiProvenance,
     kpis: meetingKpis,
     deviatingKpiCount: meetingKpis.filter((k) => k.isDeviating).length,
-    notMeasuredKpiCount: meetingKpis.filter((k) => k.status.label === 'Not measured').length,
+    notMeasuredKpiCount: meetingKpis.filter(
+      (k) => k.status.label === 'Not measured' || k.provenance !== 'explicit_match'
+    ).length,
     safetyCross: safetyCrossSummary,
     tier2Units,
     tier1Actions,

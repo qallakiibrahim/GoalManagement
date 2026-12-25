@@ -45,7 +45,9 @@ import {
   formatGoalPeriodLabel,
   formatMonthName,
   getKpiPeriodSummary,
+  resolveKpiSeriesYearContext,
   resolveSeriesAnnualTargetContext,
+  summarizeWorkspaceKpiProvenance,
   parseDecimalInput,
 } from '../../domain/reportingPeriod';
 
@@ -162,6 +164,7 @@ function seriesToMetric(
     unit: def.unit,
     direction: def.direction,
     tolerance: def.tolerance,
+    year: ser.year,
     targets: ser.targets,
     values: ser.values,
   };
@@ -201,7 +204,7 @@ const HierarchyGoalsKpisView: React.FC<{
   activeRole: SafeQmsRole;
 }> = ({ data, activeRole }) => {
   const { lang, t, tStatus } = useLanguage();
-  const { reportingMonth = 1, setReportingMonth, enabledModules, navigate } = useWorkspace();
+  const { reportingMonth = 1, setReportingMonth, year, activeWorkspace, enabledModules, navigate } = useWorkspace();
   const [kpiDrafts, setKpiDrafts] = useState<Record<string, string>>({});
   const [savingSeriesId, setSavingSeriesId] = useState<string | null>(null);
   const [feedbackState, setFeedbackState] = useState<{
@@ -867,7 +870,7 @@ const HierarchyGoalsKpisView: React.FC<{
             >
               {Array.from({ length: 12 }, (_, idx) => (
                 <option key={idx} value={idx}>
-                  {formatMonthName(idx, lang, true)} {data.kpiSeries[0]?.year || '2027'}
+                  {formatMonthName(idx, lang, true)} {data.kpiSeries[0]?.year || year || activeWorkspace?.year || String(new Date().getFullYear())}
                 </option>
               ))}
             </select>
@@ -1093,9 +1096,12 @@ export const GoalsKpisHubPage: React.FC = () => {
 };
 
 const FullGoalsKpisHubPage: React.FC = () => {
-  const { t, tScope, tMonth } = useLanguage();
+  const { lang, t, tScope, tMonth } = useLanguage();
   const {
     scope,
+    year,
+    activeWorkspace,
+    plans,
     kpis,
     goals,
     initiatives,
@@ -1106,6 +1112,7 @@ const FullGoalsKpisHubPage: React.FC = () => {
     openQuickCreate,
     reportingMonth,
     setReportingMonth,
+    kpiAnnualSeries,
     toast,
   } = useWorkspace();
 
@@ -1162,6 +1169,18 @@ const FullGoalsKpisHubPage: React.FC = () => {
     let attention = 0;
     let missingSelectedMonth = 0;
     for (const k of scopedKpis) {
+      const kCtx = resolveKpiSeriesYearContext({
+        kpi: k,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        linkedGoals: goals.filter((g) => g.kpi === k.id),
+        plans,
+        lang,
+      });
+      if (kCtx.provenance !== 'explicit_match') {
+        missingSelectedMonth++;
+        continue;
+      }
       const st = computeKpiStatus(k);
       if (st.label === 'On track') onTrack++;
       else if (st.label === 'At risk' || st.label === 'Off track') attention++;
@@ -1169,11 +1188,41 @@ const FullGoalsKpisHubPage: React.FC = () => {
       if (mVal === null || mVal === undefined) missingSelectedMonth++;
     }
     return { onTrack, attention, missingSelectedMonth };
-  }, [scopedKpis, selectedMonth]);
+  }, [scopedKpis, selectedMonth, year, activeWorkspace?.year, goals, plans, lang]);
+
+  const kpiProvenanceSummary = useMemo(
+    () =>
+      summarizeWorkspaceKpiProvenance({
+        kpis: scopedKpis,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        lang,
+      }),
+    [scopedKpis, year, activeWorkspace?.year, lang]
+  );
 
   const handleQuickSave = async (kpiId: string) => {
     const kpi = kpis.find((k) => k.id === kpiId);
     if (!kpi) return;
+    const kCtx = resolveKpiSeriesYearContext({
+      kpi,
+      selectedYear: year,
+      workspaceBaseYear: activeWorkspace?.year,
+      linkedGoals: goals.filter((g) => g.kpi === kpi.id),
+      plans,
+      lang,
+    });
+    if (kCtx.editBlocked) {
+      toast(kCtx.editBlockedReason || t('Editing blocked for selected strategy year', 'Redigering blockerad för valt strategiår'), 'error');
+      return;
+    }
+    if (kpiAnnualSeries?.enabled) {
+      const check = kpiAnnualSeries.canWriteKpi(kpi.id);
+      if (!check.allowed) {
+        toast(check.reason || t('Editing not allowed for this KPI', 'Redigering ej tillåten för denna KPI'), 'error');
+        return;
+      }
+    }
     const raw = draftValues[kpiId];
     const currentActual = kpi.values[selectedMonth];
     const textVal = raw !== undefined ? raw : currentActual !== null && currentActual !== undefined ? String(currentActual) : '';
@@ -1343,6 +1392,15 @@ const FullGoalsKpisHubPage: React.FC = () => {
             </div>
           </Card>
 
+          {kpiProvenanceSummary.bannerNoticeEn && kpiProvenanceSummary.bannerNoticeSv && (
+            <div
+              data-testid="goalskpis-year-provenance-notice"
+              className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 leading-relaxed"
+            >
+              {t(kpiProvenanceSummary.bannerNoticeEn, kpiProvenanceSummary.bannerNoticeSv)}
+            </div>
+          )}
+
           {/* Fast Inline KPI Table */}
           {scopedKpis.length === 0 ? (
             <Card className="p-8 text-center space-y-3">
@@ -1386,7 +1444,20 @@ const FullGoalsKpisHubPage: React.FC = () => {
                   <tbody className="divide-y divide-[var(--border)]">
                     {scopedKpis.map((k) => {
                       const st = computeKpiStatus(k);
-                      const canWrite = roleCan(activeRole, 'kpiWrite', k, { goals, initiatives });
+                      const kCtx = resolveKpiSeriesYearContext({
+                        kpi: k,
+                        selectedYear: year,
+                        workspaceBaseYear: activeWorkspace?.year,
+                        linkedGoals: goals.filter((g) => g.kpi === k.id),
+                        plans,
+                        lang,
+                      });
+                      const isOtherExplicitYear = kCtx.provenance === 'explicit_other_year';
+                      const seriesWriteCheck = kpiAnnualSeries?.enabled ? kpiAnnualSeries.canWriteKpi(k.id) : null;
+                      const canWrite =
+                        roleCan(activeRole, 'kpiWrite', k, { goals, initiatives }) &&
+                        !kCtx.editBlocked &&
+                        (seriesWriteCheck ? seriesWriteCheck.allowed : true);
                       const linkedGoals = scopedGoals.filter((g) => g.kpi === k.id);
                       const mTarget = k.targets[selectedMonth];
                       const mActual = k.values[selectedMonth];
@@ -1410,7 +1481,8 @@ const FullGoalsKpisHubPage: React.FC = () => {
                             <div className="text-[11px] text-[var(--muted)] mt-0.5">
                               {linkedGoals.length > 0
                                 ? linkedGoals.map((g) => `${g.id} · ${tScope(g.level)}`).join(' / ')
-                                : k.source || t('Workspace KPI', 'Arbetsyte-KPI')}
+                                : k.source || t('Workspace KPI', 'Arbetsyte-KPI')}{' '}
+                              · <span className="font-mono">{kCtx.seriesYearLabel}</span>
                             </div>
                           </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums text-[var(--muted)] whitespace-nowrap">
@@ -1433,7 +1505,7 @@ const FullGoalsKpisHubPage: React.FC = () => {
                                     setDraftValues((prev) => ({ ...prev, [k.id]: e.target.value }))
                                   }
                                   placeholder="—"
-                                  aria-label={`${k.name} ${tMonth(selectedMonth)}`}
+                                  aria-label={`${k.name} ${kCtx.formatMonthPeriod(selectedMonth, true)}`}
                                   className="w-24 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 py-1.5 font-mono tabular-nums text-xs text-[var(--ink)]"
                                 />
                                 <span className="text-[11px] text-[var(--muted)] shrink-0">{k.unit}</span>
@@ -1449,14 +1521,34 @@ const FullGoalsKpisHubPage: React.FC = () => {
                                   {savingKpiId === k.id ? '...' : t('Save', 'Spara')}
                                 </button>
                               </form>
+                            ) : isOtherExplicitYear || kCtx.provenance === 'unrecorded' ? (
+                              <div className="space-y-0.5 font-mono tabular-nums">
+                                <span className="text-[var(--muted)]">
+                                  {t('Not measured', 'Ej mätt')} ({year})
+                                </span>
+                                {mActual !== null && mActual !== undefined && (
+                                  <div className="text-[11px] text-[var(--muted)]">
+                                    {isOtherExplicitYear
+                                      ? `${kCtx.sourceYear}: ${mActual} ${k.unit}`
+                                      : `${t('Preserved', 'Bevarat')}: ${mActual} ${k.unit}`}
+                                  </div>
+                                )}
+                                {kCtx.editBlocked && (
+                                  <div className="font-sans text-[10px] text-amber-800 dark:text-amber-300">
+                                    {t('Read-only for selected year', 'Skrivskyddad för valt år')}
+                                  </div>
+                                )}
+                              </div>
                             ) : (
-                              <span className="font-mono font-bold tabular-nums text-[var(--ink)]">
-                                {mActual !== null && mActual !== undefined ? `${mActual} ${k.unit}` : '—'}
-                              </span>
+                              <div className="space-y-0.5">
+                                <span className="font-mono font-bold tabular-nums text-[var(--ink)]">
+                                  {mActual !== null && mActual !== undefined ? `${mActual} ${k.unit}` : '—'}
+                                </span>
+                              </div>
                             )}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <StatusBadge label={st.label} />
+                            <StatusBadge label={kCtx.provenance !== 'explicit_match' ? 'Not measured' : st.label} />
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button

@@ -43,7 +43,11 @@ import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { ScopeBar } from '../ui/ScopeBar';
 import { BlockerBox } from '../ui/BlockerPanel';
 
-import { evaluateGoalKpiComparison, formatMonthName } from '../../domain/reportingPeriod';
+import {
+  evaluateGoalKpiComparison,
+  formatMonthName,
+  resolveKpiSeriesYearContext,
+} from '../../domain/reportingPeriod';
 
 export const OverviewPage: React.FC = () => {
   const { hierarchyData } = useWorkspace();
@@ -55,7 +59,8 @@ export const OverviewPage: React.FC = () => {
 
 const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data }) => {
   const { lang, t, tStatus } = useLanguage();
-  const { activeRole, enabledModules, reportingMonth = 1, navigate } = useWorkspace();
+  const { activeRole, enabledModules, reportingMonth = 1, year, activeWorkspace, navigate } = useWorkspace();
+  const fallbackYear = year || activeWorkspace?.year || String(new Date().getFullYear());
   const index = useMemo(() => buildOrgHierarchyIndex(data.units), [data.units]);
   const isOrgWide = isOrgWideRole(activeRole);
   const isAuditor = activeRole === 'Auditor';
@@ -261,7 +266,7 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
           </div>
         </Card>
 
-        {siteUnits.slice(0, 2).map((site) => {
+        {siteUnits.map((site) => {
           const siteSubtreeIds = new Set<string>([site.id]);
           for (const u of data.units) {
             if (u.parentId === site.id) siteSubtreeIds.add(u.id);
@@ -608,8 +613,8 @@ const HierarchyOverviewView: React.FC<{ data: InjectedHierarchyData }> = ({ data
                 <tr>
                   <th className="px-3 py-2 font-semibold">{t('KPI', 'Nyckeltal')}</th>
                   <th className="px-3 py-2 font-semibold">{t('Plant / department', 'Anläggning / avdelning')}</th>
-                  <th className="px-3 py-2 font-semibold">{t('Actual', 'Utfall')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || '2027'}</th>
-                  <th className="px-3 py-2 font-semibold">{t('Target', 'Mål')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || '2027'}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Actual', 'Utfall')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || fallbackYear}</th>
+                  <th className="px-3 py-2 font-semibold">{t('Target', 'Mål')} {formatMonthName(reportingMonth, lang, true)} {data.kpiSeries[0]?.year || fallbackYear}</th>
                   <th className="px-3 py-2 font-semibold">{t('Reporting', 'Rapportering')}</th>
                 </tr>
               </thead>
@@ -706,16 +711,18 @@ const LegacyOverviewPage: React.FC = () => {
     let notComparable = 0;
     for (const g of visibleGoals) {
       const cmp = goalComparisonById.get(g.id);
-      if (!cmp || !cmp.comparable) {
+      const linkedKpi = kpiById(kpis, g.kpi);
+      const kCtx = linkedKpi ? resolveKpiSeriesYearContext({ kpi: linkedKpi, selectedYear: year }) : null;
+      if (!cmp || !cmp.comparable || !kCtx || kCtx.provenance !== 'explicit_match') {
         notComparable++;
         continue;
       }
-      const st = computeKpiStatus(kpiById(kpis, g.kpi));
+      const st = computeKpiStatus(linkedKpi);
       if (st.label === 'On track') onTrack++;
       else if (st.label === 'At risk' || st.label === 'Off track') riskOrOff++;
     }
     return { onTrack, riskOrOff, notComparable };
-  }, [visibleGoals, goalComparisonById, kpis]);
+  }, [visibleGoals, goalComparisonById, kpis, year]);
 
   const actionableCatchballs = catchballs.filter(
     (c) =>
@@ -853,6 +860,8 @@ const LegacyOverviewPage: React.FC = () => {
           {orgGoals.map((pg) => {
             const k = kpiById(kpis, pg.kpi);
             const st = computeKpiStatus(k);
+            const kCtx = k ? resolveKpiSeriesYearContext({ kpi: k, selectedYear: year }) : null;
+            const isVerifiedCurrent = kCtx?.provenance === 'explicit_match';
             const cmp = goalComparisonById.get(pg.id);
             const childCount = goals.filter(
               (c) =>
@@ -875,7 +884,9 @@ const LegacyOverviewPage: React.FC = () => {
                     label={
                       cmp && !cmp.comparable
                         ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
-                        : st.label
+                        : isVerifiedCurrent
+                          ? st.label
+                          : 'Not measured'
                     }
                   />
                 </div>
@@ -887,15 +898,25 @@ const LegacyOverviewPage: React.FC = () => {
                   {cmp && !cmp.comparable ? (
                     <div className="space-y-0.5">
                       <div>
-                        {t('Target', 'Mål')} {pg.target} {pg.unit || ''}
+                        {t('Target', 'Mål')} {pg.target !== undefined && pg.target !== null ? `${pg.target} ${pg.unit || ''}` : '—'}
                       </div>
                       <div className="text-[11px] font-normal text-[var(--muted)]">
                         {t(cmp.detailEn || 'Not directly comparable', cmp.detailSv || 'Ej direkt jämförbar')}
                       </div>
                     </div>
+                  ) : !isVerifiedCurrent && kCtx ? (
+                    <div className="space-y-0.5">
+                      <div className="text-[var(--muted)]">
+                        {t('Not measured', 'Ej mätt')} ({year}) / {t('Target', 'Mål')}{' '}
+                        {pg.target !== undefined && pg.target !== null ? `${pg.target} ${pg.unit || ''}` : '—'}
+                      </div>
+                      <div className="text-[11px] font-normal text-[var(--muted)]">
+                        {kCtx.seriesYearLabel}
+                      </div>
+                    </div>
                   ) : (
                     <>
-                      KPI: {st.actual !== undefined ? `${st.actual} ${pg.unit || ''}` : '—'} / {t('Target', 'Mål')} {pg.target} {pg.unit || ''}
+                      KPI: {st.actual !== undefined ? `${st.actual} ${pg.unit || ''}` : t('Not measured', 'Ej mätt')} / {t('Target', 'Mål')} {pg.target !== undefined && pg.target !== null ? `${pg.target} ${pg.unit || ''}` : '—'}
                     </>
                   )}
                 </div>
@@ -975,6 +996,8 @@ const LegacyOverviewPage: React.FC = () => {
                 {visibleGoals.map((g) => {
                   const linkedKpi = kpiById(kpis, g.kpi);
                   const st = computeKpiStatus(linkedKpi);
+                  const kCtx = linkedKpi ? resolveKpiSeriesYearContext({ kpi: linkedKpi, selectedYear: year }) : null;
+                  const isVerifiedCurrent = kCtx?.provenance === 'explicit_match';
                   const cmp = goalComparisonById.get(g.id);
                   const plan = goalPlanCheck(g, kpis);
                   const linkedCount = initiatives.filter((i) => initiativeLinkedToGoal(i, g.id, relations)).length;
@@ -997,7 +1020,7 @@ const LegacyOverviewPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-[var(--muted)]">
                         <div className="font-medium text-[var(--ink)]">{tScope(g.level)}</div>
-                        <div>{g.owner}</div>
+                        <div>{g.owner?.trim() || t('Not specified', 'Ej angivet')}</div>
                       </td>
                       <td className="px-4 py-3 font-mono tabular-nums" data-testid={`overview-goal-target-${g.id}`}>
                         {cmp && !cmp.comparable ? (
@@ -1007,6 +1030,18 @@ const LegacyOverviewPage: React.FC = () => {
                             </div>
                             <div className="font-sans text-[10px] text-amber-800 dark:text-amber-300">
                               {t(cmp.detailEn || 'Not comparable', cmp.detailSv || 'Ej jämförbar')}
+                            </div>
+                          </div>
+                        ) : !isVerifiedCurrent && kCtx ? (
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-[var(--muted)]">
+                              {t('Not measured', 'Ej mätt')} ({year})
+                            </div>
+                            <div className="font-sans text-[10px] text-[var(--muted)]">
+                              {kCtx.seriesYearLabel}:{' '}
+                              {st.actual !== undefined
+                                ? `${st.actual} / ${g.target} ${g.unit}`
+                                : `${t('Target', 'Mål')} ${g.target} ${g.unit}`}
                             </div>
                           </div>
                         ) : (
@@ -1021,7 +1056,9 @@ const LegacyOverviewPage: React.FC = () => {
                             label={
                               cmp && !cmp.comparable
                                 ? t(cmp.statusLabelEn || 'Not comparable', cmp.statusLabelSv || 'Ej jämförbar')
-                                : st.label
+                                : isVerifiedCurrent
+                                  ? st.label
+                                  : 'Not measured'
                             }
                           />
                           <StatusBadge label={g.approval} />

@@ -41,6 +41,7 @@ import {
   permittedParents,
   roleCan,
 } from '../../domain/syncEngine';
+import { resolveKpiSeriesYearContext } from '../../domain/reportingPeriod';
 import { buildReadOnlyMatrixChecks } from '../../domain/sharedHierarchyBridge';
 import { Card, SectionHeader, StatusBadge } from '../ui/Badge';
 import { WorkspaceStarterModal } from '../ui/WorkspaceStarterModal';
@@ -443,6 +444,8 @@ export const OnboardingWizardPage: React.FC = () => {
     toggleSafetyDay,
     createPulseCard,
     updateKpiMonth,
+    kpiAnnualSeries,
+    plans,
     createReview,
     addDecision,
     prepareManagementReview,
@@ -476,13 +479,16 @@ export const OnboardingWizardPage: React.FC = () => {
 
   // Step 3: Org Goal
   const [orgTitle, setOrgTitle] = useState('');
-  const [orgOwner, setOrgOwner] = useState('Executive Management');
+  const [orgOwner, setOrgOwner] = useState(members[0]?.displayName || '');
   const [orgKpi, setOrgKpi] = useState('');
-  const [orgBaseline, setOrgBaseline] = useState('55');
-  const [orgTarget, setOrgTarget] = useState('75');
+  const [orgBaseline, setOrgBaseline] = useState('');
+  const [orgTarget, setOrgTarget] = useState('');
   const [orgWhat, setOrgWhat] = useState('');
   const [orgResources, setOrgResources] = useState('');
-  const [orgDue, setOrgDue] = useState('2029-12-31');
+  const [orgDue, setOrgDue] = useState(() => {
+    const baseYear = Number(year || activeWorkspace?.year) || new Date().getFullYear();
+    return `${baseYear + 2}-12-31`;
+  });
   const [orgEval, setOrgEval] = useState('');
   const [orgIsoRef, setOrgIsoRef] = useState('req-9001-6.2');
 
@@ -490,23 +496,23 @@ export const OnboardingWizardPage: React.FC = () => {
   const [siteLevel, setSiteLevel] = useState('Site: Uppsala');
   const [siteParent, setSiteParent] = useState('');
   const [siteTitle, setSiteTitle] = useState('');
-  const [siteOwner, setSiteOwner] = useState('Site Manager');
-  const [siteTarget, setSiteTarget] = useState('68');
+  const [siteOwner, setSiteOwner] = useState(members[0]?.displayName || '');
+  const [siteTarget, setSiteTarget] = useState('');
   const [siteKpi, setSiteKpi] = useState('');
 
   const [deptLevel, setDeptLevel] = useState('Department: Production');
   const [deptParent, setDeptParent] = useState('');
   const [deptTitle, setDeptTitle] = useState('');
-  const [deptOwner, setDeptOwner] = useState('Production Manager');
-  const [deptTarget, setDeptTarget] = useState('30');
+  const [deptOwner, setDeptOwner] = useState(members[0]?.displayName || '');
+  const [deptTarget, setDeptTarget] = useState('');
   const [deptKpi, setDeptKpi] = useState('');
 
   // Step 6: Initiative
   const [initTitle, setInitTitle] = useState('');
   const [initGoal, setInitGoal] = useState('');
-  const [initOwner, setInitOwner] = useState('Production Manager');
+  const [initOwner, setInitOwner] = useState(members[0]?.displayName || '');
   const [initValueStream, setInitValueStream] = useState('');
-  const [initBudget, setInitBudget] = useState('150 000 kr');
+  const [initBudget, setInitBudget] = useState('');
   const [initBottleneck, setInitBottleneck] = useState(true);
   const [initSqdc, setInitSqdc] = useState<SqdcMatrix>({ S: 1, Q: 1, D: 2, C: 1 });
 
@@ -931,9 +937,9 @@ export const OnboardingWizardPage: React.FC = () => {
         planDue: orgDue,
         evaluation: orgEval.trim(),
         isoRefs: [orgIsoRef],
-        riskRefs: 'RISK-OPS-01',
-        processRefs: 'PR-MANUF-01',
-        evidenceRefs: 'DOC-STRAT-2027',
+        riskRefs: '',
+        processRefs: '',
+        evidenceRefs: '',
       });
       if (id) {
         setOrgTitle('');
@@ -979,9 +985,9 @@ export const OnboardingWizardPage: React.FC = () => {
           'Månadsvis uppföljning i Bowling Chart och Tier 2 Scorecard'
         ),
         isoRefs: ['req-9001-6.2'],
-        riskRefs: 'RISK-SITE-01',
-        processRefs: 'PR-SITE-01',
-        evidenceRefs: 'DOC-SITE-PLAN',
+        riskRefs: '',
+        processRefs: '',
+        evidenceRefs: '',
       });
       if (id) {
         setSiteTitle('');
@@ -1027,9 +1033,9 @@ export const OnboardingWizardPage: React.FC = () => {
           'Veckovis skiftuppföljning och månadsvis KPI i Bowling Chart'
         ),
         isoRefs: ['req-9001-6.2', 'req-9001-8.5'],
-        riskRefs: 'RISK-DEPT-01',
-        processRefs: 'PR-PROD-01',
-        evidenceRefs: 'DOC-DEPT-PLAN',
+        riskRefs: '',
+        processRefs: '',
+        evidenceRefs: '',
       });
       if (id) {
         setDeptTitle('');
@@ -1047,11 +1053,11 @@ export const OnboardingWizardPage: React.FC = () => {
     try {
       const id = await createInitiative({
         title: initTitle.trim(),
-        owner: initOwner.trim() || 'Production Manager',
+        owner: initOwner.trim() || members[0]?.displayName || '',
         goal: initGoal,
         status: 'On track',
         progress: 0,
-        budget: initBudget.trim() || '150 000 kr',
+        budget: initBudget.trim(),
         description: t(
           `Improvement initiative linked to ${initGoal}.`,
           `Förbättringsinitiativ kopplat till ${initGoal}.`
@@ -1206,6 +1212,27 @@ export const OnboardingWizardPage: React.FC = () => {
       return;
     }
     const k = kpiById(kpis, actualKpiId);
+    if (k) {
+      const kCtx = resolveKpiSeriesYearContext({
+        kpi: k,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        linkedGoals: goals.filter((g) => g.kpi === k.id),
+        plans,
+        lang,
+      });
+      if (kCtx.editBlocked) {
+        toast(kCtx.editBlockedReason || t('Editing blocked for selected strategy year', 'Redigering blockerad för valt strategiår'), 'error');
+        return;
+      }
+      if (kpiAnnualSeries?.enabled) {
+        const check = kpiAnnualSeries.canWriteKpi(k.id);
+        if (!check.allowed) {
+          toast(check.reason || t('Editing not allowed for this KPI', 'Redigering ej tillåten för denna KPI'), 'error');
+          return;
+        }
+      }
+    }
     const tTrim = actualTargetVal.trim().replace(',', '.');
     const tNum =
       tTrim !== '' && Number.isFinite(Number(tTrim)) ? Number(tTrim) : (k?.targets[actualMonthIdx] ?? null);

@@ -41,10 +41,14 @@ function createDailyBoardHarness(options?: {
   workspaceId?: string;
   preserveViewPref?: boolean;
   extraPulseCards?: PulseCard[];
+  explicitKpiYear?: string;
 }) {
   const uid = options?.uid || 'uid_admin';
   const workspaceId = options?.workspaceId || 'ws_daily_test';
   const seed = createSeedDataset(workspaceId, uid, 'test@safeqms.local');
+  const harnessKpis = options?.explicitKpiYear
+    ? seed.kpis.map((k) => ({ ...k, year: options.explicitKpiYear }))
+    : seed.kpis;
   const initialPulseCards = options?.extraPulseCards
     ? [...seed.pulseCards, ...options.extraPulseCards]
     : seed.pulseCards;
@@ -105,7 +109,7 @@ function createDailyBoardHarness(options?: {
       initiatives: seed.initiatives,
       projects: seed.projects,
       tasks: seed.tasks,
-      kpis: seed.kpis,
+      kpis: harnessKpis,
       relations: seed.relations,
       kpiOwners: seed.kpiOwners,
       pulseCards,
@@ -144,7 +148,7 @@ function createDailyBoardHarness(options?: {
         initiatives: seed.initiatives,
         projects: seed.projects,
         tasks: seed.tasks,
-        kpis: seed.kpis,
+        kpis: harnessKpis,
         relations: seed.relations,
         kpiOwners: seed.kpiOwners,
         blockers,
@@ -1024,7 +1028,7 @@ test('PCD-10: Tiers 1-3 share unified visual tier header while preserving distin
 });
 
 test('PCD-11: Tier 2 & Tier 3 Cards/Rows share exact blocker/signal IDs, keep blockers separate from PulseCards, and reuse existing handlers', async () => {
-  const { Wrapper, calls } = createDailyBoardHarness({ lang: 'sv', uid: 'uid_tier23_parity' });
+  const { Wrapper, calls } = createDailyBoardHarness({ lang: 'sv', uid: 'uid_tier23_parity', explicitKpiYear: '2027' });
   const mounted = await mountComponent(React.createElement(Wrapper));
   try {
     // Open Tier 2

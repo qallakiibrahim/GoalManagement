@@ -695,6 +695,7 @@ test('PCA-4: PulseCardDetailModal saves synthetic images per card, survives clos
       Object.defineProperty(input, 'files', { value: [disguised], configurable: true });
       await act(async () => {
         input.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
       });
       assert.ok(mounted.container.querySelector('[data-testid="pulse-detail-image-error"]'));
       assert.equal(createdUrls.length, 0);
@@ -704,6 +705,7 @@ test('PCA-4: PulseCardDetailModal saves synthetic images per card, survives clos
       Object.defineProperty(input, 'files', { value: [pngFile], configurable: true });
       await act(async () => {
         input.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
       });
 
       const stage = mounted.container.querySelector('[data-testid="pulse-detail-image-stage"]');
@@ -720,6 +722,7 @@ test('PCA-4: PulseCardDetailModal saves synthetic images per card, survives clos
       Object.defineProperty(input, 'files', { value: [webpFile], configurable: true });
       await act(async () => {
         input.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
       });
       assert.equal(mounted.container.querySelector('[data-testid="pulse-detail-image-count"]')?.textContent, '2/6');
       assert.ok(mounted.container.querySelector('[data-testid="pulse-detail-image-thumbnails"]'));

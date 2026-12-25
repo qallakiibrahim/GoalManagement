@@ -771,8 +771,8 @@ export const SettingsPage: React.FC = () => {
               value={newWsName}
               onChange={(e) => setNewWsName(e.target.value)}
               placeholder={t(
-                'New workspace name (e.g. Nordiska Verkstad AB 2027)...',
-                'Namn på ny arbetsyta (t.ex. Nordiska Verkstad AB 2027)...'
+                'New workspace name (example: Your Company Name)...',
+                'Namn på ny arbetsyta (exempel: Ert företagsnamn)...'
               )}
               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2"
             />

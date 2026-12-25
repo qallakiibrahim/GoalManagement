@@ -21,6 +21,7 @@ import {
   kpiById,
   pdcaExceptionQueue,
   roleCan,
+  visibleToRole,
 } from '../../domain/syncEngine';
 import {
   buildBoardMeetingViewModel,
@@ -37,6 +38,11 @@ import { PulseCardDetailModal } from '../ui/PulseCardDetailModal';
 import { AttachmentAuthContext, PulseCardAttachmentAdapter } from '../../domain/pulseCardAttachments';
 import { createSharedAttachmentsClient, SharedAttachmentsClient } from '../../domain/sharedAttachmentsClient';
 import { PulseCardEventAuthContext, PulseCardEventHistoryAdapter } from '../../domain/pulseCardEvents';
+import {
+  formatPeriodLabel,
+  resolveKpiSeriesYearContext,
+  summarizeWorkspaceKpiProvenance,
+} from '../../domain/reportingPeriod';
 import { BackToBasicWorkLink } from './BasicWorkPage';
 
 const SAFETY_CROSS_SLOTS: Array<number | null> = [
@@ -49,20 +55,24 @@ const SAFETY_CROSS_SLOTS: Array<number | null> = [
   null, null, null, 31, null, null, null,
 ];
 
-const MONTHS_2027 = [
-  { value: '2027-01', label: 'Jan 2027' },
-  { value: '2027-02', label: 'Feb 2027' },
-  { value: '2027-03', label: 'Mar 2027' },
-  { value: '2027-04', label: 'Apr 2027' },
-  { value: '2027-05', label: 'May 2027' },
-  { value: '2027-06', label: 'Jun 2027' },
-  { value: '2027-07', label: 'Jul 2027' },
-  { value: '2027-08', label: 'Aug 2027' },
-  { value: '2027-09', label: 'Sep 2027' },
-  { value: '2027-10', label: 'Oct 2027' },
-  { value: '2027-11', label: 'Nov 2027' },
-  { value: '2027-12', label: 'Dec 2027' },
-];
+function buildSafetyMonthOptions(
+  years: string[],
+  lang: 'en' | 'sv'
+): Array<{ value: string; label: string }> {
+  const uniqueYears = [...new Set(years.filter((y) => /^\d{4}$/.test(y)))];
+  const orderedYears = uniqueYears.length ? uniqueYears : [String(new Date().getFullYear())];
+  const out: Array<{ value: string; label: string }> = [];
+  for (const yr of orderedYears) {
+    for (let mIdx = 0; mIdx < 12; mIdx++) {
+      const mm = String(mIdx + 1).padStart(2, '0');
+      out.push({
+        value: `${yr}-${mm}`,
+        label: formatPeriodLabel(yr, mIdx, lang, true),
+      });
+    }
+  }
+  return out;
+}
 
 export type DailyBoardViewMode = 'cards' | 'rows';
 
@@ -128,6 +138,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     year,
     setScope,
     activeRole,
+    plans,
     kpis,
     goals,
     initiatives,
@@ -433,18 +444,41 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     [pulseCards]
   );
 
-  // Live KPI strip filtered for scope
+  const activePlanYear = year || activeWorkspace?.year || String(new Date().getFullYear());
+  const safetyMonthOptions = useMemo(() => {
+    const selectedSafetyYear = /^\d{4}-/.test(safetyMonth) ? safetyMonth.slice(0, 4) : '';
+    return buildSafetyMonthOptions([activePlanYear, selectedSafetyYear], lang);
+  }, [activePlanYear, safetyMonth, lang]);
+
+  // Live KPI strip filtered strictly for active scope & role (never fall back to unrelated KPIs)
   const scopedKpis = useMemo(() => {
     if (scope === 'Organization' && !isLimitedRole(activeRole)) return kpis;
-    const goalKpis = new Set(
+    const linkedIds = new Set(
       goals
-        .filter((g) => g.level === scope || (scope === ASSIGNED_SITE && g.level.startsWith('Department:')))
+        .filter(
+          (g) =>
+            visibleToRole(g, activeRole) &&
+            (g.level === scope || (scope === ASSIGNED_SITE && g.level.startsWith('Department:')))
+        )
         .map((g) => g.kpi)
         .filter(Boolean)
     );
-    const filtered = kpis.filter((k) => goalKpis.has(k.id));
-    return filtered.length ? filtered : kpis.slice(0, 4);
-  }, [kpis, goals, scope, activeRole]);
+    for (const c of scopedCards) {
+      if (c.kpi) linkedIds.add(c.kpi);
+    }
+    return kpis.filter((k) => linkedIds.has(k.id));
+  }, [kpis, goals, scopedCards, scope, activeRole]);
+
+  const kpiProvenanceSummary = useMemo(
+    () =>
+      summarizeWorkspaceKpiProvenance({
+        kpis: scopedKpis,
+        selectedYear: activePlanYear,
+        workspaceBaseYear: activeWorkspace?.year,
+        lang,
+      }),
+    [scopedKpis, activePlanYear, activeWorkspace?.year, lang]
+  );
 
   // Scoped Team Tasks
   const visibleTasks = useMemo(() => {
@@ -474,7 +508,11 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
     for (const sc of tier2Scopes) {
       const scGoals = goals.filter((g) => g.level === sc);
       riskKpis += scGoals.filter((g) => {
-        const l = computeKpiStatus(kpiById(kpis, g.kpi)).label;
+        const linkedKpi = kpiById(kpis, g.kpi);
+        if (!linkedKpi) return false;
+        const kCtx = resolveKpiSeriesYearContext({ kpi: linkedKpi, selectedYear: activePlanYear, lang });
+        if (kCtx.provenance !== 'explicit_match') return false;
+        const l = computeKpiStatus(linkedKpi).label;
         return l === 'Off track' || l === 'At risk';
       }).length;
       openPulse += pulseCards.filter((c) => c.scope === sc && c.status !== 'Done').length;
@@ -482,7 +520,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
       redDays += Object.values(scCross).filter((v) => v === 'red').length;
     }
     return { riskKpis, openPulse, redDays };
-  }, [tier2Scopes, goals, kpis, pulseCards, safetyCross, safetyMonth]);
+  }, [tier2Scopes, goals, kpis, activePlanYear, lang, pulseCards, safetyCross, safetyMonth]);
 
   const meetingViewModel = useMemo(
     () =>
@@ -490,7 +528,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
         tier: dailyTier,
         scope,
         activeRole,
-        year: year || activeWorkspace?.year || '2027',
+        year: activePlanYear,
         safetyMonth,
         lang,
         uid: user?.uid,
@@ -1271,7 +1309,7 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
                     aria-label={t('Safety Cross month', 'Månad för Safety Cross')}
                     className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2 py-1 text-xs font-semibold text-[var(--ink)] tabular-nums"
                   >
-                    {MONTHS_2027.map((m) => (
+                    {safetyMonthOptions.map((m) => (
                       <option key={m.value} value={m.value}>
                         {m.label}
                       </option>
@@ -1325,44 +1363,100 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
 
             {/* Live KPI Pulse Panel */}
             <Card className="lg:col-span-7 p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[var(--ink)]">{t('Live KPI Pulse', 'Live KPI-puls')} ({tScope(scope)})</h2>
-                  <p className="text-[11px] text-[var(--muted)]">{t('Latest monthly actual vs target from KPI Bowling Chart', 'Senaste månadsutfall mot mål från Bowling Chart')}</p>
+                  <p data-testid="daily-kpi-period-note" className="text-[11px] text-[var(--muted)]">
+                    {t(kpiProvenanceSummary.headerSubtitleEn, kpiProvenanceSummary.headerSubtitleSv)}
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => navigate('kpis')}
-                  className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer shrink-0"
                 >
                   {t('Open KPI Charts →', 'Öppna KPI-diagram →')}
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {scopedKpis.map((k) => {
-                  const st = computeKpiStatus(k);
-                  return (
-                    <button
-                      key={k.id}
-                      type="button"
-                      onClick={() => navigate('kpis', k.id)}
-                      className="text-left rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 hover:border-teal-500 transition-colors cursor-pointer space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-bold text-[var(--muted)]">{k.id}</span>
-                        <StatusBadge label={st.label} />
-                      </div>
-                      <div className="text-xs font-bold text-[var(--ink)]">{k.name}</div>
-                      <div className="text-sm font-bold font-mono tabular-nums text-[var(--ink)]">
-                        {st.actual !== undefined ? `${st.actual} ${k.unit}` : '—'}{' '}
-                        <span className="text-xs font-normal text-[var(--muted)]">
-                          / {t('Target', 'Mål')} {st.target !== undefined ? `${st.target} ${k.unit}` : '—'}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              {kpiProvenanceSummary.bannerNoticeEn && kpiProvenanceSummary.bannerNoticeSv && (
+                <div
+                  data-testid="daily-kpi-year-mismatch-notice"
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed"
+                >
+                  {t(kpiProvenanceSummary.bannerNoticeEn, kpiProvenanceSummary.bannerNoticeSv)}
+                </div>
+              )}
+              {scopedKpis.length === 0 ? (
+                <div
+                  data-testid="daily-kpi-pulse-empty"
+                  className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg)] px-4 py-6 text-center text-xs text-[var(--muted)]"
+                >
+                  {t(
+                    `No KPIs are linked to ${tScope(scope)} yet.`,
+                    `Inga KPI:er är kopplade till ${tScope(scope)} ännu.`
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {scopedKpis.map((k) => {
+                    const st = computeKpiStatus(k);
+                    const kCtx = resolveKpiSeriesYearContext({
+                      kpi: k,
+                      selectedYear: activePlanYear,
+                      workspaceBaseYear: activeWorkspace?.year,
+                      linkedGoals: goals.filter((g) => g.kpi === k.id),
+                      plans,
+                      lang,
+                    });
+                    const isNotCurrentYear = kCtx.provenance !== 'explicit_match';
+                    const measuredLabel = kCtx.formatMeasuredLine(st.month, st.actual !== undefined, true);
+                    return (
+                      <button
+                        key={k.id}
+                        type="button"
+                        data-testid={`daily-kpi-card-${k.id}`}
+                        onClick={() => navigate('kpis', k.id)}
+                        className="text-left rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 hover:border-teal-500 transition-colors cursor-pointer space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-bold text-[var(--muted)]">{k.id}</span>
+                          <StatusBadge label={isNotCurrentYear ? 'Not measured' : st.label} />
+                        </div>
+                        <div className="text-xs font-bold text-[var(--ink)]">{k.name}</div>
+                        {isNotCurrentYear ? (
+                          <div className="space-y-0.5">
+                            <div className="text-sm font-bold font-mono tabular-nums text-[var(--muted)]">
+                              {t('Not measured', 'Ej mätt')} ({activePlanYear})
+                            </div>
+                            {st.actual !== undefined && (
+                              <div className="text-[11px] font-mono tabular-nums text-[var(--muted)]">
+                                {kCtx.provenance === 'explicit_other_year'
+                                  ? t('Latest recorded', 'Senast uppmätt')
+                                  : t('Preserved', 'Bevarat')}
+                                : {st.actual} {k.unit} / {t('Target', 'Mål')}{' '}
+                                {st.target !== undefined ? `${st.target} ${k.unit}` : '—'}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-sm font-bold font-mono tabular-nums text-[var(--ink)]">
+                            {st.actual !== undefined ? `${st.actual} ${k.unit}` : t('Not measured', 'Ej mätt')}{' '}
+                            <span className="text-xs font-normal text-[var(--muted)]">
+                              / {t('Target', 'Mål')} {st.target !== undefined ? `${st.target} ${k.unit}` : '—'}
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          data-testid={`daily-kpi-period-${k.id}`}
+                          className="text-[11px] text-[var(--muted)] font-mono tabular-nums"
+                        >
+                          {measuredLabel}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </Card>
           </div>
 
@@ -1446,7 +1540,11 @@ export const DailyBoardPage: React.FC<DailyBoardPageProps> = ({
             {tier2Scopes.map((sc) => {
               const scGoals = goals.filter((g) => g.level === sc);
               const offOrRisk = scGoals.filter((g) => {
-                const l = computeKpiStatus(kpiById(kpis, g.kpi)).label;
+                const linkedKpi = kpiById(kpis, g.kpi);
+                if (!linkedKpi) return false;
+                const kCtx = resolveKpiSeriesYearContext({ kpi: linkedKpi, selectedYear: activePlanYear, lang });
+                if (kCtx.provenance !== 'explicit_match') return false;
+                const l = computeKpiStatus(linkedKpi).label;
                 return l === 'Off track' || l === 'At risk';
               }).length;
               const openBlockers = blockers.filter((b) => b.scope === sc && b.status !== 'Resolved').length;

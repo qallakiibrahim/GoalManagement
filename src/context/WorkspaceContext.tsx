@@ -144,7 +144,7 @@ import {
   resolveAuthorizedRealWorkspaceId,
   saveLocalHierarchyBundle,
 } from '../domain/localHierarchyWorkspace';
-import { resolveSharedReportingPeriod } from '../domain/reportingPeriod';
+import { resolveKpiSeriesYearContext, resolveSharedReportingPeriod } from '../domain/reportingPeriod';
 import { upsertKpiOwnerLink, upsertMatrixRelation } from '../domain/planningModel';
 
 export { useWorkspace };
@@ -938,21 +938,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [activeWorkspaceId, activeRole]
   );
 
-  const setYear = useCallback(
-    async (nextYear: string) => {
-      setLocalYear(nextYear);
-      if (!activeWorkspaceId || activeRole === 'Auditor') return;
-      try {
-        await updateDoc(doc(db, 'workspaces', activeWorkspaceId), {
-          year: nextYear,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (e) {
-        console.warn(e);
-      }
-    },
-    [activeWorkspaceId, activeRole]
-  );
+  const setYear = useCallback(async (nextYear: string) => {
+    // Strategy Year is a view/filter selection only — never mutate workspace.year or KPI source docs in Firestore.
+    setLocalYear(nextYear);
+  }, []);
 
   const setPreviewRole = useCallback(
     (r: SafeQmsRole) => {
@@ -2077,6 +2066,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         toast('Your role cannot update this KPI', 'error');
         return;
       }
+      const yearCtx = resolveKpiSeriesYearContext({
+        kpi: k,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        linkedGoals: goals.filter((g) => g.kpi === k.id),
+        plans,
+        lang: 'en',
+      });
+      if (yearCtx.editBlocked) {
+        toast(yearCtx.editBlockedReasonEn || 'Editing blocked for selected strategy year', 'error');
+        return;
+      }
       const n = k.values.length;
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       if (n >= 12) {
@@ -2122,7 +2123,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI actual');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, showModal, today, toast, failMutation]
+    [activeWorkspaceId, kpis, activeRole, goals, initiatives, plans, year, activeWorkspace?.year, showModal, today, toast, failMutation]
   );
 
   const updateKpiMonth = useCallback(
@@ -2133,6 +2134,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!k) return;
       if (!roleCan(activeRole, 'kpiWrite', k, { goals, initiatives })) {
         toast('Your role cannot update this KPI', 'error');
+        return;
+      }
+      const yearCtx = resolveKpiSeriesYearContext({
+        kpi: k,
+        selectedYear: year,
+        workspaceBaseYear: activeWorkspace?.year,
+        linkedGoals: goals.filter((g) => g.kpi === k.id),
+        plans,
+        lang: 'en',
+      });
+      if (yearCtx.editBlocked) {
+        toast(yearCtx.editBlockedReasonEn || 'Editing blocked for selected strategy year', 'error');
         return;
       }
 
@@ -2174,7 +2187,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failMutation(err, OperationType.UPDATE, `workspaces/${activeWorkspaceId}/kpis/${k.id}`, 'Could not save KPI month');
       }
     },
-    [activeWorkspaceId, kpis, activeRole, goals, initiatives, today, toast, failMutation]
+    [activeWorkspaceId, kpis, activeRole, goals, initiatives, plans, year, activeWorkspace?.year, today, toast, failMutation]
   );
 
   const commitCsvImport = useCallback(
@@ -2183,6 +2196,22 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (activeRole === 'Department director' && records.some((r) => !roleCan(activeRole, 'kpiWrite', kpiById(kpis, r.key), { goals, initiatives }))) {
         toast('Import blocked: only KPIs assigned to your department may be updated', 'error');
         return false;
+      }
+      for (const r of records) {
+        const targetKpi = kpiById(kpis, r.key);
+        if (!targetKpi) continue;
+        const yearCtx = resolveKpiSeriesYearContext({
+          kpi: targetKpi,
+          selectedYear: year,
+          workspaceBaseYear: activeWorkspace?.year,
+          linkedGoals: goals.filter((g) => g.kpi === targetKpi.id),
+          plans,
+          lang: 'en',
+        });
+        if (yearCtx.editBlocked) {
+          toast(yearCtx.editBlockedReasonEn || 'Import blocked for selected strategy year', 'error');
+          return false;
+        }
       }
       const batch = writeBatch(db);
       const updatedKpis = new Map<string, KpiMetric>();
@@ -2235,7 +2264,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return failMutation(err, OperationType.WRITE, `workspaces/${activeWorkspaceId}/kpis`, 'Could not import KPI CSV');
       }
     },
-    [activeWorkspaceId, activeRole, kpis, goals, initiatives, today, baseFields, addHistoryEntry, toast, failMutation]
+    [activeWorkspaceId, activeRole, kpis, goals, initiatives, plans, year, activeWorkspace?.year, today, baseFields, addHistoryEntry, toast, failMutation]
   );
 
   const setMatrixRelationStrength = useCallback(
